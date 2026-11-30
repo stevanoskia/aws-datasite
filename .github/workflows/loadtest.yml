@@ -1,0 +1,146 @@
+# Runs one load-test profile on the app server and shows its figures. k6 runs there because the app can't be reached
+# from outside the VPC (terraform/modules/observability/scripts/loadtest.sh): the background traffic pauses, a warm-up
+# runs first, and the measured part also goes to Prometheus (Grafana: Load test dashboard).
+#
+# AWS access: the deploy user, which may only run the fixed deploy and load-test scripts and read CloudWatch figures.
+# Only checked numbers reach this public log (scripts/loadtest_result.py); everything else the server prints stays in AWS.
+
+name: loadtest
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: "Profile (loadgen/profiles.json)"
+        type: choice
+        options: [read-heavy, write-heavy, mixed, spike, soak]
+        default: read-heavy
+      rate:
+        description: "Requests per second, at most 50 (empty: the profile's)"
+        type: string
+        default: ""
+      peak:
+        description: "spike only: the burst is PEAK times the rate (empty: the profile's)"
+        type: string
+        default: ""
+      duration:
+        description: "Measured time, e.g. 10m or 90s (with the warm-up at most 50m)"
+        type: string
+        default: "10m"
+      warmup:
+        description: "Warm-up before the measurement, not measured (0s: none)"
+        type: string
+        default: "1m"
+      seed:
+        description: "The same seed sends the same requests"
+        type: string
+        default: "1"
+      min_credits:
+        description: "Don't start if the database has fewer CPU credits (a db.t4g.micro holds at most 144)"
+        type: string
+        default: "10"
+
+permissions:
+  contents: read
+
+env:
+  AWS_REGION: eu-north-1
+  DB_INSTANCE: aws-datasite-db
+
+jobs:
+  loadtest:
+    name: loadtest (on the app server)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    # The same group as the deploy job: a deploy waits until the measurement is over, and the other way round
+    concurrency:
+      group: deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the inputs
+        id: inputs
+        env: # never inline in the script: an input could contain shell code
+          PROFILE: ${{ inputs.profile }}
+          RATE: ${{ inputs.rate }}
+          PEAK: ${{ inputs.peak }}
+          DURATION: ${{ inputs.duration }}
+          WARMUP: ${{ inputs.warmup }}
+          SEED: ${{ inputs.seed }}
+          MIN_CREDITS: ${{ inputs.min_credits }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$MIN_CREDITS" =~ ^[0-9]{1,3}$ ]]; then echo "::error::min_credits: a whole number"; exit 1; fi
+          total="$(python3 scripts/loadtest_result.py parameters "$RUNNER_TEMP/parameters.json")"
+          echo "seconds=$total" >> "$GITHUB_OUTPUT"
+          echo "min_credits=$MIN_CREDITS" >> "$GITHUB_OUTPUT"
+          echo "about $(( (total + 59) / 60 )) minutes on the app server"
+
+      - name: AWS credentials (ci-deploy role)
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          aws-access-key-id: ${{ secrets.AWS_DEPLOY_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_DEPLOY_SECRET_ACCESS_KEY }}
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: gha-loadtest-${{ github.run_id }}
+          role-duration-seconds: 3600
+          mask-aws-account-id: true
+
+      - name: CPU credits of the database before
+        id: before
+        env:
+          MIN_CREDITS: ${{ steps.inputs.outputs.min_credits }}
+        run: |
+          set -euo pipefail
+          credits="$(bash scripts/ci_db_credits.sh)"
+          echo "credits=$credits" >> "$GITHUB_OUTPUT"
+          echo "CPU credits of the database: $credits"
+          if [ "$credits" = "unknown" ]; then
+            echo "::warning::no CPU credit figure in the last 15 minutes (is the database running?)"
+          elif awk -v c="$credits" -v m="$MIN_CREDITS" 'BEGIN { exit !(c < m) }'; then
+            echo "::error::the database has $credits CPU credits, fewer than $MIN_CREDITS: the run would measure a throttled CPU. Wait, or lower min_credits."
+            exit 1
+          fi
+
+      - name: Run on the app server
+        env:
+          SECONDS_NEEDED: ${{ steps.inputs.outputs.seconds }}
+        run: |
+          set +e # GitHub runs steps with -e: the exit code must be read, not end the step
+          OUTPUT_FILE="$RUNNER_TEMP/output.txt" WAIT_SECONDS=$((SECONDS_NEEDED + 600)) \
+            bash scripts/ci_send_command.sh datasite-loadtest --parameters-file "$RUNNER_TEMP/parameters.json"
+          code=$?
+          case "$code" in
+            0) message="done" ;;
+            12) message="busy: a deploy or another load test is running on the app server" ;;
+            13) message="refused: the run would not end before the app server stops for the night (19:00 Berlin)" ;;
+            14) message="refused: the app is not healthy, or a value is out of range" ;;
+            15) message="k6 ended without figures" ;;
+            3) message="the app server is not running (weekdays 07:00-19:00 Berlin)" ;;
+            *) message="failed (exit code $code)" ;;
+          esac
+          if [ "$code" -ne 0 ]; then
+            echo "### Load test: $message" >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::$message"
+            exit 1
+          fi
+          echo "$message"
+
+      - name: Figures
+        run: |
+          set -euo pipefail
+          python3 scripts/loadtest_result.py show "$RUNNER_TEMP/output.txt" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: CPU credits of the database after
+        if: always() && steps.before.outputs.credits != ''
+        env:
+          BEFORE: ${{ steps.before.outputs.credits }}
+        run: |
+          set -euo pipefail
+          after="$(bash scripts/ci_db_credits.sh)"
+          echo "CPU credits of the database: $BEFORE before, $after after (CloudWatch: 5-minute averages, a few minutes late)" \
+            | tee -a "$GITHUB_STEP_SUMMARY"

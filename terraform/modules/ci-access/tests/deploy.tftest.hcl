@@ -13,9 +13,10 @@ mock_provider "aws" {
 }
 
 variables {
-  name_prefix          = "test"
-  state_bucket_arn     = "arn:aws:s3:::test-state"
-  deploy_document_name = "test-deploy"
+  name_prefix            = "test"
+  state_bucket_arn       = "arn:aws:s3:::test-state"
+  deploy_document_name   = "test-deploy"
+  loadtest_document_name = "test-loadtest"
 }
 
 run "the_user_can_only_assume_its_role" {
@@ -31,12 +32,16 @@ run "the_user_can_only_assume_its_role" {
   }
 }
 
-run "it_runs_only_the_deploy_script_and_only_on_the_app_server" {
+run "it_runs_only_the_deploy_and_load_test_scripts_and_only_on_the_app_server" {
   assert {
     condition = toset(flatten([
       for s in jsondecode(aws_iam_role_policy.deploy.policy).Statement : s.Resource if s.Action == "ssm:SendCommand"
-    ])) == toset(["arn:aws:ssm:eu-north-1:123456789012:document/test-deploy", "arn:aws:ec2:eu-north-1:123456789012:instance/*"])
-    error_message = "The deploy role may run the deploy document only: not the migrate document, not a shell."
+      ])) == toset([
+      "arn:aws:ssm:eu-north-1:123456789012:document/test-deploy",
+      "arn:aws:ssm:eu-north-1:123456789012:document/test-loadtest",
+      "arn:aws:ec2:eu-north-1:123456789012:instance/*",
+    ])
+    error_message = "The deploy role may run the deploy and load-test documents only: not the migrate document, not a shell."
   }
 
   assert {
@@ -55,6 +60,7 @@ run "nothing_else" {
       "ecr:GetAuthorizationToken", "ecr:BatchCheckLayerAvailability", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart",
       "ecr:CompleteLayerUpload", "ecr:PutImage", "ecr:BatchGetImage", "ecr:DescribeImages",
       "ssm:SendCommand", "ssm:GetCommandInvocation", "ssm:ListCommandInvocations", "ssm:DescribeInstanceInformation",
+      "cloudwatch:GetMetricStatistics",
     ])
     error_message = "The deploy role has a right it should not have (no sessions, secrets, parameters or other services)."
   }
@@ -62,7 +68,7 @@ run "nothing_else" {
   assert {
     condition = alltrue([
       for s in jsondecode(aws_iam_role_policy.deploy.policy).Statement :
-      length(setsubtract(flatten([s.Action]), ["ecr:GetAuthorizationToken", "ssm:GetCommandInvocation", "ssm:ListCommandInvocations", "ssm:DescribeInstanceInformation"])) == 0
+      length(setsubtract(flatten([s.Action]), ["ecr:GetAuthorizationToken", "ssm:GetCommandInvocation", "ssm:ListCommandInvocations", "ssm:DescribeInstanceInformation", "cloudwatch:GetMetricStatistics"])) == 0
       if s.Resource == "*"
     ])
     error_message = "Only actions without a resource may apply to every resource."
@@ -84,6 +90,16 @@ run "rejects_a_reserved_document_name" {
   }
 
   expect_failures = [var.deploy_document_name]
+}
+
+run "rejects_a_reserved_load_test_document_name" {
+  command = plan
+
+  variables {
+    loadtest_document_name = "aws-shop-loadtest"
+  }
+
+  expect_failures = [var.loadtest_document_name]
 }
 
 run "the_deploy_user_and_role_are_protected_from_the_apply_role" {

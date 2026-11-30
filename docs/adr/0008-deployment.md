@@ -22,7 +22,7 @@ push to main ─► test ─► build (ARM) ─► new migrations? ──no─�
 | Server scripts | Two SSM documents: `datasite-deploy` and `datasite-migrate`. Their only input is a commit, accepted only as 40 hexadecimal characters | [`deploy.sh`](../../terraform/modules/app-deploy/scripts/deploy.sh), [`migrate.sh`](../../terraform/modules/app-deploy/scripts/migrate.sh) |
 | Deploy | Pull, check that the database has every migration of the version, start, check health and a real query, else start the previous version again | `deploy.sh` |
 | Migrations | Only when a push changes `db/migrations` (or by hand): approval, database snapshot, then `migrate.sh` as `shop_migrate` | [`app.yml`](../../.github/workflows/app.yml) |
-| Deploy user | May push to this registry and run `datasite-deploy` on the app server. Nothing else: no migrate script, no shell, no secrets | [`ci-access/deploy.tf`](../../terraform/modules/ci-access/deploy.tf) |
+| Deploy user | May push to this registry, run `datasite-deploy` and `datasite-loadtest` ([ADR-0011](0011-load-tests-from-the-pipeline.md)) on the app server, and read CloudWatch figures. Nothing else: no migrate script, no shell, no secrets | [`ci-access/deploy.tf`](../../terraform/modules/ci-access/deploy.tf) |
 | Container | Read-only file system, no capabilities, no new privileges, 512 MB, a user without rights, port on 127.0.0.1 only, no host network | `deploy.sh` |
 | Logs | The pipeline prints fixed fields only: step, command ID, status, exit code, duration. The server's output stays in SSM | [`ci_send_command.sh`](../../scripts/ci_send_command.sh) |
 

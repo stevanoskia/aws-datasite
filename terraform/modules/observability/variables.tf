@@ -110,3 +110,37 @@ variable "loadgen_files" {
   type        = map(string)
   default     = {}
 }
+
+variable "deploy_lock_file" {
+  description = "Lock file of the deploy script on the app server (module app-deploy: RUN_DIR/shop-deploy.lock); a load test holds it too"
+  type        = string
+  default     = "/run/shop-deploy.lock"
+}
+
+variable "loadtest_max_minutes" {
+  description = "Longest load test, warm-up included: the pipeline's AWS session lasts an hour"
+  type        = number
+  default     = 50
+
+  validation {
+    condition     = var.loadtest_max_minutes >= 1 && var.loadtest_max_minutes <= 50
+    error_message = "A load test lasts at most 50 minutes: the pipeline must still read its result within its one-hour session."
+  }
+}
+
+variable "server_stop_time" {
+  description = "When the app server stops on working days (module scheduler), as HH:MM; a load test must end before"
+  type        = string
+  default     = "19:00"
+
+  validation {
+    condition     = can(regex("^([01][0-9]|2[0-3]):[0-5][0-9]$", var.server_stop_time))
+    error_message = "Must be a time of day as HH:MM."
+  }
+}
+
+variable "server_timezone" {
+  description = "Time zone of server_stop_time"
+  type        = string
+  default     = "Europe/Berlin"
+}

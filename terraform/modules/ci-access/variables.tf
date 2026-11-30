@@ -18,6 +18,16 @@ variable "deploy_document_name" {
   }
 }
 
+variable "loadtest_document_name" {
+  description = "The SSM document of load tests, which the deploy user may run too (made by the observability module in 40-observability)"
+  type        = string
+
+  validation {
+    condition     = !can(regex("^(aws|amazon|amzn)", lower(var.loadtest_document_name)))
+    error_message = "SSM document names that start with aws, amazon or amzn are reserved by AWS (CreateDocument fails)."
+  }
+}
+
 variable "max_session_seconds" {
   description = "How long one assumed-role session from CI may last"
   type        = number

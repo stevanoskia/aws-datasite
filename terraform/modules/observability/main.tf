@@ -6,6 +6,9 @@
 # Nothing on the monitoring server accepts a connection except Prometheus' port, and only from the app server's
 # security group. Grafana listens on the server's localhost: the SSM tunnel (operator role, company address) is its door.
 #
+# A load test runs on the app server too (document <prefix>-loadtest, scripts/loadtest.sh): the app can't be reached
+# from outside the VPC. The pipeline starts it with the deploy user; the profiles are the files written by this module.
+#
 # The configuration files live in files/. Terraform puts them into two SSM documents, and an association runs each
 # document on its server whenever the files change: config change -> plan -> approval -> apply -> servers updated.
 
@@ -51,6 +54,23 @@ locals {
   documents = {
     obs = { project = "datasite-obs", files = local.obs_files, instance_id = module.host.instance_id }
     app = { project = "datasite-agents", files = local.app_files, instance_id = var.app_instance_id }
+  }
+
+  # The load test: the profiles a run may choose (background is the always-on traffic, not a test)
+  profiles = try(sort([for name in keys(jsondecode(var.loadgen_files["profiles.json"]).profiles) : name if name != "background"]), [])
+  loadtest_settings = {
+    PROJECT       = "datasite-agents"
+    PROJECT_DIR   = "/opt/datasite/datasite-agents" # where install.sh puts that project's files
+    APP_CONTAINER = "${var.name_prefix}-app"        # started by the deploy script (module app-deploy)
+    APP_PORT      = tostring(var.app_port)
+    K6_IMAGE      = var.images.k6
+    K6_CONTAINER  = "datasite-loadtest"
+    OTLP_ENDPOINT = local.prometheus_address
+    LOCK_FILE     = var.deploy_lock_file
+    MAX_SECONDS   = tostring(var.loadtest_max_minutes * 60)
+    MAX_RATE      = "50"
+    STOP_AT       = var.server_stop_time
+    TIMEZONE      = var.server_timezone
   }
 
   # The folder of each file on the Linux server. Not dirname(): on Windows it returns "grafana\dashboards"
@@ -161,4 +181,40 @@ resource "aws_ssm_association" "stack" {
   lifecycle {
     replace_triggered_by = [aws_ssm_document.stack[each.key].content]
   }
+}
+
+# --- Load tests -----------------------------------------------------------------------------
+
+resource "aws_ssm_document" "loadtest" {
+  count = length(local.profiles) > 0 ? 1 : 0
+
+  name            = "${var.document_prefix}-loadtest"
+  document_type   = "Command"
+  document_format = "JSON"
+
+  content = jsonencode({
+    schemaVersion = "2.2"
+    description   = "Run one load-test profile against the app (fixed script, see terraform/modules/observability/scripts/loadtest.sh)"
+    # SSM refuses a value that doesn't match before anything runs: the script can put them in quotes safely
+    parameters = {
+      Profile  = { type = "String", description = "Profile of loadgen/profiles.json", allowedValues = local.profiles }
+      Rate     = { type = "String", description = "Requests per second; empty: the profile's", default = "", allowedPattern = "^([0-9]{1,2}([.][0-9]{1,2})?)?$" }
+      Peak     = { type = "String", description = "spike only: the burst is PEAK times the rate; empty: the profile's", default = "", allowedPattern = "^([1-9][0-9]?)?$" }
+      Duration = { type = "String", description = "Measured time, e.g. 10m or 90s", default = "10m", allowedPattern = "^[1-9][0-9]{0,3}[sm]$" }
+      Warmup   = { type = "String", description = "Time before the measurement, e.g. 1m; 0s: none", default = "1m", allowedPattern = "^[0-9]{1,4}[sm]$" }
+      Seed     = { type = "String", description = "The same seed sends the same requests", default = "1", allowedPattern = "^[0-9]{1,9}$" }
+    }
+    mainSteps = [{
+      action = "aws:runShellScript"
+      name   = "loadtest"
+      inputs = {
+        timeoutSeconds = tostring(var.loadtest_max_minutes * 60 + 600)
+        runCommand = concat(
+          ["#!/bin/bash"],
+          [for name, value in local.loadtest_settings : "${name}='${value}'"],
+          split("\n", trimspace(file("${path.module}/scripts/loadtest.sh"))),
+        )
+      }
+    }]
+  })
 }

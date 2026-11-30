@@ -10,6 +10,7 @@
 //   DATA_CUSTOMERS, DATA_PRODUCTS, DATA_ORDERS   the data set's size, if not the full one in profiles.json
 //   STRICT=1   fail the run (exit code 99) when a response is not one of the expected ones
 //   DRY_RUN=1  print the requests instead of sending them (to compare two runs)
+//   SUMMARY_FILE  write the run's figures there as one line of JSON (the loadtest workflow reads them)
 //
 // Customers and products are picked as unevenly as the generator made them (db/seed/functions.sql): five customers
 // get 10% of the requests, and a few products most of them.
@@ -80,9 +81,23 @@ export const options = {
   // Without "url": every product and order number would be a series of its own in Prometheus
   systemTags: ['status', 'method', 'name', 'scenario', 'expected_response', 'check'],
   tags: { profile: name, seed: String(seed) },
-  thresholds: env.STRICT === '1' ? { checks: ['rate==1'] } : {},
+  thresholds: thresholds(),
+  summaryTrendStats: ['avg', 'med', 'p(90)', 'p(95)', 'p(99)', 'max'],
   discardResponseBodies: true,
 };
+
+// k6 sums up an endpoint of its own only for a metric with a threshold: these always pass, they only ask for the figures
+function thresholds() {
+  const result = env.STRICT === '1' ? { checks: ['rate==1'] } : {};
+  if (env.SUMMARY_FILE) {
+    for (const endpoint of Object.keys(mix)) {
+      result[`http_req_duration{name:${endpoint}}`] = ['max>=0'];
+      result[`http_req_failed{name:${endpoint}}`] = ['rate>=0'];
+      result[`http_reqs{name:${endpoint}}`] = ['count>=0'];
+    }
+  }
+  return result;
+}
 
 // --- Random numbers that a seed repeats ---------------------------------------------------
 
@@ -204,4 +219,40 @@ export default function () {
     timeout: '60s',
   });
   check(response, { 'expected status': (res) => request.expected.includes(res.status) });
+}
+
+// --- The run's figures ----------------------------------------------------------------------
+
+const round = (value) => (typeof value === 'number' && Number.isFinite(value) ? Math.round(value * 100) / 100 : null);
+const TREND = ['avg', 'med', 'p(90)', 'p(95)', 'p(99)', 'max'];
+
+// One line of JSON, numbers only besides the names: the server prints it, the workflow checks and shows it
+export function figures(data) {
+  const metric = (key) => (data.metrics[key] || {}).values || {};
+  const duration = (key) => TREND.map((stat) => round(metric(key)[stat]));
+  return {
+    v: 1,
+    profile: name,
+    seed,
+    rate,
+    duration_s: total,
+    requests: metric('http_reqs').count || 0,
+    rps: round(metric('http_reqs').rate || 0),
+    failed: round(metric('http_req_failed').rate || 0),
+    dropped: metric('dropped_iterations').count || 0,
+    vus_max: metric('vus_max').max || 0,
+    ms: duration('http_req_duration'),
+    endpoints: Object.keys(mix).sort().map((endpoint) => [
+      endpoint,
+      metric(`http_reqs{name:${endpoint}}`).count || 0,
+      round(metric(`http_req_failed{name:${endpoint}}`).rate || 0),
+      ...duration(`http_req_duration{name:${endpoint}}`).slice(1, 5), // median, p90, p95, p99
+    ]),
+  };
+}
+
+export function handleSummary(data) {
+  const result = figures(data);
+  const line = `${result.requests} requests, ${result.rps}/s, ${(result.failed * 100).toFixed(2)}% unexpected, p95 ${result.ms[3]} ms\n`;
+  return env.SUMMARY_FILE ? { stdout: line, [env.SUMMARY_FILE]: `${JSON.stringify(result)}\n` } : { stdout: line };
 }

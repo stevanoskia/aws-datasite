@@ -17,3 +17,8 @@ output "app_compose" {
   description = "The app server's compose file as written there (for tests and review)"
   value       = local.app_compose
 }
+
+output "loadtest_document_name" {
+  description = "SSM document that runs a load test on the app server (null without the traffic files)"
+  value       = one(aws_ssm_document.loadtest[*].name)
+}

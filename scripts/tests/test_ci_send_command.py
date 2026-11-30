@@ -82,3 +82,29 @@ def test_a_cancelled_command_is_a_failure(fake):
     (fake / "status").write_text("Cancelled")
     (fake / "code").write_text("-1")
     assert run(fake)[0] == 5
+
+
+def run_with_parameters(fake: Path, parameters_file: str, **env: str) -> tuple[int, str]:
+    environment = {**os.environ, "PATH": f"{fake / 'bin'}{os.pathsep}{os.environ['PATH']}", "FAKE": fake.as_posix(), "POLL_SECONDS": "0", **env}
+    command = [BASH, SCRIPT.as_posix(), "test-loadtest", "--parameters-file", parameters_file]
+    done = subprocess.run(command, env=environment, capture_output=True, text=True, check=False)
+    return done.returncode, done.stdout + done.stderr
+
+
+def test_a_parameters_file_is_sent_as_it_is(fake):
+    (fake / "parameters.json").write_text('{"Profile": ["mixed"]}')
+    code, _ = run_with_parameters(fake, (fake / "parameters.json").as_posix())
+    assert code == 0
+    assert f"--parameters file://{(fake / 'parameters.json').as_posix()}" in (fake / "aws.log").read_text()
+
+
+def test_a_missing_parameters_file_is_refused(fake):
+    code, _ = run_with_parameters(fake, (fake / "nothing.json").as_posix())
+    assert code == 2 and not (fake / "aws.log").exists()
+
+
+def test_the_server_output_is_saved_but_not_printed(fake):
+    (fake / "parameters.json").write_text("{}")
+    code, output = run_with_parameters(fake, (fake / "parameters.json").as_posix(), OUTPUT_FILE=(fake / "output.txt").as_posix())
+    assert code == 0 and SERVER_OUTPUT not in output
+    assert (fake / "output.txt").read_text().strip() == SERVER_OUTPUT

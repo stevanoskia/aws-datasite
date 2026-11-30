@@ -179,3 +179,68 @@ run "rejects_a_background_rate_that_is_a_load_test" {
 
   expect_failures = [var.background_rate]
 }
+
+# --- Load tests ---------------------------------------------------------------------------
+
+run "a_load_test_may_choose_every_profile_but_the_background" {
+  assert {
+    condition = (
+      toset(jsondecode(aws_ssm_document.loadtest[0].content).parameters.Profile.allowedValues)
+      == setsubtract(toset(keys(jsondecode(var.loadgen_files["profiles.json"]).profiles)), ["background"])
+    )
+    error_message = "A load test may run every profile of profiles.json except the always-on background traffic."
+  }
+}
+
+run "the_load_test_script_gets_exactly_the_documented_parameters" {
+  # A {{ Name }} without a parameter fails the document; a parameter without a {{ Name }} does nothing
+  assert {
+    condition = (
+      toset(flatten(regexall("[{][{] ([A-Za-z]+) [}][}]", file("${path.module}/scripts/loadtest.sh"))))
+      == toset(keys(jsondecode(aws_ssm_document.loadtest[0].content).parameters))
+    )
+    error_message = "The parameters of the load-test document and the {{ Name }} values in loadtest.sh must be the same."
+  }
+
+  assert {
+    condition = alltrue([
+      for name, parameter in jsondecode(aws_ssm_document.loadtest[0].content).parameters :
+      can(parameter.allowedValues) || can(regex("^[\\^].*[$]$", parameter.allowedPattern))
+    ])
+    error_message = "Every parameter must be checked as a whole (allowedValues, or a pattern from ^ to $): the script puts them in quotes."
+  }
+}
+
+run "a_load_test_holds_the_deploy_lock_and_fits_the_pipeline_session" {
+  assert {
+    condition = (
+      contains(jsondecode(aws_ssm_document.loadtest[0].content).mainSteps[0].inputs.runCommand, "LOCK_FILE='/run/shop-deploy.lock'")
+      && contains(jsondecode(aws_ssm_document.loadtest[0].content).mainSteps[0].inputs.runCommand, "MAX_SECONDS='3000'")
+    )
+    error_message = "A load test must hold the deploy script's lock and last at most 50 minutes."
+  }
+}
+
+run "rejects_a_load_test_longer_than_the_pipeline_session" {
+  command = plan
+
+  variables {
+    loadtest_max_minutes = 60
+  }
+
+  expect_failures = [var.loadtest_max_minutes]
+}
+
+run "no_load_test_without_the_traffic_files" {
+  command = plan
+
+  variables {
+    loadgen_files   = {}
+    background_rate = 0
+  }
+
+  assert {
+    condition     = length(aws_ssm_document.loadtest) == 0
+    error_message = "Without profiles there is nothing to run."
+  }
+}

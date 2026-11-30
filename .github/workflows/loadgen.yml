@@ -11,6 +11,7 @@ on:
     branches: [main]
     paths:
       - "loadgen/**"
+      - "scripts/loadtest_result.py" # checks the figures of a load test, below
       - "app/shop/main.py" # the API the traffic calls
       - "app/shop/models.py"
       - "terraform/modules/observability/files/obs/prometheus.yml"
@@ -111,6 +112,35 @@ jobs:
             echo "::endgroup::"
             echo "- $profile: every answer as expected" >> "$GITHUB_STEP_SUMMARY"
           done
+
+      - name: A load test's figures pass the pipeline's check
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/figures"
+          mkdir -p "$out"
+          chmod 0777 "$out" # k6 runs as its own user
+          docker run --rm --network host -v "$PWD/loadgen:/loadgen:ro" -v "$out:/out" \
+            -e PROFILE=read-heavy -e RATE=5 -e DURATION=20s -e SEED=1 -e SUMMARY_FILE=/out/figures.json \
+            -e DATA_CUSTOMERS=500 -e DATA_PRODUCTS=100 -e DATA_ORDERS=5000 -e K6_NO_USAGE_REPORT=true \
+            "$K6_IMAGE" run --quiet /loadgen/shop.js
+          # Completed as the server's script does (terraform/modules/observability/scripts/loadtest.sh)
+          python3 - "$out/figures.json" > "$out/output.txt" << 'PYTHON'
+          import json, sys
+          figures = json.load(open(sys.argv[1]))
+          figures.update(version="0" * 40, warmup_s=0, k6_exit=0, rows={"orders": 5000})
+          print("RESULT " + json.dumps(figures, separators=(",", ":")))
+          PYTHON
+          python3 scripts/loadtest_result.py show "$out/output.txt" | tee -a "$GITHUB_STEP_SUMMARY"
+          # Every endpoint of the profile has its own figures (k6 sums one up only for a metric with a threshold)
+          python3 -c '
+          import json, sys
+          result = json.loads(open(sys.argv[1]).read().split(" ", 1)[1])
+          mix = json.load(open("loadgen/profiles.json"))["profiles"]["read-heavy"]["mix"]
+          missing = sorted(set(mix) - {e[0] for e in result["endpoints"]})
+          empty = sorted(e[0] for e in result["endpoints"] if e[1] > 0 and e[4] is None)
+          if missing or empty or result["requests"] == 0:
+              sys.exit(f"::error::figures incomplete: missing {missing}, without durations {empty}")
+          ' "$out/output.txt"
 
       - name: The same seed sends the same requests
         run: |
