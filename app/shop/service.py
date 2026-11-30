@@ -14,20 +14,33 @@ def found(row: dict | None, what: str) -> dict:
     return row
 
 
-def order_history(db: Session, customer_id: int, page: int, page_size: int) -> list[dict]:
+def order_history(db: Session, customer_id: int, page: int, page_size: int, look_ahead: int = 0) -> list[dict]:
+    """look_ahead: rows of the next page to read as well, so that a page knows whether another one follows."""
     found(db.one(sql.CUSTOMER, customer_id=customer_id), "customer")
-    return db.all(sql.ORDER_HISTORY, customer_id=customer_id, limit=page_size, offset=(page - 1) * page_size)
+    return db.all(sql.ORDER_HISTORY, customer_id=customer_id, limit=page_size + look_ahead, offset=(page - 1) * page_size)
 
 
-def search_products(db: Session, q: str, category_id: int | None, color: str | None, page: int, page_size: int) -> list[dict]:
+def search_products(
+    db: Session, q: str, category_id: int | None, color: str | None, page: int, page_size: int, look_ahead: int = 0
+) -> list[dict]:
     return db.all(
         sql.PRODUCT_SEARCH,
         pattern=sql.like_pattern(q),
         category_id=category_id,
         attributes=Jsonb({"color": color}) if color else None,
-        limit=page_size,
+        limit=page_size + look_ahead,
         offset=(page - 1) * page_size,
     )
+
+
+def categories(db: Session) -> list[dict]:
+    """The departments, each with the categories below it (products belong to those)."""
+    rows = db.all(sql.CATEGORIES)
+    departments = {row["id"]: {**row, "categories": []} for row in rows if row["parent_id"] is None}
+    for row in rows:
+        if row["parent_id"] in departments:
+            departments[row["parent_id"]]["categories"].append(row)
+    return list(departments.values())
 
 
 def product(db: Session, product_id: int) -> dict:

@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_pager.html" import pager %}
 {% block title %}Order history{% endblock %}
 {% block content %}
 <h1>Order history</h1>
@@ -25,13 +26,9 @@
     {% endfor %}
     </tbody>
   </table>
-  {% else %}
-  <p class="muted">This customer has no orders{% if page > 1 %} on this page{% endif %}.</p>
+  {% elif page == 1 %}
+  <p class="muted">This customer has no orders.</p>
   {% endif %}
-  <p class="pages">
-    {% if page > 1 %}<a href="?customer_id={{ customer_id }}&page={{ page - 1 }}">← newer</a>{% endif %}
-    <span>page {{ page }}</span>
-    {% if orders | length == 20 %}<a href="?customer_id={{ customer_id }}&page={{ page + 1 }}">older →</a>{% endif %}
-  </p>
+  {{ pager(search, page, more, orders | length, size) }}
 {% endif %}
 {% endblock %}

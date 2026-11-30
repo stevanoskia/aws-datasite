@@ -11,6 +11,8 @@ from typing import Annotated
 
 import psycopg
 from fastapi import FastAPI, Form, HTTPException, Query, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -18,11 +20,17 @@ from pydantic import ValidationError
 
 from . import service
 from .database import Database
-from .models import NO_ZERO_CHARACTER, CategoryId, Id, NewOrder, Page
+from .models import NO_ZERO_CHARACTER, Id, NewOrder, Page
 from .observe import current_request
 
 HERE = Path(__file__).parent
 PAGE_SIZE = 20
+PAGE_SIZES = (20, 50, 100)
+COLORS = ("black", "white", "grey", "blue", "red", "teal")
+# A form sends an empty box as an empty value: these accept it as "not given" ("" -> None)
+OptionalNumber = Annotated[str, Query(max_length=9, pattern=r"^\d*$")]  # 9 digits: always fits an integer column
+OptionalBigNumber = Annotated[str, Query(max_length=18, pattern=r"^\d*$")]  # 18 digits: always fits a bigint column
+PageSize = Annotated[int, Query(ge=1, le=max(PAGE_SIZES))]
 PAYMENT_METHODS = ["card", "paypal", "bank_transfer", "gift_card"]
 FIELD_NAMES = {"customer_id": "customer number", "payment_method": "payment", "lines": "product number and quantity (1 to 100)"}
 
@@ -38,6 +46,15 @@ def from_this_site(request: Request) -> bool:
     return origin is None or origin == f"{request.url.scheme}://{request.headers.get('host')}"
 
 
+def number(text: str) -> int | None:
+    return int(text) if text else None
+
+
+def pages_of(rows: list[dict], page_size: int) -> tuple[list[dict], bool]:
+    """The rows of this page, and whether another page follows (the query read one row more than a page)."""
+    return rows[:page_size], len(rows) > page_size
+
+
 def add_pages(app: FastAPI, database: Database) -> None:
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 
@@ -47,6 +64,14 @@ def add_pages(app: FastAPI, database: Database) -> None:
     def problem(request: Request, error: HTTPException) -> HTMLResponse:
         return page(request, "problem.html", error.status_code, message=error.detail)
 
+    @app.exception_handler(RequestValidationError)
+    async def wrong_address(request: Request, error: RequestValidationError):
+        """A page with a wrong address gets a page that says so; the API keeps its JSON answer."""
+        if not request.url.path.startswith("/shop"):
+            return await request_validation_exception_handler(request, error)
+        fields = sorted({str(problem["loc"][-1]) for problem in error.errors()})
+        return page(request, "problem.html", 400, message="this address has a wrong value: " + ", ".join(fields))
+
     @app.get("/", include_in_schema=False)
     def home():
         return RedirectResponse("/shop", status_code=303)
@@ -55,13 +80,37 @@ def add_pages(app: FastAPI, database: Database) -> None:
     def search(
         request: Request,
         q: Annotated[str, Query(max_length=100, pattern=NO_ZERO_CHARACTER)] = "",
-        category_id: CategoryId = None,
-        color: Annotated[str | None, Query(max_length=20, pattern=r"^[a-z]*$")] = None,
+        category_id: OptionalNumber = "",
+        color: Annotated[str, Query(max_length=20, pattern=r"^[a-z]*$")] = "",
         page_number: Annotated[Page, Query(alias="page")] = 1,
+        size: PageSize = PAGE_SIZE,
     ):
+        category = number(category_id)
         with database.session() as db:
-            products = service.search_products(db, q, category_id, color or None, page_number, PAGE_SIZE)
-        return page(request, "search.html", products=products, q=q, color=color or "", category_id=category_id, page=page_number)
+            departments = service.categories(db)
+            rows = service.search_products(db, q, category, color or None, page_number, size, look_ahead=1)
+        products, more = pages_of(rows, size)
+        # The search as it is now, for the links; empty values are left out
+        search = {name: value for name, value in {"q": q, "color": color, "category_id": category, "size": size}.items() if value}
+        if size == PAGE_SIZE:
+            del search["size"]
+        names = {category["id"]: category["name"] for department in departments for category in department["categories"]}
+        return page(
+            request,
+            "search.html",
+            products=products,
+            search=search,
+            q=q,
+            color=color,
+            category_id=category,
+            departments=departments,
+            category_names=names,
+            colors=COLORS,
+            sizes=PAGE_SIZES,
+            size=size,
+            page=page_number,
+            more=more,
+        )
 
     @app.get("/shop/products/{product_id}", response_class=HTMLResponse, include_in_schema=False)
     def product(request: Request, product_id: Id):
@@ -111,15 +160,27 @@ def add_pages(app: FastAPI, database: Database) -> None:
     @app.get("/shop/history", response_class=HTMLResponse, include_in_schema=False)
     def history(
         request: Request,
-        customer_id: Annotated[int | None, Query(ge=1, le=2**63 - 1)] = None,
+        customer_id: OptionalBigNumber = "",
         page_number: Annotated[Page, Query(alias="page")] = 1,
         placed: Annotated[int | None, Query(ge=1)] = None,
     ):
-        if customer_id is None:
+        customer = number(customer_id)
+        if customer is None:
             return page(request, "history.html", orders=None, customer_id="", page=1, placed=None)
         try:
             with database.session() as db:
-                orders = service.order_history(db, customer_id, page_number, PAGE_SIZE)
+                rows = service.order_history(db, customer, page_number, PAGE_SIZE, look_ahead=1)
         except HTTPException as error:
             return problem(request, error)
-        return page(request, "history.html", orders=orders, customer_id=customer_id, page=page_number, placed=placed)
+        orders, more = pages_of(rows, PAGE_SIZE)
+        return page(
+            request,
+            "history.html",
+            orders=orders,
+            customer_id=customer,
+            search={"customer_id": customer},
+            size=PAGE_SIZE,
+            page=page_number,
+            more=more,
+            placed=placed,
+        )

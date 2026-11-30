@@ -1,27 +1,39 @@
 {% extends "base.html" %}
+{% from "_pager.html" import pager %}
 {% block title %}Search{% endblock %}
 {% block content %}
 <h1>Products</h1>
+{# A dropdown sends the form as soon as it changes; without JavaScript the button does the same #}
 <form class="search" method="get" action="/shop">
   <input name="q" value="{{ q }}" placeholder="Name contains, e.g. lamp" autofocus>
-  <select name="color">
+  <select name="color" onchange="this.form.requestSubmit()" aria-label="Color">
     <option value="">any color</option>
-    {% for name in ["black", "white", "grey", "blue", "red", "teal"] %}
-      <option value="{{ name }}" {{ "selected" if name == color }}>{{ name }}</option>
+    {% for name in colors %}<option value="{{ name }}" {{ "selected" if name == color }}>{{ name }}</option>{% endfor %}
+  </select>
+  <select name="category_id" onchange="this.form.requestSubmit()" aria-label="Category">
+    <option value="">any category</option>
+    {% for department in departments %}
+      <optgroup label="{{ department.name }}">
+        {% for category in department.categories %}<option value="{{ category.id }}" {{ "selected" if category.id == category_id }}>{{ category.name }}</option>{% endfor %}
+      </optgroup>
     {% endfor %}
   </select>
-  <input name="category_id" value="{{ category_id or '' }}" placeholder="Category number" inputmode="numeric" size="14">
+  <select name="size" onchange="this.form.requestSubmit()" aria-label="Rows per page">
+    {% for n in sizes %}<option value="{{ n }}" {{ "selected" if n == size }}>{{ n }} per page</option>{% endfor %}
+  </select>
   <button>Search</button>
+  {% if search | reject("equalto", "size") | list %}<a class="reset" href="/shop">clear</a>{% endif %}
 </form>
 
 {% if products %}
 <table>
-  <thead><tr><th>Product</th><th>Color</th><th class="number">Price</th><th class="number">Rating</th><th class="number">Reviews</th></tr></thead>
+  <thead><tr><th>Product</th><th>Category</th><th>Color</th><th class="number">Price</th><th class="number">Rating</th><th class="number">Reviews</th></tr></thead>
   <tbody>
   {% for product in products %}
     <tr>
       <td><a href="/shop/products/{{ product.id }}">{{ product.name }}</a> <span class="muted">{{ product.sku }}</span></td>
-      <td>{{ product.attributes.color }}</td>
+      <td><a class="filter" href="?{{ dict(search, category_id=product.category_id) | urlencode }}">{{ category_names.get(product.category_id, product.category_id) }}</a></td>
+      <td>{% if product.attributes.color %}<a class="filter" href="?{{ dict(search, color=product.attributes.color) | urlencode }}"><span class="swatch {{ product.attributes.color }}"></span>{{ product.attributes.color }}</a>{% endif %}</td>
       <td class="number">{{ "%.2f" | format(product.price) }}</td>
       <td class="number">{{ "%.2f" | format(product.average_rating) if product.average_rating is not none else "–" }}</td>
       <td class="number">{{ product.review_count }}</td>
@@ -29,13 +41,9 @@
   {% endfor %}
   </tbody>
 </table>
-{% else %}
+{% elif page == 1 %}
 <p class="muted">No products found.</p>
 {% endif %}
 
-<p class="pages">
-  {% if page > 1 %}<a href="?q={{ q | urlencode }}&color={{ color }}&category_id={{ category_id or '' }}&page={{ page - 1 }}">← previous</a>{% endif %}
-  <span>page {{ page }}</span>
-  {% if products | length == 20 %}<a href="?q={{ q | urlencode }}&color={{ color }}&category_id={{ category_id or '' }}&page={{ page + 1 }}">next →</a>{% endif %}
-</p>
+{{ pager(search, page, more, products | length, size) }}
 {% endblock %}

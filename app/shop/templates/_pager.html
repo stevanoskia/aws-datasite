@@ -1,0 +1,19 @@
+{# Page links for a list read by offset. Without a total count (that would cost a second scan), it knows only
+   whether one more page follows. search: the values that stay in every link; size: rows per page. #}
+{% macro pager(search, page, more, shown, size) %}
+<nav class="pager" aria-label="Pages">
+  {% if page > 1 %}<a href="?{{ dict(search, page=page - 1) | urlencode }}" rel="prev">← previous</a>{% else %}<span class="off">← previous</span>{% endif %}
+  {% set first = [1, page - 2] | max %}
+  {% if first > 1 %}<a href="?{{ dict(search, page=1) | urlencode }}">1</a>{% if first > 2 %}<span class="gap">…</span>{% endif %}{% endif %}
+  {% for n in range(first, page + (2 if more else 1)) %}
+    {% if n == page %}<b aria-current="page">{{ n }}</b>{% else %}<a href="?{{ dict(search, page=n) | urlencode }}">{{ n }}</a>{% endif %}
+  {% endfor %}
+  {% if more %}<span class="gap">…</span><a href="?{{ dict(search, page=page + 1) | urlencode }}" rel="next">next →</a>{% else %}<span class="off">next →</span>{% endif %}
+  <form class="jump" method="get">
+    {% for name, value in search.items() %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+    <label>page <input name="page" type="number" min="1" max="100000" value="{{ page }}"></label>
+    <button>Go</button>
+  </form>
+</nav>
+<p class="muted rows">{% if shown %}rows {{ (page - 1) * size + 1 }}–{{ (page - 1) * size + shown }}{% else %}nothing on page {{ page }}{% if page > 1 %} · <a href="?{{ dict(search, page=1) | urlencode }}">back to page 1</a>{% endif %}{% endif %}</p>
+{% endmacro %}

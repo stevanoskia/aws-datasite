@@ -13,6 +13,7 @@ M, S, D, OBS, SET, MOD, SV, PG = (
     f"shop/{name}.py" for name in ("main", "sql", "database", "observe", "settings", "models", "service", "pages")
 )
 BASE = "shop/templates/base.html"
+PAGER = "shop/templates/_pager.html"
 MISTAKES = [
     (SV, "products locked in any order", "sorted(new.lines, key=lambda line: line.product_id)", "new.lines"),
     (SV, "order without transaction", "    with db.transaction():\n        prices", "    if True:\n        prices"),
@@ -21,7 +22,7 @@ MISTAKES = [
     (SV, "wrong total", "sum(prices[line.product_id] * line.quantity for", "sum(prices[line.product_id] for"),
     (M, "stock not given back", 'if change.status in ("cancelled", "returned"):', 'if change.status == "returned":'),
     (M, "any status change allowed", "if payment_status is None:", "if False:"),
-    (SV, "page 1 skipped", "limit=page_size, offset=(page - 1) * page_size)", "limit=page_size, offset=page * page_size)"),
+    (SV, "page 1 skipped", "limit=page_size + look_ahead, offset=(page - 1) * page_size)", "limit=page_size + look_ahead, offset=page * page_size)"),
     (SV, "color ignored", 'Jsonb({"color": color}) if color else None', "None"),
     (M, "lost connections not handled", 'answer(psycopg.OperationalError, 503, "the', 'answer(psycopg.errors.DeadlockDetected, 503, "the'),
     (M, "a full pool not handled", 'answer(PoolTimeout, 503,', 'answer(PoolTimeout, 500,'),
@@ -32,8 +33,15 @@ MISTAKES = [
     (PG, "origin not checked", "return origin is None or origin ==", "return True or origin =="),
     (PG, "fetch site not checked", '("same-origin", "none")', '("same-origin", "none", "same-site", "cross-site")'),
     (PG, "reload places the order again", 'placed={placed[\'id\']}", status_code=303)', 'placed={placed[\'id\']}", status_code=200)'),
-    (PG, "history of another customer", "service.order_history(db, customer_id, page_number, PAGE_SIZE)", "service.order_history(db, 1, page_number, PAGE_SIZE)"),
+    (PG, "history of another customer", "service.order_history(db, customer, page_number, PAGE_SIZE, look_ahead=1)", "service.order_history(db, 1, page_number, PAGE_SIZE, look_ahead=1)"),
     (PG, "unknown product crashes the page", "        try:\n            with database.session() as db:\n                found = service.product(db, product_id)\n        except HTTPException as error:\n            return problem(request, error)\n", "        with database.session() as db:\n            found = service.product(db, product_id)\n"),
+    (PG, "empty box is an error", "return int(text) if text else None", "return int(text)"),
+    (PG, "next shown on a full last page", "len(rows) > page_size", "len(rows) >= page_size"),
+    (SV, "search reads no extra row", "limit=page_size + look_ahead,\n        offset", "limit=page_size,\n        offset"),
+    (PG, "wrong page address answered with JSON", 'if not request.url.path.startswith("/shop"):', "if True:"),
+    (PG, "filters lost on the next page", '{"q": q, "color": color, "category_id": category, "size": size}', '{"q": q, "size": size}'),
+    (PG, "color not searched on the page", "service.search_products(db, q, category, color or None,", "service.search_products(db, q, category, None,"),
+    (PAGER, "previous goes to the wrong page", "dict(search, page=page - 1)", "dict(search, page=page)"),
     (BASE, "cost not shown", "<b>{{ used.db_queries }}</b>", "<b>0</b>"),
     (S, "stock below zero tried", "and quantity >= %(quantity)s", ""),
     (S, "order not locked", "where id = %(order_id)s for update", "where id = %(order_id)s"),

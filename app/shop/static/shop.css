@@ -44,7 +44,25 @@ tr.placed { background: #ecfdf5; }
 .review { border-top: 1px solid var(--line); padding: 0.4rem 0; }
 .review h3 { font-size: 1rem; margin: 0.4rem 0 0.1rem; }
 .message { background: var(--soft); border-left: 4px solid var(--accent); padding: 0.6rem 0.8rem; }
-.pages { display: flex; gap: 1rem; color: var(--muted); }
+.reset { color: var(--muted); align-self: center; }
+a.filter { color: inherit; text-decoration: none; border-bottom: 1px dotted var(--muted); }
+a.filter:hover { color: var(--accent); }
+.swatch { display: inline-block; width: 0.7rem; height: 0.7rem; margin-right: 0.35rem; border-radius: 50%; border: 1px solid var(--line); vertical-align: -0.05rem; }
+.swatch.black { background: #111827; } .swatch.white { background: #fff; } .swatch.grey { background: #9ca3af; }
+.swatch.blue { background: #2563eb; } .swatch.red { background: #dc2626; } .swatch.teal { background: #0d9488; }
+
+/* Page links: previous, a few numbers around this page, next, and a box to jump to any page */
+.pager { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; margin-top: 1rem; }
+.pager a, .pager b, .pager .off { min-width: 1.2rem; text-align: center; padding: 0.3rem 0.55rem; border-radius: 6px; text-decoration: none; }
+.pager a { border: 1px solid var(--line); }
+.pager a:hover { border-color: var(--accent); }
+.pager b { background: var(--accent); color: #fff; }
+.pager .off { color: #c4c8cf; }
+.pager .gap { color: var(--muted); }
+.pager .jump { display: flex; align-items: center; gap: 0.35rem; margin-left: auto; color: var(--muted); font-size: 0.9rem; }
+.pager .jump input { width: 5rem; padding: 0.3rem 0.4rem; }
+.pager .jump button { padding: 0.3rem 0.7rem; }
+.rows { font-size: 0.85rem; margin-top: 0.4rem; }
 
 /* What the page cost: always at the bottom, like a receipt */
 footer {

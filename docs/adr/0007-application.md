@@ -38,14 +38,20 @@ database, behave correctly under parallel requests, and run on a small server.
 ## Pages
 
 Four pages for people, drawn on the server from the same statements as the API ([`service.py`](../../app/shop/service.py)): HTML templates and
-one style sheet, no JavaScript and no frontend framework. The load tests use the API, not the pages.
+one style sheet, no frontend framework. The only JavaScript is one attribute per dropdown that sends the search form when the choice changes;
+without it the Search button does the same. The load tests use the API, not the pages.
 
 | Page | Shows | Statements |
 |---|---|---|
-| `/shop` | Product search by name, color and category, 20 per page | 1 |
+| `/shop` | Product search by name, color and category (lists of both), 20, 50 or 100 per page | 2 (categories, products) |
 | `/shop/products/{id}` | A product, its stock and rating, the newest 10 reviews | 2 |
 | `/shop/order` | A form that places a real order (stock, order, line, payment) | 5 |
 | `/shop/history` | A customer's orders, newest first, 20 per page | 2 |
+
+**Lists by page:** each list reads one row more than a page, so it knows whether another page follows without counting all rows (a count
+would read every matching row again). The page links keep the search, leave out empty values, and show the pages around the current one plus
+a box to jump to any page. A form sends its empty boxes as empty values; the pages take them as "no filter". A page address with a wrong
+value gets a page that names the value (400); the API keeps its JSON answer (422).
 
 **Each page ends with what it cost:** the number of statements, the time in the database, and the request ID, which is also in the log line.
 For a customer with many orders the history shows the cost of a missing index directly.
@@ -88,6 +94,7 @@ strings and messages of database errors are not logged, because they can contain
 | Check | Result |
 |---|---|
 | 25 tests without a database: settings, refused input, behaviour without a database | Pass |
+| 14 page tests with a stand-in database: empty boxes, filters kept on every page, a next link only when rows follow, wrong addresses | Pass; 10 of 10 deliberate mistakes caught |
 | 49 tests on PostgreSQL 18 with the real migrations and generated data, logged in as `shop_app`, the pages included | Pass |
 | 12 parallel orders for the last 5 items | 5 sold, 7 refused, stock 0 |
 | 80 parallel orders with the same products in opposite order | All succeed, no deadlock |

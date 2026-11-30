@@ -23,6 +23,40 @@ def test_search_shows_the_same_products_as_the_api(client):
     assert [int(found) for found in re.findall(r'href="/shop/products/(\d+)"', page.text)] == [p["id"] for p in api]
 
 
+def products_on(html: str) -> list[int]:
+    return [int(found) for found in re.findall(r'href="/shop/products/(\d+)"', html)]
+
+
+def test_a_form_with_empty_boxes_searches_like_no_filter(client):
+    """The browser sends every box of the form, the empty ones too."""
+    sent = client.get("/shop", params={"q": "", "color": "", "category_id": "", "size": "20", "page": "2"})
+    assert sent.status_code == 200
+    assert products_on(sent.text) == products_on(client.get("/shop", params={"page": 2}).text) != []
+
+
+def test_color_and_category_find_the_same_as_the_api(client, value):
+    category = value(
+        "select category_id from shop.products where is_active and attributes->>'color' = 'black'"
+        " group by category_id order by count(*) desc, category_id limit 1"
+    )
+    search = {"color": "black", "category_id": category}
+    page = products_on(client.get("/shop", params=search).text)
+    api = client.get("/products", params={**search, "page_size": 20}).json()
+    assert api and page == [p["id"] for p in api]
+    assert all(p["attributes"]["color"] == "black" and p["category_id"] == category for p in api)
+
+
+def test_every_category_with_products_can_be_chosen(client, value):
+    html = client.get("/shop").text
+    offered = {int(found) for found in re.findall(r'<option value="(\d+)"', html)}
+    assert offered >= set(range(11, 1 + value("select max(category_id) from shop.products")))
+
+
+def test_the_last_page_has_no_next_link(client):
+    html = client.get("/shop", params={"q": "lamp", "size": 100}).text  # a few products of the small data set
+    assert products_on(html) and "next →</a>" not in html and 'class="off">next →' in html
+
+
 def test_every_page_shows_what_it_cost(client):
     page = client.get("/shop/products/1", headers={"X-Request-ID": "page-cost-test"})
     queries, milliseconds, request_id = footer(page.text)

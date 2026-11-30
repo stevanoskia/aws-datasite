@@ -120,6 +120,8 @@ PRODUCT_SEARCH = Query(
     """,
 )
 
+CATEGORIES = Query("categories", "select id, parent_id, name from shop.categories order by id")
+
 PRODUCT = Query(
     "product",
     """
