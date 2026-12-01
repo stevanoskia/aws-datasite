@@ -1,8 +1,9 @@
 # Runs the traffic generator (loadgen/) for real: every profile for a few seconds against the app on PostgreSQL 18
 # with the small data set, sending its results to Prometheus configured as on the monitoring server. No AWS access.
 #
-# Proves: every request of every profile gets an expected answer (STRICT=1), the same seed sends the same requests,
-# and the results arrive in Prometheus under the names and labels the dashboards use (listed in the run's summary).
+# Proves: the background traffic reads no big table in full, every request of every profile gets an expected answer
+# (STRICT=1), the same seed sends the same requests, and the results arrive in Prometheus under the names and labels
+# the dashboards use (listed in the run's summary).
 
 name: loadgen
 
@@ -14,6 +15,8 @@ on:
       - "scripts/loadtest_result.py" # checks the figures of a load test, below
       - "app/shop/main.py" # the API the traffic calls
       - "app/shop/models.py"
+      - "app/shop/sql.py" # the statements decide which tables an endpoint reads in full (checked below)
+      - "app/shop/service.py"
       - "terraform/modules/observability/files/obs/prometheus.yml"
       - "terraform/modules/observability/files/obs/grafana/**" # the dashboards' k6 metrics are checked below
       - ".github/workflows/loadgen.yml"
@@ -80,6 +83,67 @@ jobs:
           done
           cat "$RUNNER_TEMP/app.log"
           exit 1
+
+      # The background traffic runs all day on the real database, so it must read no big table in full: an endpoint
+      # wrongly labelled "cheap" did, and used up the database's disk burst and CPU credits (ADR-0010). PostgreSQL counts
+      # every full read per table (seq_scan). Here, right after the app started, no other traffic mixes into the count.
+      - name: The background traffic reads no big table in full
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, os, re, subprocess, sys, time
+
+          # Above 40 MB in the full data set (docs/schema.md); the smaller ones (products 25 MB, the views) stay in memory
+          BIG = ("customers", "orders", "order_items", "payments", "reviews", "events")
+          SETTINGS = ["PROFILE=background", "SEED=1", "K6_NO_USAGE_REPORT=true",
+                      "DATA_CUSTOMERS=500", "DATA_PRODUCTS=100", "DATA_ORDERS=5000"]
+
+          def k6(*extra):
+              """Runs shop.js; returns its own output and the console lines."""
+              command = ["docker", "run", "--rm", "--network", "host", "-v", f"{os.getcwd()}/loadgen:/loadgen:ro"]
+              for setting in SETTINGS + list(extra):
+                  command += ["-e", setting]
+              command += [os.environ["K6_IMAGE"], "run", "--quiet", "--log-format", "raw", "/loadgen/shop.js"]
+              done = subprocess.run(command, capture_output=True, text=True)
+              if done.returncode != 0:
+                  sys.stderr.write(done.stdout + done.stderr)
+                  print(f"::error::k6 ended with exit code {done.returncode}")
+                  sys.exit(1)
+              return done.stdout.strip(), done.stderr
+
+          def counters():
+              """Per table of the shop: full reads, inserted rows."""
+              query = "select relname, seq_scan, n_tup_ins from pg_stat_user_tables where schemaname = 'shop'"
+              out = subprocess.run(["psql", "-X", "-At", "-F", " ", "-d", "loadgen", "-c", query],
+                                   check=True, capture_output=True, text=True).stdout
+              return {name: (int(scans), int(rows)) for name, scans, rows in (line.split() for line in out.splitlines())}
+
+          # The seed fixes the requests: the dry run plans the same 300 as the measured run below
+          mix = json.load(open("loadgen/profiles.json"))["profiles"]["background"]["mix"]
+          planned = re.findall(r"^\d+ ([a-z_]+) ", k6("DRY_RUN=1", "ITERATIONS=300")[1], re.MULTILINE)
+          print("### The background traffic reads no big table in full")
+          print(f"- {len(planned)} requests, seed 1: " + ", ".join(f"{name} {planned.count(name)}" for name in sorted(mix)))
+          problems = [f"{name} is not among the planned requests: raise ITERATIONS" for name in mix if name not in planned]
+
+          before = counters()
+          summary, _ = k6("RATE=30", "DURATION=10s", "STRICT=1")  # 30 per second for 10 seconds: those 300 requests
+          time.sleep(11)  # a session reports its counters at the latest 10 seconds after it went idle
+          after = counters()
+
+          read = {name: after[name][0] - before.get(name, (0, 0))[0] for name in sorted(after)}
+          read = {name: count for name, count in read.items() if count > 0}
+          print(f"- k6: {summary}")
+          print("- tables read in full: " + (", ".join(f"{name} {count} times" for name, count in read.items()) or "none"))
+          problems += [
+              f"the background traffic read {name} in full {read[name]} times: an endpoint of its mix is not cheap (loadgen/profiles.json)"
+              for name in BIG if name in read
+          ]
+          if after["events"][1] == before.get("events", (0, 0))[1]:
+              problems.append("events got no new rows: the counters did not see the run, so nothing was measured")
+          for problem in problems:
+              print(f"::error::{problem}")
+          sys.exit(1 if problems else 0)
+          PY
 
       - name: Start Prometheus as on the monitoring server
         run: |
