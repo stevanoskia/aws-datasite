@@ -65,6 +65,7 @@ DEPLOY = step("deploy.yml", "Deploy on the app server")
     [
         (10, "the database lacks migrations"),
         (11, "the database could not be checked"),
+        (12, "the server can't write the app's logs to CloudWatch"),
         (20, "the previous one runs again"),
         (21, "the app is down"),
         (3, "failed (exit code 3)"),

@@ -25,6 +25,7 @@ push to main ─► test ─► build (ARM) ─► new migrations? ──no─�
 | Deploy user | May push to this registry, run `datasite-deploy` and `datasite-loadtest` ([ADR-0011](0011-load-tests-from-the-pipeline.md)) on the app server, and read CloudWatch figures. Nothing else: no migrate script, no shell, no secrets | [`ci-access/deploy.tf`](../../terraform/modules/ci-access/deploy.tf) |
 | Container | Read-only file system, no capabilities, no new privileges, 512 MB, a user without rights, port on 127.0.0.1 only, no host network | `deploy.sh` |
 | Logs | The pipeline prints fixed fields only: step, command ID, status, exit code, duration. The server's output stays in SSM | [`ci_send_command.sh`](../../scripts/ci_send_command.sh) |
+| App output | CloudWatch Logs `/datasite/app`, one stream per start, never waited for. Before the running version is touched, the deploy proves that the server can write there, else exit code 12 and nothing changes ([ADR-0012](0012-central-logs.md)) | `deploy.sh` |
 
 The server gets the app's password from Secrets Manager and the database address from an SSM parameter, with its own role. The
 container can't reach that role: the metadata service answers only one network hop, and the container is one hop further.

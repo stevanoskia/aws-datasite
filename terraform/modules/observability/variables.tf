@@ -33,6 +33,23 @@ variable "app_instance_id" {
   type        = string
 }
 
+variable "agents_log_group" {
+  description = "CloudWatch log group of the containers on the app server (made by 30-app, which owns the server's rights)"
+  type        = string
+}
+
+variable "obs_log_group" {
+  description = "CloudWatch log group of the monitoring server's containers (made here)"
+  type        = string
+  default     = "/datasite/obs"
+}
+
+variable "obs_log_retention_days" {
+  description = "Days CloudWatch keeps the monitoring server's container output"
+  type        = number
+  default     = 14
+}
+
 variable "permissions_boundary_arn" {
   description = "Permissions boundary every project IAM role must carry"
   type        = string

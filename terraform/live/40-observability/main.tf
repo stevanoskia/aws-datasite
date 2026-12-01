@@ -40,6 +40,7 @@ module "obs" {
   subnet_id                = data.terraform_remote_state.network.outputs.app_subnet_ids[var.instance_az_index]
   app_security_group_id    = data.terraform_remote_state.network.outputs.app_security_group_id
   app_instance_id          = data.terraform_remote_state.app.outputs.app_instance_id
+  agents_log_group         = "/datasite/agents" # made by 30-app, which owns the app server's rights
   permissions_boundary_arn = data.aws_iam_policy.boundary.arn
 
   background_rate = var.background_rate

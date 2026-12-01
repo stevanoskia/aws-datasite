@@ -1,5 +1,14 @@
 # App server: the collector and the background traffic next to the app (the app itself is started by the deploy script).
 # Host network: Alloy and k6 reach the app on the server's localhost, where the app listens.
+
+# Their output goes to CloudWatch Logs; "docker logs" still works on the server (Docker keeps a local copy).
+# non-blocking: a slow or unreachable CloudWatch never holds a container up (lines are dropped once 4 MB wait)
+x-log-options: &log-options
+  awslogs-region: ${region}
+  awslogs-group: ${log_group}
+  mode: non-blocking
+  max-buffer-size: 4m
+
 services:
   alloy:
     image: ${images.alloy}
@@ -19,6 +28,11 @@ services:
       - /:/host/root:ro,rslave
     mem_limit: 200m
     restart: unless-stopped
+    logging:
+      driver: awslogs
+      options:
+        <<: *log-options
+        awslogs-stream: alloy
 %{ if background_rate > 0 ~}
 
   traffic:
@@ -44,6 +58,11 @@ services:
       - ./loadgen:/loadgen:ro
     mem_limit: 200m
     restart: unless-stopped
+    logging:
+      driver: awslogs
+      options:
+        <<: *log-options
+        awslogs-stream: traffic
 %{ endif ~}
 
 volumes:

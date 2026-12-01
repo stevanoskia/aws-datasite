@@ -24,3 +24,7 @@ answers the same questions: what, why, how, alternatives, why this one, drawback
 | [0006](adr/0006-application-database-login.md) | The application's database login |
 | [0007](adr/0007-application.md) | Application |
 | [0008](adr/0008-deployment.md) | Deployment of the app |
+| [0009](adr/0009-metrics-prometheus-grafana.md) | Metrics with Prometheus and Grafana |
+| [0010](adr/0010-traffic-generator.md) | Reproducible traffic and background traffic |
+| [0011](adr/0011-load-tests-from-the-pipeline.md) | Load tests from the pipeline |
+| [0012](adr/0012-central-logs.md) | Central logs in CloudWatch Logs |

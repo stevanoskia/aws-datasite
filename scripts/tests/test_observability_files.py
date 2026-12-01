@@ -33,6 +33,18 @@ def test_every_container_has_a_memory_limit_and_restarts():
             assert "restart: unless-stopped" in block, f"{name}: does not come back after a restart of the server"
 
 
+def test_every_container_logs_to_cloudwatch_without_ever_waiting_for_it():
+    for compose in (OBS, APP):
+        options = re.search(r"^x-log-options: &log-options\n((?:  .*\n)+)", compose, re.MULTILINE)
+        assert options, "no shared log options"
+        for line in ("awslogs-region: ${region}", "awslogs-group: ${log_group}", "mode: non-blocking"):
+            assert f"  {line}\n" in options.group(1), f"log options lack {line}"
+        assert re.search(r"^  max-buffer-size: \d+m$", options.group(1), re.MULTILINE)
+        for name, block in services(compose).items():
+            expected = f"    logging:\n      driver: awslogs\n      options:\n        <<: *log-options\n        awslogs-stream: {name}\n"
+            assert expected in block, f"{name}: its output does not go to CloudWatch, or not in a stream of its own"
+
+
 def test_every_image_comes_from_the_pinned_list():
     for compose in (OBS, APP):
         for name, block in services(compose).items():

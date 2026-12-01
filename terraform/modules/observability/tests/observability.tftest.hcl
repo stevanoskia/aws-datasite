@@ -11,6 +11,9 @@ mock_provider "aws" {
   mock_resource "aws_ssm_document" {
     defaults = { latest_version = "3" }
   }
+  mock_data "aws_region" {
+    defaults = { region = "eu-north-1" }
+  }
 }
 
 variables {
@@ -21,6 +24,7 @@ variables {
   app_security_group_id    = "sg-0app0000000000000"
   app_instance_id          = "i-0app0000000000000"
   permissions_boundary_arn = "arn:aws:iam::123456789012:policy/test-boundary"
+  agents_log_group         = "/test/agents"
   # The real traffic files, so that the document test below covers them too
   loadgen_files = { for name in fileset("../../../loadgen", "*.{js,json}") : name => file("../../../loadgen/${name}") }
 }
@@ -43,6 +47,27 @@ run "only_the_app_server_reaches_prometheus" {
       && aws_vpc_security_group_egress_rule.app_to_prometheus.from_port == 9090
     )
     error_message = "The app server may send to the monitoring server's port 9090 only."
+  }
+}
+
+run "each_server_s_containers_log_into_their_own_group" {
+  assert {
+    condition = (
+      strcontains(local.obs_files["compose.yaml"], "awslogs-group: /datasite/obs")
+      && strcontains(local.app_files["compose.yaml"], "awslogs-group: /test/agents")
+      && alltrue([for key in ["obs", "app"] : strcontains(local.documents[key].files["compose.yaml"], "awslogs-region: eu-north-1")])
+    )
+    error_message = "The monitoring server's containers must write to its group, the app server's to the agents' group, in this region."
+  }
+
+  assert {
+    condition     = module.obs_logs.name == "/datasite/obs" && module.obs_logs.retention_days == 14
+    error_message = "The monitoring server's group must exist here and keep its lines 14 days."
+  }
+
+  assert {
+    condition     = module.obs_logs.writer_role_name == module.host.role_name
+    error_message = "Only the monitoring server's role may write into its group."
   }
 }
 

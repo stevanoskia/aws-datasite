@@ -25,6 +25,7 @@ locals {
     APP_UID              = "10001" # the user the app's image runs as
     CONTAINER            = local.container
     PORT                 = tostring(var.app_port)
+    LOG_GROUP            = var.log_group_name # the app's output goes to CloudWatch Logs
   }
 
   scripts = {

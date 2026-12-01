@@ -5,6 +5,7 @@
 #   module.db_secret   the app's database password, readable by this server only
 #   module.migrate_secret  the migration login's password, readable by this server only
 #   module.deploy      image registry and the fixed deploy and migrate scripts (ADR-0008)
+#   module.*_logs      CloudWatch log groups the app server writes to: the app, and the agents next to it (ADR-0012)
 #   module.schedule    weekdays 07:00-19:00 only
 
 data "terraform_remote_state" "network" {
@@ -63,6 +64,25 @@ module "deploy" {
   db_address_parameter = "/datasite/db/address" # made by 20-data
   app_secret_name      = module.db_secret.name
   migrate_secret_name  = module.migrate_secret.name
+  log_group_name       = module.app_logs.name
+}
+
+# The app's own output: kept as long as the project runs
+module "app_logs" {
+  source = "../../modules/log-group"
+
+  name             = "/datasite/app" # names that start with "aws" are AWS's own
+  retention_days   = 90
+  writer_role_name = module.app_host.role_name
+}
+
+# The collector and the background traffic on the same server (written by 40-observability's containers)
+module "agent_logs" {
+  source = "../../modules/log-group"
+
+  name             = "/datasite/agents"
+  retention_days   = 14
+  writer_role_name = module.app_host.role_name
 }
 
 module "schedule" {

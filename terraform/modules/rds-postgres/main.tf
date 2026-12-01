@@ -76,10 +76,26 @@ resource "aws_db_parameter_group" "this" {
   }
 }
 
+# --- Log: exported to CloudWatch -----------------------------------------------------------
+# RDS keeps its own log files for 3 days, readable only by download. It writes the export into groups with fixed
+# names; they are made here first, with their retention, or RDS would make them itself and keep the lines forever.
+
+locals {
+  identifier  = "${var.name_prefix}-db"
+  log_exports = ["postgresql", "upgrade"]
+}
+
+resource "aws_cloudwatch_log_group" "exports" {
+  for_each = toset(local.log_exports)
+
+  name              = "/aws/rds/instance/${local.identifier}/${each.key}"
+  retention_in_days = var.log_retention_days
+}
+
 # --- The instance -------------------------------------------------------------------------
 
 resource "aws_db_instance" "this" {
-  identifier     = "${var.name_prefix}-db"
+  identifier     = local.identifier
   engine         = "postgres"
   engine_version = var.engine_version
   instance_class = var.instance_class
@@ -109,8 +125,11 @@ resource "aws_db_instance" "this" {
   apply_immediately                     = true
   performance_insights_enabled          = true
   performance_insights_retention_period = 7 # free
+  enabled_cloudwatch_logs_exports       = local.log_exports
 
   deletion_protection       = true
   skip_final_snapshot       = false
   final_snapshot_identifier = "${var.name_prefix}-db-final"
+
+  depends_on = [aws_cloudwatch_log_group.exports] # the groups must exist before RDS writes into them
 }

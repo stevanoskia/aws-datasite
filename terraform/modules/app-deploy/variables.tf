@@ -43,6 +43,11 @@ variable "migrate_secret_name" {
   type        = string
 }
 
+variable "log_group_name" {
+  description = "CloudWatch log group the app's container writes to (the server's role may write into it)"
+  type        = string
+}
+
 variable "app_port" {
   description = "Port of the app on the server (localhost only)"
   type        = number

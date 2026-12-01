@@ -36,6 +36,8 @@ laptop:      tunnel.ps1 grafana ── SSM port forwarding ──> Grafana
   not with `dirname()`, which returns `\` on Windows.
 - **Limits:** memory per container (Prometheus 700 MB, Grafana 350 MB, Alloy 200 MB), Prometheus keeps 30 days and at most
   12 GB. Images are pinned by digest.
+- **The containers' own output:** CloudWatch Logs, 14 days: `/datasite/obs` for Prometheus and Grafana, `/datasite/agents`
+  for Alloy and the background traffic ([ADR-0012](0012-central-logs.md)).
 - **Grafana without its own login:** anonymous access with the Admin role, login form off. The tunnel is the authentication.
   Dashboards are provisioned from Git and can't be changed in the browser.
 - **Dashboards:** *Service* (requests per route and status, 5xx share, duration p50/p95/p99, statement duration per query,

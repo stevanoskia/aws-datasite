@@ -94,6 +94,33 @@ run "query_statistics_are_on" {
   }
 }
 
+run "the_database_log_goes_to_cloudwatch_for_90_days" {
+  assert {
+    condition     = toset(aws_db_instance.this.enabled_cloudwatch_logs_exports) == toset(["postgresql", "upgrade"])
+    error_message = "RDS must export its PostgreSQL and upgrade logs to CloudWatch."
+  }
+
+  # RDS writes into /aws/rds/instance/<identifier>/<log>: any other name, and RDS makes its own group, kept forever
+  assert {
+    condition = alltrue([
+      for log in ["postgresql", "upgrade"] :
+      aws_cloudwatch_log_group.exports[log].name == "/aws/rds/instance/${aws_db_instance.this.identifier}/${log}"
+      && aws_cloudwatch_log_group.exports[log].retention_in_days == 90
+    ])
+    error_message = "The groups must carry the names RDS writes to and keep the lines 90 days."
+  }
+}
+
+run "rejects_database_logs_kept_forever" {
+  command = plan
+
+  variables {
+    log_retention_days = 0
+  }
+
+  expect_failures = [var.log_retention_days]
+}
+
 run "rejects_a_single_zone" {
   command = plan
 

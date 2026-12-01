@@ -69,6 +69,7 @@ jobs:
             0) message="deployed and healthy" ;;
             10) message="refused: the database lacks migrations of this version; run the app workflow with 'migrate'" ;;
             11) message="refused: the database could not be checked; nothing changed" ;;
+            12) message="refused: the server can't write the app's logs to CloudWatch; nothing changed" ;;
             20) message="the new version was unhealthy: the previous one runs again" ;;
             21) message="the new version was unhealthy, and no earlier version could be started: the app is down" ;;
             *) message="failed (exit code $code)" ;;

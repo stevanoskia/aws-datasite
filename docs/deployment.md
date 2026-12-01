@@ -39,6 +39,7 @@ and step that runs, and when a job waits for an approval. The percentage compare
 | 3 | The server is not running | Wait for its hours, or start it, then run the workflow again |
 | 10 | The database lacks migrations of this version; nothing changed | Run the app workflow by hand with **migrate** |
 | 11 | The database could not be checked; nothing changed | Check that the database is running |
+| 12 | The server can't write the app's logs to CloudWatch; nothing changed | Check that the infrastructure apply made the log group `/datasite/app` and the server's right to write into it |
 | 20 | The new version was unhealthy; the previous one runs again | Read the server's output (below), fix, push |
 | 21 | Unhealthy, and no earlier version could be started: **the app is down** | Deploy a known good version by hand (below) |
 

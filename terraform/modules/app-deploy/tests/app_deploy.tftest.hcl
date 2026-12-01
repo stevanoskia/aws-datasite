@@ -23,6 +23,14 @@ variables {
   db_address_parameter = "/test/db/address"
   app_secret_name      = "test/app-db"
   migrate_secret_name  = "test/migrate-db"
+  log_group_name       = "/test/app"
+}
+
+run "the_app_s_output_goes_to_its_log_group" {
+  assert {
+    condition     = contains(jsondecode(aws_ssm_document.this["deploy"].content).mainSteps[0].inputs.runCommand, "LOG_GROUP='/test/app'")
+    error_message = "The deploy script must get the log group that the app's container writes to."
+  }
 }
 
 run "a_version_is_never_replaced" {

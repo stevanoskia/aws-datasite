@@ -34,6 +34,17 @@ def test_the_server_reads_the_parameter_that_20_data_makes():
     assert value("terraform/live/30-app/main.tf", "db_address_parameter") == PARAMETER
 
 
+def log_groups_of(file: str) -> set[str]:
+    """Names of the log groups that a stack makes with the log-group module."""
+    text = (ROOT / file).read_text(encoding="utf-8")
+    return set(re.findall(r'source\s*=\s*"\.\./\.\./modules/log-group"\s*\n\s*\n?\s*name\s*=\s*"([^"]+)"', text))
+
+
+def test_the_collector_logs_into_a_group_that_30_app_makes():
+    # 30-app owns the app server's rights; a group it doesn't make can't be written: the containers would not start
+    assert value("terraform/live/40-observability/main.tf", "agents_log_group") in log_groups_of("terraform/live/30-app/main.tf")
+
+
 def test_no_ssm_name_is_reserved_by_aws():
     for name in (PREFIX, PARAMETER.lstrip("/")):
         assert not re.match(r"(aws|amazon|amzn|ssm)", name, re.IGNORECASE), name

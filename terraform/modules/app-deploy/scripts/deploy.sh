@@ -5,6 +5,7 @@
 #    0  deployed and healthy
 #   10  the database lacks migrations that this version needs: nothing changed
 #   11  the database could not be checked: nothing changed
+#   12  the server can't write the app's logs to CloudWatch: nothing changed
 #   20  the new version was unhealthy; the previous version runs again
 #   21  the new version was unhealthy, and no earlier version could be started
 # Everything this script prints stays in AWS (SSM command output); it never reaches the pipeline log.
@@ -49,9 +50,22 @@ else
   exit 11
 fi
 
+# The app's output goes to CloudWatch Logs; "docker logs" still works on the server (Docker keeps a local copy).
+# non-blocking: a slow or unreachable CloudWatch never holds the app up (lines are dropped once 4 MB wait)
+log_args=(--log-driver awslogs --log-opt "awslogs-region=$REGION" --log-opt "awslogs-group=$LOG_GROUP")
+
+# The server must be able to write there before the running version is touched. Blocking on purpose:
+# a container that can't create its log stream then fails to start, so this check fails too.
+if ! docker run --rm "${log_args[@]}" --log-opt awslogs-stream=preflight --entrypoint true "$image" > /dev/null 2>&1; then
+  echo "logging not ready: nothing changed"
+  exit 12
+fi
+
 start() {
   docker rm -f "$CONTAINER" > /dev/null 2>&1 || true
   docker run -d --name "$CONTAINER" --restart unless-stopped "${container_args[@]}" \
+    "${log_args[@]}" --log-opt mode=non-blocking --log-opt max-buffer-size=4m \
+    --log-opt "awslogs-stream=$2/$(date -u +%Y%m%dT%H%M%SZ)" \
     -e "APP_VERSION=$2" -p "127.0.0.1:$PORT:8000" "$1" > /dev/null
 }
 

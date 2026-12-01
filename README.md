@@ -7,7 +7,7 @@ A small internal web application on AWS, used to practise cloud infrastructure, 
   this account, see [ADR-0001](docs/adr/0001-ci-access-without-oidc.md)). Tests gate every deploy, and infrastructure changes are applied only after approval.
 - **Workload:** a FastAPI app with parameterized SQL ([ADR-0007](docs/adr/0007-application.md)), plus reproducible simulated traffic (k6) with read-heavy and write-heavy patterns.
 - **Database:** query analysis (`pg_stat_statements`, `EXPLAIN (ANALYZE, BUFFERS)`), indexing strategies, storage growth, maintenance.
-- **Observability:** Prometheus, Grafana and Loki, with dashboards and alerts.
+- **Observability:** Prometheus and Grafana for metrics, CloudWatch Logs for app and database logs, with dashboards and alerts.
 - **Security:** nothing is publicly reachable; access goes through a private path only.
 
 ## Architecture
@@ -25,14 +25,14 @@ Target architecture. Parts marked ✅ exist.
  │   NAT instance (outbound only, nothing in from the internet) ✅                            │
  │                                                                                            │
  │ private-app subnets (2 AZs), no public IPs                                                 │
- │   app host:  FastAPI app ✅ · k6 traffic generator · Grafana Alloy (metrics ✅, logs)      │
- │   obs host:  Prometheus ✅ · Grafana ✅ · Loki · postgres_exporter · YACE (CloudWatch)     │
+ │   app host:  FastAPI app ✅ · k6 traffic generator · Grafana Alloy (metrics ✅)            │
+ │   obs host:  Prometheus ✅ · Grafana ✅ · postgres_exporter · YACE (CloudWatch)            │
  │                                                                                            │
  │ private-db subnets (2 AZs), no route out                                                   │
  │   RDS PostgreSQL 18 (db.t4g.micro), encrypted, not public, point-in-time recovery ✅       │
  │                                                                                            │
  │ Security groups chained: app → db, app → obs (metrics), obs → db; nothing open to internet │
- │ VPC flow logs · S3 gateway endpoint · RDS logs → CloudWatch Logs → Loki                    │
+ │ VPC flow logs · S3 gateway endpoint · container and RDS logs → CloudWatch Logs             │
  └────────────────────────────────────────────────────────────────────────────────────────────┘
 
  Outside the VPC
@@ -45,8 +45,8 @@ Target architecture. Parts marked ✅ exist.
 |---|---|
 | `00-bootstrap` | State bucket, alerts topic, budget, CI access ([ADR-0001](docs/adr/0001-ci-access-without-oidc.md), [ADR-0002](docs/adr/0002-terraform-layout-and-state.md)) |
 | `10-network` | VPC, subnets, NAT instance, flow logs, private access ([ADR-0003](docs/adr/0003-network-isolation-and-private-access.md)) |
-| `20-data` | RDS PostgreSQL, its settings and automatic stop ([ADR-0005](docs/adr/0005-database.md)) |
-| `30-app` | App server with Docker, automatic stop ([ADR-0004](docs/adr/0004-servers-and-automatic-stop.md)), the app's database password ([ADR-0006](docs/adr/0006-application-database-login.md)), image registry and deploy scripts ([ADR-0008](docs/adr/0008-deployment.md)) |
+| `20-data` | RDS PostgreSQL, its settings, its log export and automatic stop ([ADR-0005](docs/adr/0005-database.md), [ADR-0012](docs/adr/0012-central-logs.md)) |
+| `30-app` | App server with Docker, automatic stop ([ADR-0004](docs/adr/0004-servers-and-automatic-stop.md)), the app's database password ([ADR-0006](docs/adr/0006-application-database-login.md)), image registry and deploy scripts ([ADR-0008](docs/adr/0008-deployment.md)), log groups of the app server ([ADR-0012](docs/adr/0012-central-logs.md)) |
 | `40-observability` | Monitoring server with Prometheus and Grafana, and on the app server the collector, the background traffic and the load-test script ([ADR-0009](docs/adr/0009-metrics-prometheus-grafana.md), [ADR-0010](docs/adr/0010-traffic-generator.md), [ADR-0011](docs/adr/0011-load-tests-from-the-pipeline.md)) |
 
 ## Documentation

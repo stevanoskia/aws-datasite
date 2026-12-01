@@ -34,6 +34,8 @@ case "$1" in
           case "$argument" in *:/run/secrets/pgpass:ro) cp "${argument%:/run/secrets/pgpass:ro}" "$FAKE/passfile_seen" ;; esac
         done
         exit "$(cat "$FAKE/migrate_code")" ;;
+      # Can the server write to its log group? (a container with the awslogs driver can't start otherwise)
+      *awslogs-stream=preflight*) [ -e "$FAKE/logs_down" ] && exit 1; exit 0 ;;
       *" -d "*)
         tag="${image##*:}"
         if ! [[ "$tag" =~ ^[0-9a-f]{40}$ ]]; then echo "invalid reference format" >&2; exit 125; fi  # like docker
@@ -90,7 +92,8 @@ class Server:
             (self.bin / name).chmod(0o755)  # Linux runs only executable files (Windows doesn't check)
         self.values = {**settings(), "REPOSITORY": REPOSITORY, "REGION": "eu-north-1", "DB_ADDRESS_PARAMETER": "/test/db/address",
                        "STATE": self.state.as_posix(), "RUN_DIR": self.run_dir.as_posix(), "APP_UID": "10001", "CONTAINER": "test-app",
-                       "PORT": "8000", "APP_SECRET": "test/app-db", "MIGRATE_SECRET": "test/migrate-db"}  # fmt: skip
+                       "PORT": "8000", "APP_SECRET": "test/app-db", "MIGRATE_SECRET": "test/migrate-db",
+                       "LOG_GROUP": "/test/app"}  # fmt: skip
         self.set(schema_code="0", migrate_code="0", healthy=TAG, images=f"{TAG} {OLD} {'c' * 40}")
 
     def set(self, **files: str) -> None:
@@ -149,6 +152,33 @@ def test_a_healthy_version_is_deployed(server):
         assert safe in started
     assert "--network host" not in server.read("docker.log")  # the container must not reach the server's credentials
     assert server.read("removed") == "id-" + "c" * 40  # only images that are neither current nor previous
+
+
+def test_the_app_s_output_goes_to_cloudwatch_without_ever_holding_it_up(server):
+    server.deployed_before(OLD)
+    code, _ = server.run("deploy")
+    started = [line for line in server.read("docker.log").splitlines() if line.startswith("run -d")][-1]
+    for option in ("--log-driver awslogs", "awslogs-group=/test/app", "awslogs-region=eu-north-1", "mode=non-blocking", "max-buffer-size=4m"):
+        assert option in started, f"the app container lacks {option}"
+    assert re.search(rf"awslogs-stream={TAG}/\d{{8}}T\d{{6}}Z ", started), "each start needs its own stream, named after the version"
+    assert code == 0
+
+
+def test_the_schema_check_keeps_its_output_in_the_deploy_output(server):
+    server.run("deploy")
+    check = [line for line in server.read("docker.log").splitlines() if "shop.schema_check" in line][0]
+    assert "awslogs" not in check  # its "missing migrations" line must reach the SSM output
+
+
+def test_nothing_changes_when_the_server_cannot_write_its_logs(server):
+    server.deployed_before(OLD)
+    server.set(logs_down="yes")
+    code, output = server.run("deploy")
+    assert (code, server.current, server.read("running")) == (12, OLD, OLD)
+    assert "run -d" not in server.read("docker.log") and "logging not ready" in output
+    preflight = [line for line in server.read("docker.log").splitlines() if "preflight" in line][0]
+    # Blocking (the default): only then does a container that can't create its stream fail to start
+    assert "--log-driver awslogs" in preflight and "non-blocking" not in preflight
 
 
 @pytest.mark.parametrize("schema, expected", [("10", 10), ("1", 11)])

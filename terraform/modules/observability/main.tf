@@ -9,8 +9,13 @@
 # A load test runs on the app server too (document <prefix>-loadtest, scripts/loadtest.sh): the app can't be reached
 # from outside the VPC. The pipeline starts it with the deploy user; the profiles are the files written by this module.
 #
+# Every container's output goes to CloudWatch Logs: the monitoring server's into its own group (made here), the app
+# server's agents' into the group that 30-app makes, because 30-app owns that server's rights.
+#
 # The configuration files live in files/. Terraform puts them into two SSM documents, and an association runs each
 # document on its server whenever the files change: config change -> plan -> approval -> apply -> servers updated.
+
+data "aws_region" "current" {}
 
 locals {
   full_name = "${var.name_prefix}-obs"
@@ -21,12 +26,13 @@ locals {
     grafana_port    = var.grafana_port
     app_port        = var.app_port
     images          = var.images
+    region          = data.aws_region.current.region # where the containers' output goes (CloudWatch Logs)
   }
 
   prometheus_address = "${module.host.private_ip}:${var.prometheus_port}"
 
   obs_files = {
-    "compose.yaml"                                     = templatefile("${path.module}/files/obs/compose.yaml", local.values)
+    "compose.yaml"                                     = templatefile("${path.module}/files/obs/compose.yaml", merge(local.values, { log_group = module.obs_logs.name }))
     "prometheus.yml"                                   = file("${path.module}/files/obs/prometheus.yml")
     "grafana/provisioning/datasources/prometheus.yaml" = file("${path.module}/files/obs/grafana/datasources.yaml")
     "grafana/provisioning/dashboards/files.yaml"       = file("${path.module}/files/obs/grafana/dashboards.yaml")
@@ -38,6 +44,7 @@ locals {
   app_compose = templatefile("${path.module}/files/app/compose.yaml", merge(local.values, {
     background_rate = var.background_rate
     otlp_endpoint   = local.prometheus_address # k6 wants host and port only
+    log_group       = var.agents_log_group
   }))
 
   app_files = merge(
@@ -117,6 +124,15 @@ resource "aws_vpc_security_group_egress_rule" "app_to_prometheus" {
   from_port                    = var.prometheus_port
   to_port                      = var.prometheus_port
   referenced_security_group_id = aws_security_group.obs.id
+}
+
+# The containers' output (Prometheus, Grafana): CloudWatch Logs, written by this server's role only
+module "obs_logs" {
+  source = "../log-group"
+
+  name             = var.obs_log_group
+  retention_days   = var.obs_log_retention_days
+  writer_role_name = module.host.role_name
 }
 
 module "host" {

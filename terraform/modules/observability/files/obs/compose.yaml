@@ -1,5 +1,14 @@
 # Monitoring server. Memory limits keep the containers inside the server's 2 GB
 # (Loki and the database exporters join them later). Images are pinned by digest.
+
+# Their output goes to CloudWatch Logs; "docker logs" still works on the server (Docker keeps a local copy).
+# non-blocking: a slow or unreachable CloudWatch never holds a container up (lines are dropped once 4 MB wait)
+x-log-options: &log-options
+  awslogs-region: ${region}
+  awslogs-group: ${log_group}
+  mode: non-blocking
+  max-buffer-size: 4m
+
 services:
   prometheus:
     image: ${images.prometheus}
@@ -17,6 +26,11 @@ services:
       - prometheus-data:/prometheus
     mem_limit: 700m
     restart: unless-stopped
+    logging:
+      driver: awslogs
+      options:
+        <<: *log-options
+        awslogs-stream: prometheus
 
   grafana:
     image: ${images.grafana}
@@ -38,6 +52,11 @@ services:
       - grafana-data:/var/lib/grafana
     mem_limit: 350m
     restart: unless-stopped
+    logging:
+      driver: awslogs
+      options:
+        <<: *log-options
+        awslogs-stream: grafana
 
 volumes:
   prometheus-data:

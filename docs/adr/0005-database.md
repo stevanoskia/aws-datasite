@@ -20,6 +20,8 @@ The project needs PostgreSQL on the smallest practical RDS instance, private, an
 **Settings for the investigations:** `pg_stat_statements` and `auto_explain` are loaded; statements slower than 500 ms are logged with their plan;
 lock waits, temporary files over 1 MB and autovacuum runs over 1 s are logged; I/O timing is on. `auto_explain.log_analyze` is **off**, because it
 instruments every statement; it is switched on only during an investigation. Performance Insights keeps 7 days (free).
+The log is exported to CloudWatch Logs (`/aws/rds/instance/aws-datasite-db/postgresql`) and kept 90 days there; RDS keeps its
+own files for 3 days ([ADR-0012](0012-central-logs.md)).
 
 Code: [`modules/rds-postgres`](../../terraform/modules/rds-postgres/main.tf), [`live/20-data`](../../terraform/live/20-data/main.tf).
 
