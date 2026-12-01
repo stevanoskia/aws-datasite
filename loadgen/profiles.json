@@ -9,7 +9,7 @@
     "customer": { "kind": "read", "cost": "cheap", "reads": "customers by primary key" },
     "customer_by_email": { "kind": "read", "cost": "scan", "reads": "all customers (43 MB): no index on lower(email)" },
     "order_history": { "kind": "read", "cost": "scan", "reads": "all orders (403 MB): no index on customer_id" },
-    "orders_delivered": { "kind": "read", "cost": "cheap", "reads": "the first delivered orders (98% are delivered, so the scan stops early)" },
+    "orders_delivered": { "kind": "read", "cost": "scan", "reads": "all orders (403 MB): sorted by created_at, so the scan can't stop at the first 20" },
     "orders_by_status": { "kind": "read", "cost": "scan", "reads": "most of orders for a rare status" },
     "order_detail": { "kind": "read", "cost": "scan", "reads": "order and lines by key, all payments (372 MB): no index on order_id" },
     "product_search": { "kind": "read", "cost": "cheap", "reads": "all products (25 MB, stays in memory)" },
@@ -24,9 +24,9 @@
   },
   "profiles": {
     "background": {
-      "about": "All day on the app server: a little real use, only requests that need no full scan",
+      "about": "All day on the app server: a little real use, only requests that read no big table in full",
       "shape": "constant", "rate": 1.5, "duration": "13h",
-      "mix": { "customer": 30, "product_search": 35, "daily_sales": 15, "orders_delivered": 10,
+      "mix": { "customer": 35, "product_search": 35, "daily_sales": 20,
                "add_event": 7, "place_order": 2, "add_review": 1 }
     },
     "read-heavy": {

@@ -16,7 +16,7 @@ reports up to 1.5 GB. The instance (`db.t4g.micro`, 1 GB memory) bursts on CPU c
 
 | Profile | Shape | Reads / writes | Default rate, duration |
 |---|---|---|---|
-| `background` | constant | 90 / 10, only endpoints without a full scan | 1.5 per second, 13 hours |
+| `background` | constant | 90 / 10, only endpoints that read no big table in full | 1.5 per second, 13 hours |
 | `read-heavy` | constant | 90 / 10 | 5 per second, 10 minutes |
 | `write-heavy` | constant | 30 / 70 | 5 per second, 10 minutes |
 | `mixed` | constant | 60 / 40 | 5 per second, 10 minutes |
@@ -38,8 +38,11 @@ reports up to 1.5 GB. The instance (`db.t4g.micro`, 1 GB memory) bursts on CPU c
   product and order number would become a series of its own. Each run carries `profile` and `seed` labels.
 - **Background traffic:** a `traffic` container on the app server runs the `background` profile at 1.5 requests per second
   (stack variable `background_rate`; 0 removes the container). It uses only the endpoints marked `cheap`: customer by key,
-  product search (25 MB, stays in memory), delivered orders, daily sales from the materialized view, and the inserts of events,
-  orders and reviews. It runs in the host network like Alloy, because the app listens on the server's localhost only, and
+  product search (25 MB, stays in memory), daily sales from the materialized view, and the inserts of events, orders and
+  reviews. `cheap` means that the endpoint reads none of the big tables in full: `customers`, `orders`, `order_items`,
+  `payments`, `reviews` and `events`, each above 40 MB in the full data set. The loadgen workflow measures it: right after
+  the app starts, it sends the profile's 300 requests of seed 1 and reads PostgreSQL's per-table count of full reads
+  (`seq_scan`). It runs in the host network like Alloy, because the app listens on the server's localhost only, and
   it publishes no port. It sends no usage report to Grafana Labs (`K6_NO_USAGE_REPORT`). It runs while the server runs
   (weekdays 07:00–19:00) and starts again after 13 hours or after a restart.
 - **Delivery:** the stack `40-observability` reads `loadgen/*.js` and `*.json` and writes them to the app server with the
@@ -60,6 +63,12 @@ reports up to 1.5 GB. The instance (`db.t4g.micro`, 1 GB memory) bursts on CPU c
   tables keep growing during working hours. That growth is measured with the size snapshots.
 - **Measurements:** the background traffic is part of what the database sees. A measured run stops it first and starts it
   again afterwards.
+- **A label is a claim until it is measured:** `orders_delivered` (`/orders?status=delivered&limit=20`) was first marked
+  `cheap`, on the assumption that the scan stops at the first delivered orders. Its statement sorts by `created_at`, which
+  has no index, so every call read and sorted all 5 million orders (403 MB). At 0.15 calls per second it emptied the
+  database's disk burst several times a day (`EBSByteBalance%` at 0 %) and kept its CPU credits at 0. On 2026-12-01 it
+  caused 85 statement timeouts in the first hour after the start, and a refused deploy: the deploy's database check could
+  not connect within 5 seconds. It is no longer part of the background mix; its share went to `customer` and `daily_sales`.
 - **Security:** like Alloy, k6 runs in the app server's host network and can reach the instance metadata and the server's role.
   The image is pinned by digest, and the scripts come from Git through an approved apply.
 - **Hot rows:** the hottest products lose stock over time; their orders then answer 409, which counts as a correct answer.
@@ -89,6 +98,9 @@ reports up to 1.5 GB. The instance (`db.t4g.micro`, 1 GB memory) bursts on CPU c
   - Seed 7 twice gave the same 300 requests, and seed 8 gave others.
   - The results arrived in a Prometheus configured as on the monitoring server, with `job="k6"` and the labels
     `name` (all 15 endpoints), `method`, `status`, `expected_response`, `scenario`, `profile` and `seed`, and no `url`.
+- The loadgen workflow measures the background traffic: 300 requests of seed 1 against the app on PostgreSQL 18 with the
+  small data set, about 22 seconds. With the old mix it failed as intended: `orders` was read in full 32 times, once per
+  planned `orders_delivered` request. The other tables read in full were small: `products`, `mv_product_rating`, `inventory`.
 - Metric names as Prometheus stores them (OpenTelemetry translation, unit as suffix):
   - Durations are histograms with fixed buckets: `k6_http_req_duration_milliseconds_bucket`, `_sum` and `_count`. Likewise
     `k6_http_req_waiting_…`, `k6_http_req_blocked_…`, `k6_iteration_duration_…` and the other request phases.
@@ -100,7 +112,7 @@ reports up to 1.5 GB. The instance (`db.t4g.micro`, 1 GB memory) bursts on CPU c
 
 ## Outcome and further improvements
 Every profile can be run with one command, and the same seed repeats it. The background traffic keeps the dashboards
-supplied without full scans. The *Load test* dashboard shows k6's view per endpoint, with a profile selector. Its duration
+supplied without reading a big table in full, which the loadgen workflow measures. The *Load test* dashboard shows k6's view per endpoint, with a profile selector. Its duration
 percentiles come from fixed histogram buckets, so values between two bucket limits are estimates. Load tests from the
 pipeline, with warm-up, paused background traffic, CPU credit check and row estimates: [ADR-0011](0011-load-tests-from-the-pipeline.md).
 Recommended next: finer duration buckets (native histograms) if the fixed ones prove too coarse.
