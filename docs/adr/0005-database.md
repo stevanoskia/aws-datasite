@@ -56,7 +56,11 @@ Code: [`modules/rds-postgres`](../../terraform/modules/rds-postgres/main.tf), [`
   recommends). A password set any other way, such as a client's user dialog or psql's `\password`, is logged, as text or as
   a verifier. RDS's own actions as `rdsadmin`, the rotation of the master password among them, are logged only when
   `rds.force_admin_logging_level` is set, according to AWS; it is not set here.
-- **Log volume:** a login and a session end are a few lines each; the app keeps its connections in a pool.
+- **Log volume:** a login is two lines and a session end one; the app keeps its connections in a pool. RDS's internal user
+  `rdsadmin` logs its own logins too: about 90 lines (16 KB) an hour.
+- **Every reload of the settings,** each morning's start included, logs that RDS's own `unix_socket_permissions` needs a
+  restart and that the configuration file "contains errors; unaffected changes were applied". Both come from RDS, not
+  from this parameter group, and the other settings apply.
 - **Cost (estimate):** about $0.20 per working day, plus about $3 per month for disk and the secret.
 
 ## Validation
@@ -74,7 +78,19 @@ The log settings: one more module test (the prefix with error code and applicati
 schema changes only, parameter values between 1 byte and 1 KB, every log setting applied without a restart); 11 mistakes
 planted one at a time, all caught. [`db/test.sh`](../../db/test.sh) logs schema changes on its test database and lets the
 server send its log lines to psql (`client_min_messages = log`): a plain `ALTER ROLE` shows up there, the password script's
-statement must not.
+statement must not. In the pipeline the planted mistakes "no `SET LOCAL`" and "`SET LOCAL` outside a transaction" were both
+caught (43 of 43 mistakes in `db/`).
+
+In the account:
+- The settings applied at a reload, without a restart; the log lists each changed parameter, and the next plan showed no
+  changes.
+- A login with a wrong password now reads `...:dbadmin@shop:[pid]:1:28P01:...:FATAL:  password authentication failed`
+  (`28P01` = invalid password). The login lines show the application as `[unknown]`; the session's later lines carry it
+  (`DBeaver 26.3.0 - Main <shop>`).
+- Login lines measure the cost of a connection: a client through the tunnel took 370–390 ms to set up, 130 ms of it for
+  the password check.
+- The master password was rotated once with these settings on: around the rotation the log holds no `ALTER ROLE`, no
+  password and no verifier; RDS's internal user logged only its logins.
 
 ## Outcome and further improvements
 The database is private, encrypted and ready for the investigations. Recommended improvements: clients verify the server's certificate
