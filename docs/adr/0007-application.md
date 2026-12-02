@@ -135,8 +135,8 @@ schema check prints it.
 | Statement timeout, full pool, lost connection with a changed password | `statement_timeout` 504, `pool_exhausted` 503, `connection_lost` 503; works again afterwards |
 | A wrong password, then the right one and a busy pool | `login_failed`, then `pool_exhausted`: an old failure isn't blamed |
 | The login's connection limit set to 0 | `connection_limit_role` |
-| Deliberate mistakes in the error catalogue, the tests without a database only | 16 of 17 caught; the 17th (a working attempt not recorded) needs a database |
-| Deliberate mistakes in the code ([list](../../app/tests/break_it.py)) | 47 of 47 caught |
+| Deliberate mistakes in the code ([list](../../app/tests/break_it.py)) | 67 of 67 caught, 17 of them in the error catalogue: a wrong kind or status, a wait always blamed on busy connections, an attempt not recorded, the pool's line with the address kept, no request ID, no `Retry-After`, errors not counted |
+| In the account, after the deploy | The background traffic's refusals are logged as `not_found`; no line of the pool with the database's address |
 | Pages: same results as the API, values escaped, orders from another site refused, cost shown | Pass |
 
 The first run of the deliberate mistakes caught 36. Two of the others were also stopped by the database's own rules, and one showed a missing

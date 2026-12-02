@@ -88,7 +88,7 @@ In the account:
   (`28P01` = invalid password). The login lines show the application as `[unknown]`; the session's later lines carry it
   (`DBeaver 26.3.0 - Main <shop>`).
 - Login lines measure the cost of a connection: a client through the tunnel took 370–390 ms to set up, 130 ms of it for
-  the password check.
+  the password check; the app from its own server 49–60 ms. The app's sessions carry `shop-app`.
 - The master password was rotated once with these settings on: around the rotation the log holds no `ALTER ROLE`, no
   password and no verifier; RDS's internal user logged only its logins.
 
