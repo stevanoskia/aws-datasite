@@ -91,6 +91,20 @@ refused set_password
 rm "$work/secret_missing"
 as_app "$first_password" "select 1" > /dev/null || fail "the password was changed although the secret could not be reached"
 
+# The password statement stays out of the server log while schema changes are logged (log_statement = ddl, as on
+# RDS). With client_min_messages = log the server also sends its log lines to psql, which writes them to its error
+# output: a stand-in psql keeps that output
+mkdir "$work/watch"
+printf '#!/usr/bin/env bash\nexec "%s" "$@" 2>> "%s"\n' "$(command -v psql)" "$work/server_log.txt" > "$work/watch/psql"
+chmod +x "$work/watch/psql"
+watched() { PATH="$work/watch:$work/bin:$PATH" PGOPTIONS="-c client_min_messages=log" "$@"; }
+psql -X -q -c "alter database migration_test set log_statement = 'ddl'"
+watched psql -X -q -c "alter role shop_app valid until 'infinity'"
+grep -q "statement: alter role shop_app valid until" "$work/server_log.txt" || fail "the test cannot see the server log: a plain ALTER ROLE was not shown"
+watched python3 set_app_password.py > "$work/out.log" 2>&1 || { cat "$work/out.log" "$work/server_log.txt" >&2; fail "the password could not be set while schema changes are logged"; }
+if grep -qi -e "password" -e "SCRAM-SHA-256" "$work/server_log.txt"; then fail "the statement that sets the password is in the server log"; fi
+psql -X -q -c "alter database migration_test reset log_statement"
+
 set_password > /dev/null 2>&1 || fail "the password could not be changed"
 second_password="$(stored)"
 [ "$second_password" != "$first_password" ] || fail "the new password is the old one"

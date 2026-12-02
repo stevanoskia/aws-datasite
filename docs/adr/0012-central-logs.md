@@ -54,8 +54,9 @@
 - **Lines can be lost on purpose:** non-blocking mode drops lines when CloudWatch can't be reached for longer than the
   buffer lasts.
 - **What the lines contain:** the app logs no addresses, query strings or error messages (ADR-0007). The database log holds
-  SQL text, the parameter values of slow statements and the app server's private address; the data is generated. No
-  password appears in either. The groups are private to the account.
+  SQL text, the parameter values of slow and of failed statements, schema changes, and every login with its user,
+  database, application and client address (private addresses only); the data is generated. No password appears in
+  either; the one statement that would carry one is kept out of the log (ADR-0005). The groups are private to the account.
 - **A missing group or right stops containers:** a container with the driver doesn't start without them. The stacks make
   the groups and the rights before the servers use them; the deploy refuses with exit code 12; for Alloy and the traffic
   container the apply fails visibly.

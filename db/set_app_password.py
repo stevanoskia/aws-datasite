@@ -6,6 +6,7 @@ Run it again to change the password.
 
 The password is never shown and never on a command line, and the database only receives its SCRAM
 verifier: a readable password in ALTER ROLE could end up in the server log or in pg_stat_statements.
+The statement that sets it is kept out of the server log, which records schema changes.
 
 The connection comes from PGHOST, PGPORT, PGUSER, PGDATABASE, PGPASSWORD, PGSSLMODE; AWS from AWS_PROFILE."""
 import argparse, base64, hashlib, hmac, json, os, secrets, subprocess, sys, tempfile
@@ -51,7 +52,11 @@ def main():
 
     password = secrets.token_urlsafe(32)
     verifier = scram_verifier(password, secrets.token_bytes(16))
-    stop_if_failed(psql(f"alter role {ROLE} password '{verifier}'"), "the password was not set. Nothing was changed.")
+    # The server logs schema changes (log_statement = ddl), ALTER ROLE included: logging is switched off for this one
+    # transaction. psql sends each statement on its own, so the ALTER is checked after the SET (psql -c would send
+    # all of them as one, checked before the SET, and the ALTER would be logged)
+    changed = psql(f"begin;\nset local log_statement = 'none';\nalter role {ROLE} password '{verifier}';\ncommit;\n")
+    stop_if_failed(changed, "the password was not set. Nothing was changed.")
 
     login = psql("select session_user", PGUSER=ROLE, PGPASSWORD=password)  # current_user can be the role it works as
     stop_if_failed(login, "the new password does not work, and the old one is gone. Run this again.")

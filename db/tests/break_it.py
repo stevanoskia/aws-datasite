@@ -39,6 +39,8 @@ MISTAKES = [
     (O6, "migration login creates as itself", "alter role shop_migrate set role shop_owner;", "select 1;"),
     (P, "administrator password settable", '"shop_migrate": "aws-datasite/migrate-db"}', '"shop_migrate": "aws-datasite/migrate-db", "postgres": "x"}'),
     (P, "login test as the wrong user", 'login = psql("select session_user"', 'login = psql("select current_user"'),
+    (P, "password statement in the server log", "begin;\\nset local log_statement = 'none';\\n", ""),
+    (P, "logging switched off outside a transaction", "begin;\\nset local log_statement", "set local log_statement"),
     (P, "database changed before the secret is checked", 'stop_if_failed(aws("describe-secret", "--secret-id", SECRET)', 'print(aws("describe-secret", "--secret-id", SECRET).returncode'),
     (F, "real randomness", "select ((hashint8extended(id, seed * 1000003 + salt) >> 11) & 9007199254740991)::double precision / 9007199254740992.0", "select random() + 0 * id * seed * salt"),
     (F, "no whales", "gen.r(seed, salt, id) < 0.10 then", "gen.r(seed, salt, id) < 0 then"),

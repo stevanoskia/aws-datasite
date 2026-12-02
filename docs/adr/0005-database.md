@@ -23,6 +23,13 @@ instruments every statement; it is switched on only during an investigation. Per
 The log is exported to CloudWatch Logs (`/aws/rds/instance/aws-datasite-db/postgresql`) and kept 90 days there; RDS keeps its
 own files for 3 days ([ADR-0012](0012-central-logs.md)).
 
+**What the log says:** every line of a session starts with its time in milliseconds, the client's address, user and database, the
+error code (SQLSTATE, `00000` without an error), the session ID and the client's application name (`shop-app` for the app);
+RDS offers only this prefix besides its default. Logins are logged with who logged in and how long the setup took
+(`log_connections = authorization,setup_durations`), and each session's end with its duration. Schema changes are logged with
+their text (`log_statement = ddl`), and a failed statement's parameter values, cut at 256 bytes. All of these apply without a
+restart.
+
 Code: [`modules/rds-postgres`](../../terraform/modules/rds-postgres/main.tf), [`live/20-data`](../../terraform/live/20-data/main.tf).
 
 ## Alternatives considered
@@ -43,6 +50,13 @@ Code: [`modules/rds-postgres`](../../terraform/modules/rds-postgres/main.tf), [`
 - **Connections:** only about 100 are possible; pooling becomes a topic.
 - **Recovery:** point-in-time restore reaches back one day only.
 - **Deletion protection** must be switched off on purpose before the database can be destroyed.
+- **Passwords and the log:** with schema changes logged, `CREATE ROLE` and `ALTER ROLE ... PASSWORD` are written to the log,
+  in plain text if the password is typed into the statement. [`db/set_app_password.py`](../../db/set_app_password.py) sends only
+  the SCRAM verifier and switches statement logging off for its one transaction (`SET LOCAL log_statement = 'none'`, as AWS
+  recommends). A password set any other way, such as a client's user dialog or psql's `\password`, is logged, as text or as
+  a verifier. RDS's own actions as `rdsadmin`, the rotation of the master password among them, are logged only when
+  `rds.force_admin_logging_level` is set, according to AWS; it is not set here.
+- **Log volume:** a login and a session end are a few lines each; the app keeps its connections in a pool.
 - **Cost (estimate):** about $0.20 per working day, plus about $3 per month for disk and the secret.
 
 ## Validation
@@ -55,6 +69,12 @@ Offline module tests run in the pipeline before every plan; they caught all 20 m
 | `psql` through the app server | ACCEPT on the database's network interface |
 | Connection attempt from another server in the VPC (the NAT instance) | REJECT on the database's network interface, no reply |
 | Name of the database | resolves to a private address only |
+
+The log settings: one more module test (the prefix with error code and application, logins with who logged in, session ends,
+schema changes only, parameter values between 1 byte and 1 KB, every log setting applied without a restart); 11 mistakes
+planted one at a time, all caught. [`db/test.sh`](../../db/test.sh) logs schema changes on its test database and lets the
+server send its log lines to psql (`client_min_messages = log`): a plain `ALTER ROLE` shows up there, the password script's
+statement must not.
 
 ## Outcome and further improvements
 The database is private, encrypted and ready for the investigations. Recommended improvements: clients verify the server's certificate

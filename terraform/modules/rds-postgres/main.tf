@@ -57,6 +57,14 @@ locals {
     "log_lock_waits"                = { value = "1" }    # waits longer than deadlock_timeout (1 s)
     "log_temp_files"                = { value = "1024" } # sorts and hashes that spill more than 1 MB to disk
     "log_autovacuum_min_duration"   = { value = "1000" } # autovacuum runs longer than 1 s
+
+    # Who, what and why: RDS offers only this prefix besides its default. It adds milliseconds, the error code (%e),
+    # the session (%c) and the client's application name (%a) to every line of a session
+    "log_line_prefix"                   = { value = "%m:%r:%u@%d:[%p]:%l:%e:%s:%v:%x:%c:%q%a:" }
+    "log_connections"                   = { value = "authorization,setup_durations" } # who logged in, and how long it took
+    "log_disconnections"                = { value = "1" }                             # ... and how long each session lasted
+    "log_statement"                     = { value = "ddl" }                           # schema changes; passwords: see set_app_password.py
+    "log_parameter_max_length_on_error" = { value = "256" }                           # a failed statement's parameter values, cut at 256 bytes
   }
 }
 

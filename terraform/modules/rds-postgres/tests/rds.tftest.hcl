@@ -111,6 +111,51 @@ run "the_database_log_goes_to_cloudwatch_for_90_days" {
   }
 }
 
+run "the_log_says_who_what_and_why" {
+  # RDS accepts only its default prefix or this one; the error code (%e) and the application (%a) are in this one only
+  assert {
+    condition     = anytrue([for p in aws_db_parameter_group.this.parameter : p.name == "log_line_prefix" && p.value == "%m:%r:%u@%d:[%p]:%l:%e:%s:%v:%x:%c:%q%a:"])
+    error_message = "log_line_prefix must be RDS's extended prefix, with error code and application name."
+  }
+
+  assert {
+    condition = anytrue([
+      for p in aws_db_parameter_group.this.parameter :
+      p.name == "log_connections" && contains(split(",", p.value), "authorization") && !contains(split(",", p.value), "all")
+    ])
+    error_message = "Logins must be logged with who logged in (authorization), without every step of every connection."
+  }
+
+  assert {
+    condition     = anytrue([for p in aws_db_parameter_group.this.parameter : p.name == "log_disconnections" && p.value == "1"])
+    error_message = "The end of each session must be logged."
+  }
+
+  # mod or all would log every write with its values, and passwords in plain text
+  assert {
+    condition     = anytrue([for p in aws_db_parameter_group.this.parameter : p.name == "log_statement" && p.value == "ddl"])
+    error_message = "log_statement must be ddl: schema changes only."
+  }
+
+  # -1 logs values of any length, 0 none
+  assert {
+    condition = anytrue([
+      for p in aws_db_parameter_group.this.parameter :
+      p.name == "log_parameter_max_length_on_error" && tonumber(p.value) > 0 && tonumber(p.value) <= 1024
+    ])
+    error_message = "A failed statement's parameter values must be logged, cut at 1 KB at most."
+  }
+
+  # every setting here applies without a restart: a pending reboot would wait until the next stop and start
+  assert {
+    condition = alltrue([
+      for p in aws_db_parameter_group.this.parameter :
+      p.apply_method == "immediate" if startswith(p.name, "log_")
+    ])
+    error_message = "The log settings are dynamic and must apply immediately."
+  }
+}
+
 run "rejects_database_logs_kept_forever" {
   command = plan
 
