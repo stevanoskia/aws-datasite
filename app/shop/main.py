@@ -8,10 +8,11 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from psycopg.types.json import Jsonb
-from psycopg_pool import PoolTimeout
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import pages, service, sql
 from .database import Database
+from .errors import kind_for_status
 from .models import (
     NO_ZERO_CHARACTER,
     CategoryId,
@@ -26,7 +27,7 @@ from .models import (
     Period,
     StatusChange,
 )
-from .observe import Metrics, ObserveMiddleware, log, setup_logging
+from .observe import Metrics, ObserveMiddleware, error_answer, log, setup_logging
 from .settings import Settings
 
 # status now -> status it may change to -> what happens to its payment
@@ -53,28 +54,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="Shop", version=settings.version, lifespan=lifespan)
     app.state.database = database
     app.add_middleware(ObserveMiddleware, metrics=metrics)
-    add_error_handlers(app)
+    add_error_handlers(app, database)
     add_routes(app, database, metrics, settings)
     pages.add_pages(app, database)
     return app
 
 
-def add_error_handlers(app: FastAPI) -> None:
-    def answer(error_class: type[Exception], status: int, detail: str) -> None:
-        def handle(_: Request, error: Exception) -> JSONResponse:
-            # Only the class: the message of a database error can hold values
-            log.warning("database error", extra={"fields": {"error": type(error).__name__}})
-            headers = {"Retry-After": "1"} if status == 503 else None
-            return JSONResponse({"detail": detail}, status, headers)
+def add_error_handlers(app: FastAPI, database: Database) -> None:
+    def database_failed(_: Request, error: Exception) -> JSONResponse:
+        """Every database error, a wait in vain for a connection (PoolTimeout) included, by its kind (errors.py)."""
+        kind = database.kind_of(error)
+        # Only the class and the SQLSTATE: the message can hold values or the server's address
+        fields = {"error": kind.name, "sqlstate": getattr(error, "sqlstate", None), "error_class": type(error).__name__}
+        log.warning("request failed", extra={"fields": fields})
+        headers = {"Retry-After": str(kind.retry_after)} if kind.retry_after else None
+        return error_answer(kind.status, kind.detail, kind.name, headers)
 
-        app.add_exception_handler(error_class, handle)
+    def refused(_: Request, error: StarletteHTTPException) -> JSONResponse:
+        """The app's own refusals (unknown order, wrong status change, unknown address)."""
+        return error_answer(error.status_code, error.detail, kind_for_status(error.status_code), error.headers)
 
-    answer(psycopg.errors.ForeignKeyViolation, 404, "unknown customer or product")
-    answer(psycopg.IntegrityError, 409, "the change conflicts with existing data")
-    answer(psycopg.DataError, 422, "the database refused a value")
-    answer(psycopg.errors.QueryCanceled, 504, "the database took too long")
-    answer(psycopg.OperationalError, 503, "the database is not available")  # no connection, deadlock, too many connections
-    answer(PoolTimeout, 503, "no free database connection")
+    app.add_exception_handler(psycopg.Error, database_failed)
+    app.add_exception_handler(StarletteHTTPException, refused)
 
 
 def add_routes(app: FastAPI, database: Database, metrics: Metrics, settings: Settings) -> None:
@@ -85,9 +86,11 @@ def add_routes(app: FastAPI, database: Database, metrics: Metrics, settings: Set
 
     @app.get("/health")
     def health(response: Response):
-        healthy = database.is_healthy()
-        response.status_code = 200 if healthy else 503
-        return {"status": "ok" if healthy else "database not available", "version": settings.version}
+        problem = database.problem()
+        if problem is None:
+            return {"status": "ok", "version": settings.version}
+        response.status_code = 503
+        return {"status": "database not available", "error": problem.name, "version": settings.version}
 
     @app.get("/metrics")
     def get_metrics():

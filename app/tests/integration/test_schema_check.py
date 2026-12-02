@@ -49,7 +49,7 @@ def test_a_check_that_cannot_be_done_stops_the_deploy(check, tmp_path, problem):
     if problem == "wrong password":
         (tmp_path / "password").write_text("wrong")
         code, output = check(password_file=tmp_path / "password")
-        assert "wrong" not in output and "OperationalError" in output
+        assert "wrong" not in output and "login_failed (OperationalError)" in output
     else:
         code, _ = check(tmp_path)
     assert code == 11

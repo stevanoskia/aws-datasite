@@ -64,12 +64,41 @@ page, so that reloading can't place it twice.
 
 | Where | What |
 |---|---|
-| Metrics | Requests and durations per route and status, duration and errors per statement, waiting time for a connection, state of the pool |
-| Log | One JSON line per request: request ID, route, status, duration, number of statements, time in the database |
-| Response | `X-Request-ID` and `Server-Timing` (time and number of statements) |
+| Metrics | Requests and durations per route and status, duration and errors per statement, waiting time for a connection, state of the pool, error answers by kind and route (`shop_errors_total`), failed attempts to open a connection by kind (`shop_db_connect_failures_total`) |
+| Log | One JSON line per request: request ID, route, status, duration, number of statements, time in the database, and the error's kind if it failed. A warning per failed request and per failed attempt to connect, with kind, class and SQLSTATE |
+| Response | `X-Request-ID` and `Server-Timing` (time and number of statements); an error answer also names its kind and the request ID |
 
 Routes are recorded as patterns (`/orders/{order_id}`), never as addresses: each order would otherwise be its own time series. Addresses, query
-strings and messages of database errors are not logged, because they can contain personal data.
+strings and messages of database errors are not logged, because they can contain personal data or the server's address. The connection pool's
+own line for a failed connection holds both; it is replaced by the app's line with the kind.
+
+## Errors
+
+Every error answer has the same form: `{"detail": "...", "error": "<kind>", "request_id": "..."}`. The kind is decided in
+[`errors.py`](../../app/shop/errors.py), from the error's SQLSTATE and class; only for a connection that could not be opened is the message
+read, because the server sends no SQLSTATE before the login.
+
+| Kind | Answer | When |
+|---|---|---|
+| `database_unreachable` | 503, retry after 5 s | No connection can be opened: timeout, refused, closed while connecting, or no attempt has ended yet |
+| `database_starting` | 503, retry after 5 s | The server is starting, stopping or recovering (57P03) |
+| `login_failed` | 503, retry after 5 s | Wrong password, unknown role or database, no access rule (28xxx) |
+| `connection_lost` | 503, retry after 1 s | An open connection broke during the request (57P01, 57P02, 08xxx, or no answer at all) |
+| `connection_limit_role` | 503, retry after 1 s | `shop_app` has as many connections as its limit allows |
+| `connection_limit_server` | 503, retry after 1 s | The server has no free connection slot (53300) |
+| `pool_exhausted` | 503, retry after 1 s | No free connection within 5 s while connecting works: every connection is busy |
+| `transaction_conflict` | 503, retry after 1 s | Deadlock or serialization failure (40P01, 40001) |
+| `database_resources` | 503, retry after 5 s | Disk full, out of memory, a configuration limit (53xxx) |
+| `statement_timeout` | 504 | A statement ran longer than 30 s (57014) |
+| `unknown_reference`, `conflict`, `invalid_value` | 404, 409, 422 | A foreign key, another constraint, a value the database refuses (23503, 23xxx, 22xxx) |
+| `query_failed` | 500 | The statement doesn't fit the schema (42xxx), such as a column a migration hasn't added |
+| `database_error`, `internal_error` | 500 | Any other database error; an error in the app |
+| `not_found`, `invalid_request`, `conflict`, ... | 404, 422, 409, ... | The app's own checks, named by their status |
+
+**Waiting in vain for a connection** (`PoolTimeout`) has no cause of its own: the pool opens connections in the background. The pool opens
+them through a connection class that records the outcome of each attempt; the wait is named after the last attempt that ended: its failure,
+`database_unreachable` if none has ended yet, `pool_exhausted` if it worked. `/health` names the kind when it answers 503, and the deploy's
+schema check prints it.
 
 ## Alternatives considered
 
@@ -87,19 +116,26 @@ strings and messages of database errors are not logged, because they can contain
 - **Slow at first:** with primary keys only, several endpoints read whole tables. That is the starting point of the investigations.
 - **Deep pages are slow:** pages by offset read and throw away all rows before them.
 - **Parameter types:** psycopg sends small and large numbers as different types, so one statement can have up to three prepared versions.
-- **Retries** are up to the caller: after a lost connection or a deadlock the answer is 503.
+- **Retries** are up to the caller: every 503 carries `Retry-After`, 5 s while the database can't be used at all, 1 s otherwise.
+- **A failure that has just begun** is named after the attempt before it, until the pool's next attempt ends: at most the connect timeout
+  of 5 s.
+- **Messages in English:** the kinds of a failed connection are read from libpq's and the server's messages. In another language they
+  would all be `database_unreachable`.
 
 ## Validation
 
 | Check | Result |
 |---|---|
-| 25 tests without a database: settings, refused input, behaviour without a database | Pass |
+| 65 tests without a database: settings, refused input, every kind of the error catalogue, the connection record, the pool's log line, answers without a database and with a stand-in that fails on purpose | Pass |
 | 14 page tests with a stand-in database: empty boxes, filters kept on every page, a next link only when rows follow, wrong addresses | Pass; 10 of 10 deliberate mistakes caught |
-| 49 tests on PostgreSQL 18 with the real migrations and generated data, logged in as `shop_app`, the pages included | Pass |
+| 55 tests on PostgreSQL 18 with the real migrations and generated data, logged in as `shop_app`, the pages included | Pass |
 | 12 parallel orders for the last 5 items | 5 sold, 7 refused, stock 0 |
 | 80 parallel orders with the same products in opposite order | All succeed, no deadlock |
 | 6 parallel cancellations of one order | One succeeds, stock given back once |
-| Statement timeout, full pool, lost connection with a changed password | 504, 503, 503; works again afterwards |
+| Statement timeout, full pool, lost connection with a changed password | `statement_timeout` 504, `pool_exhausted` 503, `connection_lost` 503; works again afterwards |
+| A wrong password, then the right one and a busy pool | `login_failed`, then `pool_exhausted`: an old failure isn't blamed |
+| The login's connection limit set to 0 | `connection_limit_role` |
+| Deliberate mistakes in the error catalogue, the tests without a database only | 16 of 17 caught; the 17th (a working attempt not recorded) needs a database |
 | Deliberate mistakes in the code ([list](../../app/tests/break_it.py)) | 47 of 47 caught |
 | Pages: same results as the API, values escaped, orders from another site refused, cost shown | Pass |
 

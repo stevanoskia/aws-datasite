@@ -9,8 +9,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-M, S, D, OBS, SET, MOD, SV, PG = (
-    f"shop/{name}.py" for name in ("main", "sql", "database", "observe", "settings", "models", "service", "pages")
+M, S, D, OBS, SET, MOD, SV, PG, E = (
+    f"shop/{name}.py" for name in ("main", "sql", "database", "observe", "settings", "models", "service", "pages", "errors")
 )
 BASE = "shop/templates/base.html"
 PAGER = "shop/templates/_pager.html"
@@ -24,10 +24,23 @@ MISTAKES = [
     (M, "any status change allowed", "if payment_status is None:", "if False:"),
     (SV, "page 1 skipped", "limit=page_size + look_ahead, offset=(page - 1) * page_size)", "limit=page_size + look_ahead, offset=page * page_size)"),
     (SV, "color ignored", 'Jsonb({"color": color}) if color else None', "None"),
-    (M, "lost connections not handled", 'answer(psycopg.OperationalError, 503, "the', 'answer(psycopg.errors.DeadlockDetected, 503, "the'),
-    (M, "a full pool not handled", 'answer(PoolTimeout, 503,', 'answer(PoolTimeout, 500,'),
-    (M, "timeouts not handled", '    answer(psycopg.errors.QueryCanceled, 504, "the database took too long")\n', ""),
-    (M, "unknown customers not handled", '    answer(psycopg.errors.ForeignKeyViolation, 404, "unknown customer or product")\n', ""),
+    (E, "lost connections not handled", 'return KINDS["connection_lost"]  # no answer', 'return KINDS["database_error"]  # no answer'),
+    (E, "a full pool not handled", 'Kind("pool_exhausted", 503,', 'Kind("pool_exhausted", 500,'),
+    (E, "timeouts not handled", '    "57014": "statement_timeout",\n', ""),
+    (E, "unknown customers not handled", '    "23503": "unknown_reference",\n', ""),
+    (E, "a wait for a connection always blamed on busy ones", 'KINDS["pool_exhausted" if last == self.OPENED else last]', 'KINDS["pool_exhausted"]'),
+    (E, "no attempt ended yet called a full pool", 'return KINDS["database_unreachable"]\n        return', 'return KINDS["pool_exhausted"]\n        return'),
+    (E, "a failed attempt not recorded", "                record.failed(error)\n", "                pass\n"),
+    (E, "a working attempt not recorded", "            record.succeeded()\n", ""),
+    (E, "the pool's line with the address kept", '        if record.msg == "error connecting in %r: %s":\n            return False\n', ""),
+    (E, "the role's limit called unreachable", '    ("too many connections for role", "connection_limit_role"),\n', ""),
+    (E, "a wrong password called unreachable", '    ("password authentication failed", "login_failed"),\n', ""),
+    (M, "database errors without a kind", "    app.add_exception_handler(psycopg.Error, database_failed)\n", ""),
+    (M, "no Retry-After", 'headers = {"Retry-After": str(kind.retry_after)} if kind.retry_after else None', "headers = None"),
+    (M, "health without the cause", '"error": problem.name, "version"', '"version"'),
+    (OBS, "no request ID in the answer", '"request_id": stats.request_id if stats else None}', '"request_id": None}'),
+    (OBS, "error answers not counted", "                self.metrics.errors.labels(stats.error, route).inc()\n", "                pass\n"),
+    (OBS, "no error in the request's log line", '                fields["error"] = stats.error\n', "                pass\n"),
     (PG, "pages without escaping", 'templates.env.globals["cost"] = current_request.get', 'templates.env.globals["cost"] = current_request.get\ntemplates.env.autoescape = False'),
     (PG, "other web sites may order", "if not from_this_site(request):", "if False:"),
     (PG, "origin not checked", "return origin is None or origin ==", "return True or origin =="),

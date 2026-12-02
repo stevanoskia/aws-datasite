@@ -11,7 +11,7 @@ from typing import Annotated
 
 import psycopg
 from fastapi import FastAPI, Form, HTTPException, Query, Request
-from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -21,7 +21,7 @@ from pydantic import ValidationError
 from . import service
 from .database import Database
 from .models import NO_ZERO_CHARACTER, Id, NewOrder, Page
-from .observe import current_request
+from .observe import current_request, error_answer
 
 HERE = Path(__file__).parent
 PAGE_SIZE = 20
@@ -68,7 +68,7 @@ def add_pages(app: FastAPI, database: Database) -> None:
     async def wrong_address(request: Request, error: RequestValidationError):
         """A page with a wrong address gets a page that says so; the API keeps its JSON answer."""
         if not request.url.path.startswith("/shop"):
-            return await request_validation_exception_handler(request, error)
+            return error_answer(422, jsonable_encoder(error.errors()), "invalid_request")
         fields = sorted({str(problem["loc"][-1]) for problem in error.errors()})
         return page(request, "problem.html", 400, message="this address has a wrong value: " + ", ".join(fields))
 

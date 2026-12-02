@@ -9,7 +9,10 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
+from fastapi.responses import JSONResponse
 from prometheus_client import CollectorRegistry, Counter, Histogram
+
+from .errors import kind_for_status
 
 BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30)
 
@@ -21,6 +24,7 @@ class RequestStats:
     db_queries: int = 0
     db_seconds: float = 0.0
     pool_wait_seconds: float = 0.0
+    error: str = ""  # the kind of a failed request (errors.py)
 
 
 # Endpoints run in worker threads, which get a copy of the context: they share this one object
@@ -52,6 +56,10 @@ class Metrics:
             "Time until a connection was free",
             buckets=BUCKETS,
             registry=self.registry,
+        )
+        self.errors = Counter("shop_errors", "Error answers, by kind", ["kind", "route"], registry=self.registry)
+        self.connect_failures = Counter(
+            "shop_db_connect_failures", "Failed attempts to open a database connection", ["kind"], registry=self.registry
         )
 
 
@@ -94,6 +102,15 @@ def setup_logging(version: str) -> None:
 log = logging.getLogger("shop")
 
 
+def error_answer(status: int, detail, kind: str, headers: dict | None = None) -> JSONResponse:
+    """An error answer of the API: what happened, its kind (errors.py) and the request ID to look it up in the log."""
+    stats = current_request.get()
+    if stats:
+        stats.error = kind
+    body = {"detail": detail, "error": kind, "request_id": stats.request_id if stats else None}
+    return JSONResponse(body, status, headers)
+
+
 class ObserveMiddleware:
     """One log line and one measurement per request; the request ID is in the log and in the response."""
 
@@ -128,8 +145,10 @@ class ObserveMiddleware:
             await self.app(scope, receive, send_with_headers)
         except Exception:
             log.exception("unhandled error")
+            stats.error = "internal_error"
             if status == 0:
-                body = b'{"detail": "internal error"}'
+                answer = {"detail": "internal error", "error": "internal_error", "request_id": stats.request_id}
+                body = json.dumps(answer).encode()
                 start = {"type": "http.response.start", "status": 500}
                 start["headers"] = [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]
                 await send_with_headers(start)
@@ -139,6 +158,10 @@ class ObserveMiddleware:
             seconds = time.perf_counter() - stats.started
             route = getattr(scope.get("route"), "path", "unmatched")
             method = scope["method"] if route != "unmatched" else "ANY"
+            if status >= 400 and not stats.error:
+                stats.error = kind_for_status(status)  # an answer that no error handler named, such as a page's
+            if stats.error and route not in ("/health", "/metrics"):
+                self.metrics.errors.labels(stats.error, route).inc()
             self.metrics.requests.labels(method, route, str(status)).inc()
             self.metrics.request_seconds.labels(method, route).observe(seconds)
             # No address and no query string: they can hold personal data, such as an email
@@ -151,6 +174,8 @@ class ObserveMiddleware:
                 "db_ms": round(stats.db_seconds * 1000, 1),
                 "pool_wait_ms": round(stats.pool_wait_seconds * 1000, 1),
             }
+            if stats.error:
+                fields["error"] = stats.error
             if route not in ("/health", "/metrics"):
                 log.info("request", extra={"fields": fields})
             current_request.reset(token)

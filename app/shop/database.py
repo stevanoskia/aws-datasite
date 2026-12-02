@@ -9,6 +9,7 @@ from prometheus_client.core import GaugeMetricFamily
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
+from .errors import ConnectRecord, Kind, connection_class, hide_pool_messages
 from .observe import Metrics, current_request
 from .settings import Settings
 from .sql import PING, Query
@@ -56,8 +57,11 @@ class Session:
 class Database:
     def __init__(self, settings: Settings, metrics: Metrics) -> None:
         self.metrics = metrics
+        self.record = ConnectRecord(metrics.connect_failures)
+        hide_pool_messages()
         self.pool = ConnectionPool(
             kwargs=settings.connection_kwargs,
+            connection_class=connection_class(self.record),
             min_size=settings.pool_min,
             max_size=settings.pool_max,
             timeout=settings.pool_timeout,
@@ -83,12 +87,18 @@ class Database:
                 stats.pool_wait_seconds += waited
             yield Session(connection, self.metrics)
 
-    def is_healthy(self) -> bool:
+    def kind_of(self, error: Exception) -> Kind:
+        """Why a statement or a wait for a connection failed (errors.py)."""
+        return self.record.kind_of(error)
+
+    def problem(self) -> Kind | None:
+        """None if a statement runs, else why not."""
         try:
             with self.session(timeout=2) as session:
-                return session.one(PING) is not None
-        except psycopg.Error:
-            return False
+                session.one(PING)
+        except psycopg.Error as error:
+            return self.kind_of(error)
+        return None
 
 
 class PoolCollector:

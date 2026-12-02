@@ -1,6 +1,7 @@
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from decimal import Decimal
 from uuid import uuid4
 
@@ -292,7 +293,12 @@ def test_a_statement_that_takes_too_long_is_stopped(run_app, make_settings, new_
     (product,) = new_products(10)
     with psycopg.connect(dbname="app_test") as blocker:
         blocker.execute("select from shop.inventory where product_id = %s for update", (product,))
-        assert client.post("/orders", json=order_of((product, 1))).status_code == 504
+        stopped = client.post("/orders", json=order_of((product, 1)), headers={"X-Request-ID": "too-long"})
+        assert (stopped.status_code, stopped.json()["error"], stopped.json()["request_id"]) == (
+            504,
+            "statement_timeout",
+            "too-long",
+        )
     assert client.post("/orders", json=order_of((product, 1))).status_code == 201
     assert 'shop_db_errors_total{query="take_stock",sqlstate="57014"} 1.0' in client.get("/metrics").text
 
@@ -307,7 +313,8 @@ def test_a_full_pool_is_reported_and_recovers(run_app, make_settings, new_produc
         while not value("select exists (select from pg_stat_activity where usename = 'shop_app' and wait_event_type = 'Lock')"):
             assert not waiting.done()
             time.sleep(0.05)
-        assert client.get("/orders/4000").status_code == 503
+        full = client.get("/orders/4000")
+        assert (full.status_code, full.json()["error"]) == (503, "pool_exhausted")  # connecting works: all are busy
         blocker.rollback()
         assert waiting.result(20).status_code == 201
     assert client.get("/orders/4000").status_code == 200
@@ -327,13 +334,52 @@ def test_a_changed_password_is_picked_up_after_a_lost_connection(run_app, make_s
     try:
         newest = "select pid from pg_stat_activity where usename = 'shop_app' order by backend_start desc limit 1"
         admin.execute(f"select pg_terminate_backend(({newest}))")
-        assert client.get("/orders/4000").status_code == 503
+        lost = client.get("/orders/4000")
+        assert (lost.status_code, lost.json()["error"]) == (503, "connection_lost")
         deadline = time.monotonic() + 20
         while client.get("/orders/4000").status_code != 200:
             assert time.monotonic() < deadline
             time.sleep(0.2)
     finally:
         change_password(old)
+
+
+def test_a_wrong_password_is_named_and_a_busy_pool_later_is_not_blamed_on_it(run_app, make_settings, new_products, value):
+    settings = make_settings(pool_min=1, pool_max=1, pool_timeout=0.5)
+    right = settings.db_password_file.read_text()
+    wrong_file = settings.db_password_file.with_name("wrong")
+    wrong_file.write_text("not-the-password")
+    client = run_app(replace(settings, db_password_file=wrong_file))
+    refused = client.get("/orders/4000")
+    assert (refused.status_code, refused.json()["error"]) == (503, "login_failed")
+    assert client.get("/health").json()["error"] == "login_failed"
+    assert 'shop_db_connect_failures_total{kind="login_failed"}' in client.get("/metrics").text
+
+    wrong_file.write_text(right)  # read for every new connection
+    deadline = time.monotonic() + 30
+    while client.get("/orders/4000").status_code != 200:
+        assert time.monotonic() < deadline, "the right password was not picked up"
+        time.sleep(0.2)
+    (product,) = new_products(10)
+    with ThreadPoolExecutor(1) as pool, psycopg.connect(dbname="app_test") as blocker:
+        blocker.execute("select from shop.inventory where product_id = %s for update", (product,))
+        waiting = pool.submit(client.post, "/orders", json=order_of((product, 1)))
+        while not value("select exists (select from pg_stat_activity where usename = 'shop_app' and wait_event_type = 'Lock')"):
+            time.sleep(0.05)
+        assert client.get("/orders/4000").json()["error"] == "pool_exhausted"
+        blocker.rollback()
+        assert waiting.result(20).status_code == 201
+
+
+def test_the_logins_connection_limit_is_named(run_app, make_settings, admin):
+    limit = admin.execute("select rolconnlimit from pg_roles where rolname = 'shop_app'").fetchone()["rolconnlimit"]
+    admin.execute("alter role shop_app connection limit 0")
+    try:
+        client = run_app(make_settings(pool_min=1, pool_max=1, pool_timeout=3))
+        refused = client.get("/orders/4000")
+        assert (refused.status_code, refused.json()["error"]) == (503, "connection_limit_role")
+    finally:
+        admin.execute(f"alter role shop_app connection limit {limit}")
 
 
 @pytest.mark.parametrize("threshold, prepared", [(0, True), (None, False)])
