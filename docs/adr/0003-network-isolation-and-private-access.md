@@ -52,11 +52,13 @@ Prices are estimates for eu-north-1.
 - **Single point of failure:** one NAT instance in one zone. If it stops, servers lose outbound access and SSM; the database keeps running.
 - **Capacity:** AWS had no `t4g.micro` in one zone on the first attempt, and the apply failed after 52 minutes of retries. The zone is now a variable.
 - **Address changes:** if the company's public address changes, the operator role stops working until the list is updated.
+- **The address is checked when a session starts.** A running session is not checked again; in the test, an open tunnel ended with
+  the change of network and was not resumed.
 - **The account's admin role is not bound by the address rule.** It stays as the emergency path.
 - **Only people with an AWS identity get in.** A colleague can't simply open the dashboards in a browser.
 
 ## Validation
-Offline module tests run in the pipeline before every plan. Checked against AWS on 2026-11-23 and 2026-11-24:
+Offline module tests run in the pipeline before every plan. Checked against AWS on 2026-11-23, 2026-11-24 and 2026-12-02:
 
 | Check | Result |
 |---|---|
@@ -67,6 +69,8 @@ Offline module tests run in the pipeline before every plan. Checked against AWS 
 | Private server without a public IP online in SSM | yes, so outbound through the NAT works |
 | Session through the operator role | opened; HTTPS out accepted, SSH out rejected (flow logs) |
 | Operator role, IAM policy simulator | 5 of 5: allowed only for project servers from the company address |
+| A new session from another network (company VPN off) | Refused: `AccessDeniedException`, "no identity-based policy allows the ssm:StartSession action". CloudTrail records the refused `StartSession` with the operator role and an address outside the company list; a session from the company address a minute later was allowed |
+| An open tunnel while the laptop changes to another network | The tunnel ended ("connection was forcibly closed by the remote host") and was not resumed; DBeaver lost its connection |
 
 ## Outcome and further improvements
 The isolation works as designed in all checks above. Recommended improvement: a second NAT instance in the other zone, if outbound access must survive a failure.
