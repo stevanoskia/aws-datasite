@@ -101,6 +101,26 @@ reports up to 1.5 GB. The instance (`db.t4g.micro`, 1 GB memory) bursts on CPU c
 - The loadgen workflow measures the background traffic: 300 requests of seed 1 against the app on PostgreSQL 18 with the
   small data set, about 22 seconds. With the old mix it failed as intended: `orders` was read in full 32 times, once per
   planned `orders_delivered` request. The other tables read in full were small: `products`, `mv_product_rating`, `inventory`.
+  With the new mix the step passed: no big table was read in full, only `products` (116 times), `mv_product_rating` (86)
+  and `inventory` (4).
+- Effect on the database, from its log files and CloudWatch:
+
+  | | Old mix | New mix, first 10 working hours |
+  |---|---|---|
+  | Statements over the slow threshold (logged with a plan), one full working day | 6,477, about 500 an hour | 0 |
+  | Statement timeouts, one full working day | 788 | 0 |
+  | `FATAL` lines, one full working day | 911 | 4, all from RDS's own start sequence |
+  | Restarts after running out of memory (RDS events "Recovery") | 6 in about 21 working hours, 4 of them with "critically low on memory" | 0 |
+  | CPU, hourly average, hours with the app connected | 15–31 % | 4–9 % |
+  | Reads from disk, highest per hour | 50–78 MB/s | 1.1 MB/s |
+  | Disk burst balance (`EBSByteBalance%`), lowest per hour | 0 % in most hours | 87–99 % |
+  | CPU credits | balance 0, surplus up to 40.7 | surplus at most 2.0, repaid within the hour; balance up to 43 by the evening |
+  | Connections, highest per hour | 10–12 | 2–5 |
+  | Swap, highest | 160 MB | 181 MB, free memory 107–134 MB |
+
+  The restarts began 78 minutes after the background traffic first ran; from the database's creation until then, the
+  full data load included, there was none. Swap was not what preceded them: it was higher with the new mix, without a
+  restart. The deploy that its database check had refused passed when run again with the new mix.
 - Metric names as Prometheus stores them (OpenTelemetry translation, unit as suffix):
   - Durations are histograms with fixed buckets: `k6_http_req_duration_milliseconds_bucket`, `_sum` and `_count`. Likewise
     `k6_http_req_waiting_…`, `k6_http_req_blocked_…`, `k6_iteration_duration_…` and the other request phases.

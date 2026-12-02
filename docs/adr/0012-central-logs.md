@@ -83,6 +83,24 @@
   its group, a blocking app container, an ignored or non-blocking pre-flight, the schema check's output in CloudWatch,
   the traffic container or the monitoring server without CloudWatch or blocking, a group that 30-app doesn't make, the
   monitoring server in the agents' group, exit code 12 without its message. All 16 caught.
+- In the account, after the apply and a redeploy:
+  - The groups exist with their retention: `/datasite/app` 90 days, `/datasite/agents` and `/datasite/obs` 14 days, the
+    two RDS groups 90 days. RDS reports the export as switched on.
+  - The app's stream `<commit>/<start time>` received lines within the first minutes after the deploy, with the fields of
+    ADR-0007 and no addresses or query strings. Alloy, the traffic container, Prometheus and Grafana each write their own
+    stream. The database's lines arrive within minutes.
+- After the first night the previous day's lines were still there. After the servers' overnight stop and start, Docker
+  restarted the app's container, and it kept writing to the same stream.
+- The lines answered a real question the next morning: the app answered 503 to 235 background requests in the first
+  3 minutes after the start. Its pool's warnings ("connection timeout expired", then "connection failed") show that the app
+  was up 3 minutes before the database had finished starting, and that it recovered by itself 2 seconds after the
+  database was ready.
+- Volume (CloudWatch's `IncomingBytes`): the app 2.0 MB per working hour at 1.5 requests per second, about 0.5 GB a month
+  on the stop schedule; the database log about 5 KB an hour without slow statements; the four other containers together
+  about 0.1 MB an hour.
+- When the export is switched on, RDS also sends the log files it still holds: 49,124 lines (16.7 MB) with their original
+  times. A filter search finds them (all 788 statement timeouts of one earlier day, as in the downloaded files), but Logs
+  Insights doesn't, because it returns no lines dated before the group was created.
 
 ## Outcome and further improvements
 The output of every container and the database log leave the servers and are kept for a chosen time. Recommended next:
