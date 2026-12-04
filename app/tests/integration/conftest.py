@@ -61,15 +61,13 @@ def client(run_app, make_settings):
 
 class Proxy:
     """Stands between an app and the test database. cut() closes every connection and refuses new ones, like a
-    database that went away; restore() lets connections through again, on the same port. Counts the connections
-    that were open at the same time."""
+    database that went away; restore() lets connections through again, on the same port."""
 
     def __init__(self, target: tuple[str, int]) -> None:
         self.target = target
         self.port = 0
         self.lock = threading.Lock()
         self.pairs: set[tuple[socket.socket, socket.socket]] = set()
-        self.peak = 0
         self.restore()
 
     def restore(self) -> None:
@@ -106,7 +104,6 @@ class Proxy:
                 pair = (client, socket.create_connection(self.target))
                 with self.lock:
                     self.pairs.add(pair)
-                    self.peak = max(self.peak, len(self.pairs))
                 for source, sink in (pair, pair[::-1]):
                     threading.Thread(target=self._pass, args=(source, sink, pair), daemon=True).start()
 

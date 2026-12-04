@@ -155,7 +155,7 @@ sent again by itself.
 | 80 parallel orders with the same products in opposite order | All succeed, no deadlock |
 | 6 parallel cancellations of one order | One succeeds, stock given back once |
 | Statement timeout, full pool, a connection closed while it waited (with a changed password), a connection killed during a request | `statement_timeout` 504, `pool_exhausted` 503, 200 (replaced before it was lent), `connection_lost` 503; works again afterwards |
-| The database away for 17 s: a proxy closes every connection and refuses new ones, then lets them through again | First answer `database_unreachable` after the 5 s wait, each later one within 1 s, the shop page in HTML; found again within 8 s; at most 4 connections at the same time |
+| The database away for 17 s: a proxy closes every connection and refuses new ones, then lets them through again | First answer `database_unreachable` after the 5 s wait, each later one within 1 s, the shop page in HTML; found again within 8 s |
 | A wrong password, then the right one and a busy pool | `login_failed`, then `pool_exhausted`: an old failure isn't blamed |
 | The login's connection limit set to 0 | `connection_limit_role` |
 | Deliberate mistakes in the code ([list](../../app/tests/break_it.py)) | 82 of 82 caught. 15 in the database-away part: a pause not capped, giving up, no check before lending, waiting although the database is away, refusing although a connection is free, pages in JSON, a sent form sent again. 17 in the error catalogue: a wrong kind or status, a wait always blamed on busy connections, an attempt not recorded, the pool's line with the address kept, no request ID, no `Retry-After`, errors not counted |

@@ -14,6 +14,8 @@ M, S, D, OBS, SET, MOD, SV, PG, E = (
 )
 BASE = "shop/templates/base.html"
 AWAY = "shop/templates/unavailable.html"
+# For mistakes that quicker tests also catch: the slow test then runs on its own, so that it is seen to fail too
+OUTAGE = ["tests/integration/test_outage.py"]
 PAGER = "shop/templates/_pager.html"
 MISTAKES = [
     (SV, "products locked in any order", "sorted(new.lines, key=lambda line: line.product_id)", "new.lines"),
@@ -51,6 +53,11 @@ MISTAKES = [
     (PG, "a failed page not counted by its kind", "        stats.error = kind.name\n", "        pass\n"),
     (AWAY, "a failed page doesn't load again by itself", '<meta http-equiv="refresh" content="{{ refresh }}">', ""),
     (AWAY, "no hint to look in the order history", ">order history</a>", ">orders</a>"),
+    (D, "outage: pause between attempts not capped", "        self.delay = min(self.delay, RETRY_PAUSE_MAX)\n", "", OUTAGE),
+    (D, "outage: requests wait although the database is away", 'if down and not self.pool.get_stats().get("pool_available"):', "if False:", OUTAGE),
+    (D, "outage: connections not checked before they are lent", "            check=check,\n", "", OUTAGE),
+    (D, "outage: the database's state not shown", "value=1 if self.record.last_attempt == ConnectRecord.OPENED else 0", "value=1", OUTAGE),
+    (M, "outage: pages answer a database failure in JSON", 'if request.url.path.startswith("/shop"):', "if False:", OUTAGE),
     (M, "database errors without a kind", "    app.add_exception_handler(psycopg.Error, database_failed)\n", ""),
     (M, "no Retry-After", 'headers = {"Retry-After": str(kind.retry_after)} if kind.retry_after else None', "headers = None"),
     (M, "health without the cause", '"error": problem.name, "version"', '"version"'),
@@ -102,7 +109,7 @@ MISTAKES = [
 ONCE = "\n\n_kept = {}\n\n\ndef _once(path):\n    return _kept.setdefault(path, path.read_text().strip())\n"
 
 missed = 0
-for file, name, old, new in MISTAKES:
+for file, name, old, new, *only in MISTAKES:
     with tempfile.TemporaryDirectory() as tmp:
         for folder in ("app", "db"):
             shutil.copytree(ROOT / folder, Path(tmp, folder), ignore=shutil.ignore_patterns(".venv", "__pycache__"))
@@ -114,7 +121,8 @@ for file, name, old, new in MISTAKES:
             continue
         path.write_text(text.replace(old, new) + (ONCE if "_once(" in new else ""), encoding="utf-8")
         # The quick tests first: a mistake they catch skips the slow ones (the outage alone takes about 25 s)
-        command = [sys.executable, "-m", "pytest", "-x", "-q", "-p", "no:cacheprovider", "tests/unit", "tests/integration"]
+        tests = only[0] if only else ["tests/unit", "tests/integration"]
+        command = [sys.executable, "-m", "pytest", "-x", "-q", "-p", "no:cacheprovider", *tests]
         try:
             run = subprocess.run(command, cwd=Path(tmp, "app"), capture_output=True, text=True, timeout=300, env=os.environ)
             failed = [line for line in run.stdout.splitlines() if line.startswith(("FAILED", "ERROR"))]

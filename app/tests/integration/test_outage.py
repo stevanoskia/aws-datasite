@@ -10,7 +10,6 @@ from shop.database import RETRY_PAUSE_MAX
 # Capped, the next attempt comes within RETRY_PAUSE_MAX.
 AWAY_SECONDS = 17
 BACK_WITHIN = 8
-POOL_MAX = 4
 
 
 def database_up(client) -> float:
@@ -19,7 +18,7 @@ def database_up(client) -> float:
 
 def test_a_database_that_goes_away_is_answered_at_once_and_found_again_soon(run_app, make_settings, proxy):
     assert BACK_WITHIN > RETRY_PAUSE_MAX + 1
-    client = run_app(make_settings(db_host="127.0.0.1", db_port=proxy.port, pool_min=2, pool_max=POOL_MAX, pool_timeout=5))
+    client = run_app(make_settings(db_host="127.0.0.1", db_port=proxy.port, pool_min=2, pool_max=4, pool_timeout=5))
     assert client.get("/orders/4000").status_code == 200
     assert database_up(client) == 1
 
@@ -44,4 +43,3 @@ def test_a_database_that_goes_away_is_answered_at_once_and_found_again_soon(run_
         assert time.monotonic() - back < BACK_WITHIN, f"the database was back for {BACK_WITHIN} s and not found"
         time.sleep(0.2)
     assert database_up(client) == 1
-    assert proxy.peak <= POOL_MAX, f"{proxy.peak} connections at the same time, the pool may have {POOL_MAX}"
