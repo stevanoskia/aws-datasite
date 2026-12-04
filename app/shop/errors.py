@@ -62,6 +62,20 @@ def kind_for_status(status: int) -> str:
     return STATUS_KINDS.get(status, f"http_{status}")
 
 
+# Failures that keep every new connection out: while the last attempt ended in one of them, a request that finds no
+# free connection is answered at once (database.py). The others (a connection limit) still let open connections work.
+DOWN = frozenset({"database_unreachable", "database_starting", "login_failed"})
+
+
+class DatabaseDown(PoolTimeout):
+    """No free connection, and the pool's last attempt to open one failed: the request is answered at once instead of
+    after the full wait. It keeps the kind it was refused with."""
+
+    def __init__(self, kind: Kind) -> None:
+        super().__init__(kind.detail)
+        self.kind = kind
+
+
 # SQLSTATE -> kind, the most specific first: a full code, then its class (the first two characters)
 SQLSTATES = {
     "57014": "statement_timeout",
@@ -153,7 +167,14 @@ class ConnectRecord:
         with self._lock:
             self.last_attempt = self.OPENED
 
+    def down(self) -> Kind | None:
+        """Why no new connection can be opened now, or None if the last attempt worked or hasn't failed in that way."""
+        last = self.last_attempt
+        return KINDS[last] if last in DOWN else None
+
     def kind_of(self, error: Exception) -> Kind:
+        if isinstance(error, DatabaseDown):
+            return error.kind  # the next attempt may have ended since: the answer keeps the reason it was given for
         if not isinstance(error, PoolTimeout):
             return classify(error)
         last = self.last_attempt

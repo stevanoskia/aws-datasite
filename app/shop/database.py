@@ -1,5 +1,6 @@
 """Connections and statements, with their time measured."""
 
+import math
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -8,8 +9,9 @@ import psycopg
 from prometheus_client.core import GaugeMetricFamily
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
+from psycopg_pool.base import AttemptWithBackoff  # inner workings of psycopg-pool, which is pinned (requirements.txt)
 
-from .errors import ConnectRecord, Kind, connection_class, hide_pool_messages
+from .errors import ConnectRecord, DatabaseDown, Kind, connection_class, hide_pool_messages
 from .observe import Metrics, current_request
 from .settings import Settings
 from .sql import PING, Query
@@ -54,21 +56,50 @@ class Session:
                 stats.db_seconds += seconds
 
 
+RETRY_PAUSE_MAX = 5.0  # seconds between two attempts to open a connection, at most
+
+
+class CappedAttempt(AttemptWithBackoff):
+    """The pool waits 1, 2, 4, 8 ... seconds between failed attempts to open a connection. Capped, so that a database
+    that is back is found within RETRY_PAUSE_MAX seconds, however long it was away (uncapped: up to as long again)."""
+
+    def update_delay(self, now: float) -> None:
+        super().update_delay(now)
+        self.delay = min(self.delay, RETRY_PAUSE_MAX)
+
+
+class ShopPool(ConnectionPool):
+    def _add_connection(self, attempt: AttemptWithBackoff | None, growing: bool = False) -> None:
+        # Every attempt to open a connection runs here; given None, the pool starts a new series of attempts
+        super()._add_connection(attempt or CappedAttempt(timeout=self.reconnect_timeout), growing=growing)
+
+
+def check(connection: psycopg.Connection) -> None:
+    """Run before a connection is lent: one that was closed while it waited in the pool (a restart of the database,
+    an idle timeout) is replaced instead of failing the request. Never prepared: it would be listed among the
+    prepared statements."""
+    connection.execute("", prepare=False)
+
+
 class Database:
     def __init__(self, settings: Settings, metrics: Metrics) -> None:
         self.metrics = metrics
         self.record = ConnectRecord(metrics.connect_failures)
         hide_pool_messages()
-        self.pool = ConnectionPool(
+        self.pool = ShopPool(
             kwargs=settings.connection_kwargs,
             connection_class=connection_class(self.record),
             min_size=settings.pool_min,
             max_size=settings.pool_max,
             timeout=settings.pool_timeout,
+            check=check,
+            # Never give up (the library's default stops after 5 minutes): requests don't ask the pool while the
+            # database is away (session), so only these attempts can find it again.
+            reconnect_timeout=math.inf,
             open=False,
             name="shop",
         )
-        metrics.registry.register(PoolCollector(self.pool))
+        metrics.registry.register(PoolCollector(self.pool, self.record))
 
     def open(self) -> None:
         self.pool.open(wait=False)  # the app starts without the database and reports it in /health
@@ -78,6 +109,10 @@ class Database:
 
     @contextmanager
     def session(self, timeout: float | None = None) -> Iterator[Session]:
+        down = self.record.down()
+        if down and not self.pool.get_stats().get("pool_available"):
+            # Waiting would end after the pool's timeout with the same answer; the pool keeps trying in the background
+            raise DatabaseDown(down)
         started = time.perf_counter()
         with self.pool.connection(timeout=timeout) as connection:
             waited = time.perf_counter() - started
@@ -102,10 +137,16 @@ class Database:
 
 
 class PoolCollector:
-    def __init__(self, pool: ConnectionPool) -> None:
+    def __init__(self, pool: ConnectionPool, record: ConnectRecord) -> None:
         self.pool = pool
+        self.record = record
 
     def collect(self):
+        yield GaugeMetricFamily(
+            "shop_database_up",
+            "1 if the app's last attempt to open a database connection worked",
+            value=1 if self.record.last_attempt == ConnectRecord.OPENED else 0,
+        )
         stats = self.pool.get_stats()
         gauge = GaugeMetricFamily("shop_db_pool_connections", "Connections of the pool", labels=["state"])
         size, available = stats.get("pool_size", 0), stats.get("pool_available", 0)

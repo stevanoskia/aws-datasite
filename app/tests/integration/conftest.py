@@ -4,7 +4,9 @@ The server comes from PGHOST, PGPORT, PGUSER, PGPASSWORD (an administrator). The
 so a missing right shows up here. Without a server these tests fail; they are never skipped."""
 
 import os
+import socket
 import subprocess
+import threading
 from pathlib import Path
 
 import psycopg
@@ -55,6 +57,79 @@ def make_settings(admin, tmp_path_factory):
 @pytest.fixture(scope="session")
 def client(run_app, make_settings):
     return run_app(make_settings())
+
+
+class Proxy:
+    """Stands between an app and the test database. cut() closes every connection and refuses new ones, like a
+    database that went away; restore() lets connections through again, on the same port. Counts the connections
+    that were open at the same time."""
+
+    def __init__(self, target: tuple[str, int]) -> None:
+        self.target = target
+        self.port = 0
+        self.lock = threading.Lock()
+        self.pairs: set[tuple[socket.socket, socket.socket]] = set()
+        self.peak = 0
+        self.restore()
+
+    def restore(self) -> None:
+        self.stopped = threading.Event()
+        listener = socket.socket()
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", self.port))
+        listener.listen()
+        listener.settimeout(0.05)
+        self.port = listener.getsockname()[1]
+        self.accepting = threading.Thread(target=self._accept, args=(listener,), daemon=True)
+        self.accepting.start()
+
+    def cut(self) -> None:
+        self.stopped.set()
+        self.accepting.join()  # the listener is closed: new connections are refused
+        with self.lock:
+            pairs = list(self.pairs)
+        for pair in pairs:
+            for side in pair:
+                try:
+                    side.shutdown(socket.SHUT_RDWR)  # wakes the threads that read from it
+                except OSError:
+                    pass
+
+    def _accept(self, listener: socket.socket) -> None:
+        with listener:
+            while not self.stopped.is_set():
+                try:
+                    client, _ = listener.accept()
+                except TimeoutError:
+                    continue
+                client.settimeout(None)
+                pair = (client, socket.create_connection(self.target))
+                with self.lock:
+                    self.pairs.add(pair)
+                    self.peak = max(self.peak, len(self.pairs))
+                for source, sink in (pair, pair[::-1]):
+                    threading.Thread(target=self._pass, args=(source, sink, pair), daemon=True).start()
+
+    def _pass(self, source: socket.socket, sink: socket.socket, pair) -> None:
+        try:
+            while data := source.recv(65536):
+                sink.sendall(data)
+        except OSError:
+            pass
+        with self.lock:
+            self.pairs.discard(pair)
+        for side in pair:
+            try:
+                side.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            side.close()
+
+
+@pytest.fixture
+def proxy(admin):
+    # Left as the test leaves it: cut again, the app behind it would log failed attempts until all tests end
+    return Proxy((os.environ["PGHOST"], int(os.environ.get("PGPORT", "5432"))))
 
 
 @pytest.fixture

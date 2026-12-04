@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block head %}{% if refresh %}<meta http-equiv="refresh" content="{{ refresh }}">{% endif %}{% endblock %}
+{% block title %}Not available{% endblock %}
+{% block content %}
+<h1>The shop can't answer right now</h1>
+<p class="message">{{ kind.detail | capitalize }}.</p>
+{% if sent %}
+<p>If you were placing an order, look in the <a href="/shop/history">order history</a> before you order again: it may have been placed.</p>
+{% endif %}
+{% if refresh %}
+<p>This page tries again in {{ refresh }} seconds.</p>
+{% endif %}
+<p>Error <code>{{ kind.name }}</code></p>
+{% endblock %}

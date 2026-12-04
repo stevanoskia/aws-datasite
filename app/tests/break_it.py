@@ -13,6 +13,7 @@ M, S, D, OBS, SET, MOD, SV, PG, E = (
     f"shop/{name}.py" for name in ("main", "sql", "database", "observe", "settings", "models", "service", "pages", "errors")
 )
 BASE = "shop/templates/base.html"
+AWAY = "shop/templates/unavailable.html"
 PAGER = "shop/templates/_pager.html"
 MISTAKES = [
     (SV, "products locked in any order", "sorted(new.lines, key=lambda line: line.product_id)", "new.lines"),
@@ -35,6 +36,21 @@ MISTAKES = [
     (E, "the pool's line with the address kept", '        if record.msg == "error connecting in %r: %s":\n            return False\n', ""),
     (E, "the role's limit called unreachable", '    ("too many connections for role", "connection_limit_role"),\n', ""),
     (E, "a wrong password called unreachable", '    ("password authentication failed", "login_failed"),\n', ""),
+    (E, "a database that is starting is waited for", '{"database_unreachable", "database_starting", "login_failed"}', '{"database_unreachable", "login_failed"}'),
+    (E, "a role's limit counts as the database away", '{"database_unreachable", "database_starting", "login_failed"}', '{"database_unreachable", "database_starting", "login_failed", "connection_limit_role"}'),
+    (E, "the reason of an immediate answer lost", "            return error.kind  #", "            pass  #"),
+    (D, "pause between attempts not capped", "        self.delay = min(self.delay, RETRY_PAUSE_MAX)\n", ""),
+    (D, "the capped pool not used", "        self.pool = ShopPool(", "        self.pool = ConnectionPool("),
+    (D, "the pool gives up after 5 minutes", "            reconnect_timeout=math.inf,\n", ""),
+    (D, "connections not checked before they are lent", "            check=check,\n", ""),
+    (D, "requests wait although the database is away", 'if down and not self.pool.get_stats().get("pool_available"):', "if False:"),
+    (D, "requests refused although a connection is free", 'if down and not self.pool.get_stats().get("pool_available"):', "if down:"),
+    (D, "the database's state not shown", "value=1 if self.record.last_attempt == ConnectRecord.OPENED else 0", "value=1"),
+    (M, "pages answer a database failure in JSON", 'if request.url.path.startswith("/shop"):\n            return pages.unavailable', 'if False:\n            return pages.unavailable'),
+    (PG, "a sent form is sent again by itself", 'kind.retry_after if request.method == "GET" else None', "kind.retry_after"),
+    (PG, "a failed page not counted by its kind", "        stats.error = kind.name\n", "        pass\n"),
+    (AWAY, "a failed page doesn't load again by itself", '<meta http-equiv="refresh" content="{{ refresh }}">', ""),
+    (AWAY, "no hint to look in the order history", ">order history</a>", ">orders</a>"),
     (M, "database errors without a kind", "    app.add_exception_handler(psycopg.Error, database_failed)\n", ""),
     (M, "no Retry-After", 'headers = {"Retry-After": str(kind.retry_after)} if kind.retry_after else None', "headers = None"),
     (M, "health without the cause", '"error": problem.name, "version"', '"version"'),
@@ -97,7 +113,8 @@ for file, name, old, new in MISTAKES:
             missed += 1
             continue
         path.write_text(text.replace(old, new) + (ONCE if "_once(" in new else ""), encoding="utf-8")
-        command = [sys.executable, "-m", "pytest", "-x", "-q", "-p", "no:cacheprovider", "tests"]
+        # The quick tests first: a mistake they catch skips the slow ones (the outage alone takes about 25 s)
+        command = [sys.executable, "-m", "pytest", "-x", "-q", "-p", "no:cacheprovider", "tests/unit", "tests/integration"]
         try:
             run = subprocess.run(command, cwd=Path(tmp, "app"), capture_output=True, text=True, timeout=300, env=os.environ)
             failed = [line for line in run.stdout.splitlines() if line.startswith(("FAILED", "ERROR"))]

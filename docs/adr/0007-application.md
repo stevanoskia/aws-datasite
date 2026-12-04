@@ -11,11 +11,11 @@ database, behave correctly under parallel requests, and run on a small server.
 |---|---|---|
 | SQL | All statements in [one file](../../app/shop/sql.py), values only as parameters | Each statement can be read, copied into `EXPLAIN` and improved on its own |
 | Names | Every statement starts with a comment such as `/* order_history */` | It can be recognised in `pg_stat_statements` and in the server log |
-| Connections | Pool of 2 to 10, borrowed only after the input is known to be valid | Connections are scarce on this instance; a bad request must not use one |
+| Connections | Pool of 2 to 10, borrowed only after the input is known to be valid, each one checked before it is lent | Connections are scarce on this instance; a bad request must not use one; a connection closed while it waited is replaced, not used |
 | Prepared statements | After 5 executions, adjustable or off | Needed to compare generic and custom plans |
 | Transactions | Reads run without one; writes use one explicitly | Fewer round trips; a failed order leaves nothing behind |
 | Locks | Stock is changed in product order; an order's status is changed under a row lock | No deadlocks between orders, nothing sold or given back twice |
-| Limits | Statement timeout 30 s, wait for a connection 5 s, page size at most 100 | One slow statement can't block everything |
+| Limits | Statement timeout 30 s, wait for a connection 5 s (none while the database is away), page size at most 100 | One slow statement can't block everything |
 | Encryption | `sslmode=verify-full` by default | The server's identity is checked, not only the encryption |
 | Password | Read from a file for every new connection | A changed password needs no restart |
 
@@ -64,7 +64,7 @@ page, so that reloading can't place it twice.
 
 | Where | What |
 |---|---|
-| Metrics | Requests and durations per route and status, duration and errors per statement, waiting time for a connection, state of the pool, error answers by kind and route (`shop_errors_total`), failed attempts to open a connection by kind (`shop_db_connect_failures_total`) |
+| Metrics | Requests and durations per route and status, duration and errors per statement, waiting time for a connection, state of the pool, error answers by kind and route (`shop_errors_total`), failed attempts to open a connection by kind (`shop_db_connect_failures_total`), whether the last attempt worked (`shop_database_up`) |
 | Log | One JSON line per request: request ID, route, status, duration, number of statements, time in the database, and the error's kind if it failed. A warning per failed request and per failed attempt to connect, with kind, class and SQLSTATE |
 | Response | `X-Request-ID` and `Server-Timing` (time and number of statements); an error answer also names its kind and the request ID |
 
@@ -100,6 +100,21 @@ them through a connection class that records the outcome of each attempt; the wa
 `database_unreachable` if none has ended yet, `pool_exhausted` if it worked. `/health` names the kind when it answers 503, and the deploy's
 schema check prints it.
 
+**While the database is away** (the last attempt ended `database_unreachable`, `database_starting` or `login_failed`), a request that finds
+no free connection is answered at once with that kind, instead of after the 5 s wait; the answer keeps that kind even if the next attempt
+works meanwhile. A free connection is still used: after a password change, the connections opened before it keep working. The pool keeps
+trying in the background ([`database.py`](../../app/shop/database.py)):
+
+| Part | How | Reason |
+|---|---|---|
+| Pause between attempts | Doubles from 1 s, at most 5 s | A database that is back is found within 5 s; uncapped, after up to as long again as it was away |
+| Giving up | Never (the library's default stops after 5 minutes) | Requests don't ask the pool while the database is away, so only these attempts can find it again |
+| Check before lending | An empty statement, never prepared | A connection closed while it waited, such as at a restart of the database, is replaced instead of failing the request |
+
+The pages answer a database failure with an HTML page that names the cause and the request ID, not with JSON. A page that was only read
+loads itself again after `Retry-After`; after a sent order form the page points to the order history instead, because the form is never
+sent again by itself.
+
 ## Alternatives considered
 
 | Option | Why not chosen |
@@ -119,6 +134,13 @@ schema check prints it.
 - **Retries** are up to the caller: every 503 carries `Retry-After`, 5 s while the database can't be used at all, 1 s otherwise.
 - **A failure that has just begun** is named after the attempt before it, until the pool's next attempt ends: at most the connect timeout
   of 5 s.
+- **The first request after the database went away** finds the closed connections and waits for a new one, at most 5 s. Every request
+  after it is answered at once, until the database is back.
+- **While new connections are refused, a busy pool counts as away:** a request that finds every open connection busy is refused at once
+  instead of waiting for one to come free.
+- **One more round trip per request:** the check before lending.
+- **A connection that gets no answer at all** (a network path that drops packets instead of refusing them) is not covered: the check then
+  waits as long as the operating system's TCP timeout.
 - **Messages in English:** the kinds of a failed connection are read from libpq's and the server's messages. In another language they
   would all be `database_unreachable`.
 
@@ -126,7 +148,7 @@ schema check prints it.
 
 | Check | Result |
 |---|---|
-| 65 tests without a database: settings, refused input, every kind of the error catalogue, the connection record, the pool's log line, answers without a database and with a stand-in that fails on purpose | Pass |
+| 75 tests without a database: settings, refused input, every kind of the error catalogue, the connection record, the pool's log line, answers without a database and with a stand-in that fails on purpose; the database away: answered at once, a free connection still used, pauses between attempts capped and never given up (ten minutes on a clock moved by the test), pages in HTML | Pass; 14 of 14 deliberate mistakes of the database-away part caught |
 | 14 page tests with a stand-in database: empty boxes, filters kept on every page, a next link only when rows follow, wrong addresses | Pass; 10 of 10 deliberate mistakes caught |
 | 55 tests on PostgreSQL 18 with the real migrations and generated data, logged in as `shop_app`, the pages included | Pass |
 | 12 parallel orders for the last 5 items | 5 sold, 7 refused, stock 0 |
@@ -137,6 +159,7 @@ schema check prints it.
 | The login's connection limit set to 0 | `connection_limit_role` |
 | Deliberate mistakes in the code ([list](../../app/tests/break_it.py)) | 67 of 67 caught, 17 of them in the error catalogue: a wrong kind or status, a wait always blamed on busy connections, an attempt not recorded, the pool's line with the address kept, no request ID, no `Retry-After`, errors not counted |
 | In the account, after the deploy | The background traffic's refusals are logged as `not_found`; no line of the pool with the database's address |
+| In the account, two morning starts of the database | Every refusal named `database_unreachable` (234 and 249) or `connection_lost` (3 and 3, the database's own restart during its start), none `pool_exhausted`; no 5xx after the start. Each `database_unreachable` answer took the full 5 s wait. The app's first connection came 45 s after the database was ready (both days): the pause between its attempts had grown to about 30 s. After the restart it came 3 and 12 s after the database was ready. These are the reasons for answering at once and capping the pause |
 | Pages: same results as the API, values escaped, orders from another site refused, cost shown | Pass |
 
 The first run of the deliberate mistakes caught 36. Two of the others were also stopped by the database's own rules, and one showed a missing

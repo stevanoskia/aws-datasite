@@ -320,7 +320,7 @@ def test_a_full_pool_is_reported_and_recovers(run_app, make_settings, new_produc
     assert client.get("/orders/4000").status_code == 200
 
 
-def test_a_changed_password_is_picked_up_after_a_lost_connection(run_app, make_settings, admin):
+def test_a_closed_idle_connection_is_replaced_with_the_changed_password_before_it_is_used(run_app, make_settings, admin, value):
     settings = make_settings(pool_min=1, pool_max=1)
     client = run_app(settings)
     assert client.get("/orders/4000").status_code == 200
@@ -332,16 +332,30 @@ def test_a_changed_password_is_picked_up_after_a_lost_connection(run_app, make_s
 
     change_password("another-one")
     try:
-        newest = "select pid from pg_stat_activity where usename = 'shop_app' order by backend_start desc limit 1"
-        admin.execute(f"select pg_terminate_backend(({newest}))")
-        lost = client.get("/orders/4000")
-        assert (lost.status_code, lost.json()["error"]) == (503, "connection_lost")
-        deadline = time.monotonic() + 20
-        while client.get("/orders/4000").status_code != 200:
-            assert time.monotonic() < deadline
-            time.sleep(0.2)
+        pid = value("select pid from pg_stat_activity where usename = 'shop_app' order by backend_start desc limit 1")
+        admin.execute("select pg_terminate_backend(%s)", (pid,))
+        while value("select count(*) from pg_stat_activity where pid = %s", pid):
+            time.sleep(0.05)
+        # the pool's only connection is closed: noticed when it is lent, and replaced (by one with the new password)
+        assert client.get("/orders/4000").status_code == 200
     finally:
         change_password(old)
+
+
+def test_a_connection_lost_during_a_request_is_named_and_replaced(run_app, make_settings, admin, new_products, value):
+    client = run_app(make_settings(pool_min=1, pool_max=1))
+    (product,) = new_products(10)
+    waiting_for_lock = "select pid from pg_stat_activity where usename = 'shop_app' and wait_event_type = 'Lock'"
+    with ThreadPoolExecutor(1) as pool, psycopg.connect(dbname="app_test") as blocker:
+        blocker.execute("select from shop.inventory where product_id = %s for update", (product,))
+        waiting = pool.submit(client.post, "/orders", json=order_of((product, 1)), headers={"X-Request-ID": "cut-off"})
+        while not value(f"select exists ({waiting_for_lock})"):
+            time.sleep(0.05)
+        admin.execute(f"select pg_terminate_backend(pid) from ({waiting_for_lock}) as waiting")
+        lost = waiting.result(20)
+        assert (lost.status_code, lost.json()["error"], lost.json()["request_id"]) == (503, "connection_lost", "cut-off")
+        blocker.rollback()
+    assert client.get("/orders/4000").status_code == 200
 
 
 def test_a_wrong_password_is_named_and_a_busy_pool_later_is_not_blamed_on_it(run_app, make_settings, new_products, value):

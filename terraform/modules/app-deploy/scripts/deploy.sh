@@ -61,8 +61,15 @@ if ! docker run --rm "${log_args[@]}" --log-opt awslogs-stream=preflight --entry
   exit 12
 fi
 
-start() {
+# A graceful stop: the app finishes its requests and closes its database connections. Removed at once, it would
+# leave the database to find them broken ("could not receive data from client: Connection reset by peer").
+stop_app() {
+  docker stop --time 15 "$CONTAINER" > /dev/null 2>&1 || true
   docker rm -f "$CONTAINER" > /dev/null 2>&1 || true
+}
+
+start() {
+  stop_app
   docker run -d --name "$CONTAINER" --restart unless-stopped "${container_args[@]}" \
     "${log_args[@]}" --log-opt mode=non-blocking --log-opt max-buffer-size=4m \
     --log-opt "awslogs-stream=$2/$(date -u +%Y%m%dT%H%M%SZ)" \
@@ -101,5 +108,5 @@ if [ -n "$previous" ] && [ "$previous" != "$tag" ]; then
     exit 20
   fi
 fi
-docker rm -f "$CONTAINER" > /dev/null 2>&1 || true
+stop_app
 exit 21

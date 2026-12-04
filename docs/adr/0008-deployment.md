@@ -20,7 +20,7 @@ push to main ─► test ─► build (ARM) ─► new migrations? ──no─�
 | Images | One Dockerfile, two targets: the app (Python, 58 MB) and the migrations (`psql`, 155 MB). Base images pinned by digest, the database's certificate authorities by checksum | [`app/Dockerfile`](../../app/Dockerfile) |
 | Registry | ECR, tags can't be replaced, scanned on push, newest 20 images kept | [`modules/app-deploy`](../../terraform/modules/app-deploy/main.tf) |
 | Server scripts | Two SSM documents: `datasite-deploy` and `datasite-migrate`. Their only input is a commit, accepted only as 40 hexadecimal characters | [`deploy.sh`](../../terraform/modules/app-deploy/scripts/deploy.sh), [`migrate.sh`](../../terraform/modules/app-deploy/scripts/migrate.sh) |
-| Deploy | Pull, check that the database has every migration of the version, start, check health and a real query, else start the previous version again | `deploy.sh` |
+| Deploy | Pull, check that the database has every migration of the version, stop the running version gracefully (up to 15 s to finish its requests and close its database connections), start, check health and a real query, else start the previous version again | `deploy.sh` |
 | Migrations | Only when a push changes `db/migrations` (or by hand): approval, database snapshot, then `migrate.sh` as `shop_migrate` | [`app.yml`](../../.github/workflows/app.yml) |
 | Deploy user | May push to this registry, run `datasite-deploy` and `datasite-loadtest` ([ADR-0011](0011-load-tests-from-the-pipeline.md)) on the app server, and read CloudWatch figures. Nothing else: no migrate script, no shell, no secrets | [`ci-access/deploy.tf`](../../terraform/modules/ci-access/deploy.tf) |
 | Container | Read-only file system, no capabilities, no new privileges, 512 MB, a user without rights, port on 127.0.0.1 only, no host network | `deploy.sh` |
@@ -44,7 +44,8 @@ container can't reach that role: the metadata service answers only one network h
 | Migrations without an approval | Table changes would reach the database without a human look |
 
 ## Consequences
-- **Short downtime:** the old container is stopped before the new one starts, so a deploy takes the app away for a few seconds.
+- **Short downtime:** the old container is stopped before the new one starts, so a deploy takes the app away for a few seconds, longer
+  while it finishes slow requests (at most 15 s, then it is killed).
 - **Migrations are forward only.** A version is refused only when the database lacks one of its migrations. An older version must also work
   with newer tables. A change that can't be undone by a new migration needs the snapshot.
 - **Migration detection compares the push with the previous one;** a run started by hand migrates only when asked to. Before the snapshot
@@ -62,7 +63,7 @@ container can't reach that role: the metadata service answers only one network h
 
 | Check | Result |
 |---|---|
-| Deploy and migrate scripts with stand-ins for `docker`, `aws` and `curl` | 13 tests pass |
+| Deploy and migrate scripts with stand-ins for `docker`, `aws` and `curl` | 19 tests pass; a version removed without a graceful stop (deploy, rollback, nothing working) is caught |
 | Deliberate mistakes in the scripts and the module (no rollback, port open to the network, wrong login, password left behind, any input, ...) | 30 of 30 caught |
 | Deliberate mistakes in the deploy user's rights | 12 of 12 caught |
 | The pipeline's steps, run in GitHub's shell, with every exit code | Pass |

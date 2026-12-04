@@ -21,6 +21,7 @@ case "$1" in
   # Like docker, login reads the password to the end: else "aws ... | docker login" can end with a broken pipe (141)
   login) cat > /dev/null; [ -e "$FAKE/registry_down" ] && exit 1; exit 0 ;;
   pull | logs) [ -e "$FAKE/registry_down" ] && exit 1; exit 0 ;;
+  stop) exit 0 ;;
   rm) rm -f "$FAKE/running"; exit 0 ;;
   image)
     if [ "$2" = ls ]; then for t in $(cat "$FAKE/images"); do echo "{\"ID\":\"id-$t\",\"Tag\":\"$t\"}"; done; fi
@@ -152,6 +153,18 @@ def test_a_healthy_version_is_deployed(server):
         assert safe in started
     assert "--network host" not in server.read("docker.log")  # the container must not reach the server's credentials
     assert server.read("removed") == "id-" + "c" * 40  # only images that are neither current nor previous
+
+
+@pytest.mark.parametrize("healthy, expected", [(TAG, 0), (OLD, 20), ("nothing", 21)])
+def test_a_running_version_is_stopped_gracefully_before_it_is_removed(server, healthy, expected):
+    server.deployed_before(OLD)
+    server.set(healthy=healthy)
+    code, _ = server.run("deploy")
+    calls = server.read("docker.log").splitlines()
+    removals = [n for n, line in enumerate(calls) if line == "rm -f test-app"]
+    assert code == expected and removals
+    for n in removals:  # a few seconds to finish its requests and close its database connections, then removed
+        assert calls[n - 1] == "stop --time 15 test-app", f"removed without a stop: {calls[n - 1]!r}"
 
 
 def test_the_app_s_output_goes_to_cloudwatch_without_ever_holding_it_up(server):

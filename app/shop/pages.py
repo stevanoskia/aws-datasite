@@ -20,6 +20,7 @@ from pydantic import ValidationError
 
 from . import service
 from .database import Database
+from .errors import Kind
 from .models import NO_ZERO_CHARACTER, Id, NewOrder, Page
 from .observe import current_request, error_answer
 
@@ -53,6 +54,16 @@ def number(text: str) -> int | None:
 def pages_of(rows: list[dict], page_size: int) -> tuple[list[dict], bool]:
     """The rows of this page, and whether another page follows (the query read one row more than a page)."""
     return rows[:page_size], len(rows) > page_size
+
+
+def unavailable(request: Request, kind: Kind, headers: dict | None) -> HTMLResponse:
+    """A page that failed in the database: what happened, in words. A page that was only read loads itself again after
+    Retry-After; a sent form is never sent again by itself (it could place an order twice)."""
+    stats = current_request.get()
+    if stats:
+        stats.error = kind.name
+    values = {"kind": kind, "refresh": kind.retry_after if request.method == "GET" else None, "sent": request.method == "POST"}
+    return templates.TemplateResponse(request, "unavailable.html", values, status_code=kind.status, headers=headers)
 
 
 def add_pages(app: FastAPI, database: Database) -> None:

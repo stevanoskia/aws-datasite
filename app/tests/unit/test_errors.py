@@ -8,7 +8,7 @@ from prometheus_client import CollectorRegistry, Counter
 from psycopg import errors
 from psycopg_pool import PoolTimeout
 
-from shop.errors import KINDS, ConnectRecord, PoolLogFilter, classify, classify_connect
+from shop.errors import KINDS, ConnectRecord, DatabaseDown, PoolLogFilter, classify, classify_connect
 
 
 @pytest.mark.parametrize(
@@ -93,6 +93,31 @@ def test_a_wait_for_a_connection_is_named_by_the_last_attempt_to_open_one(record
     record.failed(psycopg.OperationalError('FATAL:  too many connections for role "shop_app"'))
     assert record.kind_of(timeout).name == "connection_limit_role"
     assert record.kind_of(errors.QueryCanceled()).name == "statement_timeout"
+
+
+@pytest.mark.parametrize(
+    "message, down",
+    [
+        ("connection timeout expired", "database_unreachable"),
+        ("FATAL:  the database system is starting up", "database_starting"),
+        ('FATAL:  password authentication failed for user "shop_app"', "login_failed"),
+        ('FATAL:  too many connections for role "shop_app"', None),  # its open connections still work
+        ("FATAL:  sorry, too many clients already", None),
+    ],
+)
+def test_the_database_counts_as_away_only_after_a_failure_that_keeps_every_new_connection_out(record, message, down):
+    assert record.down() is None  # no attempt has ended yet
+    record.failed(psycopg.OperationalError(message))
+    assert (record.down().name if record.down() else None) == down
+    record.succeeded()
+    assert record.down() is None
+
+
+def test_an_answer_given_at_once_keeps_its_reason(record):
+    record.failed(psycopg.OperationalError("FATAL:  the database system is starting up"))
+    refused = DatabaseDown(record.down())
+    record.succeeded()  # the pool's next attempt worked meanwhile: it was not a busy pool
+    assert record.kind_of(refused).name == "database_starting"
 
 
 def test_a_failed_attempt_is_counted_and_logged_without_its_message(record, caplog):

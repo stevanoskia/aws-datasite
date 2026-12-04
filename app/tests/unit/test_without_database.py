@@ -4,6 +4,7 @@ import json
 import socket
 import time
 from contextlib import nullcontext
+from html import unescape
 
 import pytest
 from psycopg import errors
@@ -92,6 +93,42 @@ def test_the_log_names_the_cause_but_not_the_database_address(run_app, tmp_path,
     assert request["error"] == "database_unreachable"
     # the pool's own line has the server's address and the message
     assert f"port {port}" not in output and "error connecting" not in output
+
+
+def connect_failed(client, kind: str = "database_unreachable") -> None:
+    """Waits until the pool's first attempt to open a connection has failed."""
+    deadline = time.monotonic() + 20
+    while f'shop_db_connect_failures_total{{kind="{kind}"}}' not in client.get("/metrics").text:
+        assert time.monotonic() < deadline, "no failed connection was counted"
+        time.sleep(0.1)
+
+
+def test_once_the_database_is_known_to_be_away_requests_are_answered_at_once(run_app, tmp_path):
+    password_file = tmp_path / "password"
+    password_file.write_text("unused")
+    client = run_app(Settings(db_host="127.0.0.1", db_port=free_port(), db_password_file=password_file, pool_timeout=5))
+    connect_failed(client)
+    assert "shop_database_up 0.0" in client.get("/metrics").text
+    for address in ("/orders/1", "/health"):
+        started = time.monotonic()
+        answer = client.get(address)
+        assert (answer.status_code, answer.json()["error"]) == (503, "database_unreachable")
+        assert time.monotonic() - started < 1, f"{address} waited for the pool (5 s) although the database is away"
+
+
+def test_without_a_database_pages_say_so_in_html(client):
+    connect_failed(client)
+    page = client.get("/shop", headers={"X-Request-ID": "page-no-database"})
+    assert (page.status_code, page.headers["retry-after"]) == (503, "5")
+    assert page.headers["content-type"].startswith("text/html")
+    text = unescape(page.text)
+    assert "The database can't be reached." in text and "database_unreachable" in text and "page-no-database" in text
+    assert '<meta http-equiv="refresh" content="5">' in text  # a page that was only read tries again by itself
+    form = {"customer_id": "1", "product_id": "1", "quantity": "1", "payment_method": "card"}
+    sent = client.post("/shop/order", data=form)
+    assert sent.status_code == 503 and sent.headers["content-type"].startswith("text/html")
+    assert "order history" in sent.text and "http-equiv" not in sent.text  # a sent order is never sent again by itself
+    assert 'shop_errors_total{kind="database_unreachable",route="/shop"}' in client.get("/metrics").text
 
 
 class Failing:

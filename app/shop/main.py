@@ -61,13 +61,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
 
 def add_error_handlers(app: FastAPI, database: Database) -> None:
-    def database_failed(_: Request, error: Exception) -> JSONResponse:
+    def database_failed(request: Request, error: Exception) -> Response:
         """Every database error, a wait in vain for a connection (PoolTimeout) included, by its kind (errors.py)."""
         kind = database.kind_of(error)
         # Only the class and the SQLSTATE: the message can hold values or the server's address
         fields = {"error": kind.name, "sqlstate": getattr(error, "sqlstate", None), "error_class": type(error).__name__}
         log.warning("request failed", extra={"fields": fields})
         headers = {"Retry-After": str(kind.retry_after)} if kind.retry_after else None
+        if request.url.path.startswith("/shop"):
+            return pages.unavailable(request, kind, headers)  # people get a page, not JSON
         return error_answer(kind.status, kind.detail, kind.name, headers)
 
     def refused(_: Request, error: StarletteHTTPException) -> JSONResponse:
