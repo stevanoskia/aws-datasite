@@ -158,10 +158,14 @@ sent again by itself.
 | The database away for 17 s: a proxy closes every connection and refuses new ones, then lets them through again | First answer `database_unreachable` after the 5 s wait, each later one within 1 s, the shop page in HTML; found again within 8 s |
 | A wrong password, then the right one and a busy pool | `login_failed`, then `pool_exhausted`: an old failure isn't blamed |
 | The login's connection limit set to 0 | `connection_limit_role` |
-| Deliberate mistakes in the code ([list](../../app/tests/break_it.py)) | 82 of 82 caught. 15 in the database-away part: a pause not capped, giving up, no check before lending, waiting although the database is away, refusing although a connection is free, pages in JSON, a sent form sent again. 17 in the error catalogue: a wrong kind or status, a wait always blamed on busy connections, an attempt not recorded, the pool's line with the address kept, no request ID, no `Retry-After`, errors not counted |
+| Deliberate mistakes in the code ([list](../../app/tests/break_it.py)) | 87 of 87 caught. 15 in the database-away part: a pause not capped, giving up, no check before lending, waiting although the database is away, refusing although a connection is free, pages in JSON, a sent form sent again. 5 of them once more against the outage test alone, which the quicker tests would otherwise always reach first. 17 in the error catalogue: a wrong kind or status, a wait always blamed on busy connections, an attempt not recorded, the pool's line with the address kept, no request ID, no `Retry-After`, errors not counted |
 | In the account, after the deploy | The background traffic's refusals are logged as `not_found`; no line of the pool with the database's address |
 | In the account, two morning starts of the database | Every refusal named `database_unreachable` (234 and 249) or `connection_lost` (3 and 3, the database's own restart during its start), none `pool_exhausted`; no 5xx after the start. Each `database_unreachable` answer took the full 5 s wait. The app's first connection came 45 s after the database was ready (both days): the pause between its attempts had grown to about 30 s. After the restart it came 3 and 12 s after the database was ready. These are the reasons for answering at once and capping the pause |
 | Pages: same results as the API, values escaped, orders from another site refused, cost shown | Pass |
+
+The outage test first missed a pause without its cap: with a pool of up to 4, the request that waits makes the pool grow, and that later
+series of attempts could land just after the database was back. It now uses one connection, so the times of its attempts are known
+(measured without a database: 0.9, 2.7, 6.4, 13.6, 28.1 s uncapped; every 5 s after 7 s capped).
 
 The first run of the deliberate mistakes caught 36. Two of the others were also stopped by the database's own rules, and one showed a missing
 test (inactive products in the search); the tests were extended.
