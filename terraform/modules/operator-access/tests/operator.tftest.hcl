@@ -37,6 +37,26 @@ run "sessions_start_only_from_the_allowed_addresses" {
   }
 }
 
+run "sessions_resume_only_from_the_allowed_addresses" {
+  # Resuming hands out a new token for an open session, just like starting one
+  assert {
+    condition = alltrue([
+      for s in jsondecode(aws_iam_role_policy.operator_sessions.policy).Statement :
+      try(s.Condition.IpAddress["aws:SourceIp"] == ["203.0.113.10/32"], false)
+      if contains(flatten([s.Action]), "ssm:ResumeSession")
+    ])
+    error_message = "A statement allows ssm:ResumeSession without the source IP condition: an open session could be resumed from anywhere."
+  }
+
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_iam_role_policy.operator_sessions.policy).Statement :
+      contains(flatten([s.Action]), "ssm:ResumeSession")
+    ])
+    error_message = "ssm:ResumeSession is missing: a tunnel could not reconnect after a short break."
+  }
+}
+
 run "sessions_start_only_on_project_instances" {
   assert {
     condition = alltrue([

@@ -68,15 +68,29 @@ resource "aws_iam_role_policy" "operator_sessions" {
         }
       },
       {
-        # Only your own sessions: open the data stream, resume, end. AWS tags every session with
+        # Only your own sessions: open the data stream, end. AWS tags every session with
         # its owner's aws:userid. A session ARN prefix would not work here, because the session
         # IDs of a role start with the role session name, not with aws:userid.
+        # Both work from anywhere: ending a session is always safe, and the data stream needs the
+        # token that only StartSession or ResumeSession hand out.
         Sid      = "ManageOwnSessions"
         Effect   = "Allow"
-        Action   = ["ssm:ResumeSession", "ssm:TerminateSession", "ssmmessages:OpenDataChannel"]
+        Action   = ["ssm:TerminateSession", "ssmmessages:OpenDataChannel"]
         Resource = "arn:aws:ssm:*:*:session/*"
         Condition = {
           StringEquals = { "ssm:resourceTag/aws:ssmmessages:session-id" = "$${aws:userid}" }
+        }
+      },
+      {
+        # Resuming hands out a new token for an open session, like starting one: own sessions only,
+        # and only from the allowed IPs
+        Sid      = "ResumeOwnSessionsFromAllowedIps"
+        Effect   = "Allow"
+        Action   = ["ssm:ResumeSession"]
+        Resource = "arn:aws:ssm:*:*:session/*"
+        Condition = {
+          StringEquals = { "ssm:resourceTag/aws:ssmmessages:session-id" = "$${aws:userid}" }
+          IpAddress    = { "aws:SourceIp" = var.allowed_source_cidrs }
         }
       },
       {
