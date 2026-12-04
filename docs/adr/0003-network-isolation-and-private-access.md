@@ -22,7 +22,9 @@ network or VPN. The servers still need outbound access for updates, container im
   bastion host is needed. A dedicated **operator role** may open sessions only
   - on servers tagged with the project,
   - from the company's public address (`aws:SourceIp`), which is kept out of the repository,
-  - and may resume or end only its own sessions.
+  - may resume only its own sessions, and only from the same address (resuming hands out a new token for an open session,
+    like starting one),
+  - and may end its own sessions from any network.
 
   A session forwards one port to the laptop: the app on the server itself, or the database through the server. Without traffic it ends after
   60 minutes, set in the Session Manager preferences (document `SSM-SessionManagerRunShell`, AWS default 20). [`scripts/tunnel.ps1`](../../scripts/tunnel.ps1) opens either one (`app` or `db`), after checking the login, the server, the
@@ -52,13 +54,16 @@ Prices are estimates for eu-north-1.
 - **Single point of failure:** one NAT instance in one zone. If it stops, servers lose outbound access and SSM; the database keeps running.
 - **Capacity:** AWS had no `t4g.micro` in one zone on the first attempt, and the apply failed after 52 minutes of retries. The zone is now a variable.
 - **Address changes:** if the company's public address changes, the operator role stops working until the list is updated.
-- **The address is checked when a session starts.** A running session is not checked again; in the test, an open tunnel ended with
-  the change of network and was not resumed.
+- **The address is checked when a session starts or is resumed.** A running session is not checked again; in the test, an open tunnel
+  ended with the change of network and was not resumed.
+- **"Own session" means the same role session.** AWS compares the session's owner tag with `aws:userid` (role ID and role session
+  name). The AWS CLI renews the operator role's 1-hour credentials about 15 minutes before they expire, each time under a new role
+  session name. After that, older sessions can't be resumed or ended from the command line; they end after 60 minutes without traffic.
 - **The account's admin role is not bound by the address rule.** It stays as the emergency path.
 - **Only people with an AWS identity get in.** A colleague can't simply open the dashboards in a browser.
 
 ## Validation
-Offline module tests run in the pipeline before every plan. Checked against AWS on 2026-11-23, 2026-11-24 and 2026-12-02:
+Offline module tests run in the pipeline before every plan. Checked against AWS on 2026-11-23, 2026-11-24, 2026-12-02 and 2026-12-04:
 
 | Check | Result |
 |---|---|
@@ -69,8 +74,11 @@ Offline module tests run in the pipeline before every plan. Checked against AWS 
 | Private server without a public IP online in SSM | yes, so outbound through the NAT works |
 | Session through the operator role | opened; HTTPS out accepted, SSH out rejected (flow logs) |
 | Operator role, IAM policy simulator | 5 of 5: allowed only for project servers from the company address |
+| Resume, end and data stream of an own session, IAM policy simulator | Before the resume rule: all three allowed from an outside address. After: resume from outside `implicitDeny`; resume from the company address, end and data stream from both allowed |
 | A new session from another network (company VPN off) | Refused: `AccessDeniedException`, "no identity-based policy allows the ssm:StartSession action". CloudTrail records the refused `StartSession` with the operator role and an address outside the company list; a session from the company address a minute later was allowed |
 | An open tunnel while the laptop changes to another network | The tunnel ended ("connection was forcibly closed by the remote host") and was not resumed; DBeaver lost its connection |
+| Resuming an own open session by hand (`aws ssm resume-session`), same role session | From the company address: allowed. From a phone hotspot (company VPN off), 33 s later: `AccessDeniedException`, "no identity-based policy allows the ssm:ResumeSession action". Ending the same session from the hotspot: allowed. CloudTrail records all three with the operator role and the same role session |
+| Resuming a session opened under an earlier role session | Refused from the company address too: the owner check, not the address, decides |
 
 ## Outcome and further improvements
 The isolation works as designed in all checks above. Recommended improvement: a second NAT instance in the other zone, if outbound access must survive a failure.
