@@ -5,9 +5,11 @@ import time
 
 from shop.database import RETRY_PAUSE_MAX
 
-# The pool's pauses between attempts grow 1, 2, 4 ... s. Uncapped, its attempts come about 1, 3, 7, 15, 31 s after
-# the first failure (each +-10 %): restored after 17 s, the database would be found only 11 s or more later.
-# Capped, the next attempt comes within RETRY_PAUSE_MAX.
+# One connection: one series of attempts, started when the first request finds it closed. (With more, the pool also
+# grows while that request waits, and the growing series starts later: an uncapped attempt could then land just after
+# the database is back, and the test would not notice a missing cap.) The pauses grow 1, 2, 4 ... s. Uncapped, the
+# attempts come about 1, 3, 7, 15, 31 s after the first one (each +-10 %; measured: 0.9, 2.7, 6.4, 13.6, 28.1):
+# restored after 17 s, the database would be found 10.9 s or more later. Capped, within RETRY_PAUSE_MAX.
 AWAY_SECONDS = 17
 BACK_WITHIN = 8
 
@@ -18,7 +20,7 @@ def database_up(client) -> float:
 
 def test_a_database_that_goes_away_is_answered_at_once_and_found_again_soon(run_app, make_settings, proxy):
     assert BACK_WITHIN > RETRY_PAUSE_MAX + 1
-    client = run_app(make_settings(db_host="127.0.0.1", db_port=proxy.port, pool_min=2, pool_max=4, pool_timeout=5))
+    client = run_app(make_settings(db_host="127.0.0.1", db_port=proxy.port, pool_min=1, pool_max=1, pool_timeout=5))
     assert client.get("/orders/4000").status_code == 200
     assert database_up(client) == 1
 
