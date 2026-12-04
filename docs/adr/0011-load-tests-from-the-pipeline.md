@@ -50,6 +50,8 @@ log is public.
 - **Not reset before a run:** the statement statistics (`pg_stat_statements`). The app's login may not reset them; the figures of the run
   come from k6 and Prometheus.
 - **CPU credit figures** are 5-minute averages and arrive a few minutes late; the figure "after" can miss the end of the run.
+- **A run is green when its figures are complete**, whatever share of the answers was unexpected: the check tests the figures, not
+  the app. The share is in the summary's table.
 - **Cost:** no new resources. A run uses CPU credits of the database; in unlimited mode extra CPU is charged (watched in the budget).
 - **SSM output** keeps only the first 2500 characters of standard output. The `RESULT` line of a profile with all 15 endpoints and
   the largest values the inputs allow has 1502.
@@ -69,8 +71,20 @@ log is public.
 - 21 deliberate mistakes in the script, the checks, the send script, the workflow and both modules: all caught.
 - The `loadgen` workflow runs k6 with the new summary against the app on PostgreSQL 18, passes its figures through the same check and
   requires figures for every endpoint of the profile.
+- In the account (times UTC):
+
+| Run | Result |
+|---|---|
+| 2026-12-01, read-heavy | Refused at the credit check: the database had 0.0 CPU credits, the minimum was 10. Nothing reached the server |
+| 2026-12-04, read-heavy, 5 per second for 300 s, warm-up 60 s, seed 1, 36.8 CPU credits before | Green. 1,475 requests, 4.74 per second, 90 % unexpected, 26 dropped, up to 36 virtual users; median 5,002 ms, p95 22.7 s, slowest 60 s |
+| Same run, the app's log | 12:44:38-12:49:18 `pool_exhausted`: all 10 connections were held by statements without a fitting index that read whole tables, 20 to 26 s each (event counts, order history, customer by email, order payments, product reviews, product search, orders by status, top products); 19 statement timeouts. 12:49:19-12:50:53 `database_unreachable`, answered at once: new connections could not be opened within 5 s. Found again at 12:50:56, about half a minute after the measured run; no 5xx in the two hours after |
+| Same run, the database | CPU at most 44 %, disk reads up to 114 MB/s, disk queue 8.7, disk burst balance 99 → 81 %, swap 118 MB, 14 connections, CPU credits 33.6 after. No RDS event, no restart |
 
 ## Outcome and further improvements
-A profile can be run with the same conditions from a button, and its figures are in the run's summary. Recommended next: a comparison
+A profile can be run with the same conditions from a button, and its figures are in the run's summary. The first measured run shows
+the limit of the database without secondary indexes: at 5 requests per second the read-heavy mix holds all of the app's connections,
+and the figures measure the 5-second wait for a connection, not the statements. Every profile on the button contains such statements,
+so a comparison of two runs needs a rate the database can serve, or indexes. Recommended: a warning in the summary when more than 5 %
+of the answers are unexpected. Recommended next: a comparison
 of two runs' figures (the log line `loadtest-result`), a reset of the statement statistics before a run (needs a grant), and the soak
 profile with a longer duration outside the pipeline's session limit.
