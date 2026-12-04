@@ -28,7 +28,9 @@ network or VPN. The servers still need outbound access for updates, container im
 
   A session forwards one port to the laptop: the app on the server itself, or the database through the server. Without traffic it ends after
   60 minutes, set in the Session Manager preferences (document `SSM-SessionManagerRunShell`, AWS default 20). [`scripts/tunnel.ps1`](../../scripts/tunnel.ps1) opens either one (`app` or `db`), after checking the login, the server, the
-  database and the local port. It reads the profile names from environment variables, so they stay out of the repository.
+  database and the local port. A database taking its daily backup (15:00-15:30 UTC) is let through, since it accepts connections
+  meanwhile; a stopped one is refused with the running hours, any other state by its name. It reads the profile names from environment
+  variables, so they stay out of the repository.
 
 Code: [`modules/network`](../../terraform/modules/network/main.tf), [`modules/nat-instance`](../../terraform/modules/nat-instance/main.tf),
 [`modules/operator-access`](../../terraform/modules/operator-access/main.tf), [`live/10-network`](../../terraform/live/10-network/main.tf).

@@ -78,8 +78,16 @@ else {
         '--query', 'DBInstances[0].[DBInstanceStatus,Endpoint.Address]'
     ) 'the database could not be looked up'
     $status, $address = $database -split '\s+'
-    if ($status -ne 'available') {
-        Write-Host "The database is '$status', not available (it runs on weekdays 07:00-19:00 Berlin time)."
+    if ($status -eq 'backing-up') {
+        # RDS takes its daily backup 15:00-15:30 UTC (module rds-postgres); the database works normally meanwhile
+        Write-Host 'The database is taking its daily backup (15:00-15:30 UTC); it works normally meanwhile.'
+    }
+    elseif ($status -in 'stopped', 'stopping', 'starting') {
+        Write-Host "The database is '$status' (it runs on weekdays 07:00-19:00 Berlin time)."
+        exit 3
+    }
+    elseif ($status -ne 'available') {
+        Write-Host "The database is '$status', not available: try again in a few minutes."
         exit 3
     }
     $session = @(
