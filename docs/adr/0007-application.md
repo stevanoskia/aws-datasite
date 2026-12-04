@@ -148,16 +148,17 @@ sent again by itself.
 
 | Check | Result |
 |---|---|
-| 75 tests without a database: settings, refused input, every kind of the error catalogue, the connection record, the pool's log line, answers without a database and with a stand-in that fails on purpose; the database away: answered at once, a free connection still used, pauses between attempts capped and never given up (ten minutes on a clock moved by the test), pages in HTML | Pass; 14 of 14 deliberate mistakes of the database-away part caught |
+| 75 tests without a database: settings, refused input, every kind of the error catalogue, the connection record, the pool's log line, answers without a database and with a stand-in that fails on purpose; the database away: answered at once, a free connection still used, pauses between attempts capped and never given up (ten minutes on a clock moved by the test), pages in HTML | Pass |
 | 14 page tests with a stand-in database: empty boxes, filters kept on every page, a next link only when rows follow, wrong addresses | Pass; 10 of 10 deliberate mistakes caught |
-| 55 tests on PostgreSQL 18 with the real migrations and generated data, logged in as `shop_app`, the pages included | Pass |
+| 57 tests on PostgreSQL 18 with the real migrations and generated data, logged in as `shop_app`, the pages included | Pass |
 | 12 parallel orders for the last 5 items | 5 sold, 7 refused, stock 0 |
 | 80 parallel orders with the same products in opposite order | All succeed, no deadlock |
 | 6 parallel cancellations of one order | One succeeds, stock given back once |
-| Statement timeout, full pool, lost connection with a changed password | `statement_timeout` 504, `pool_exhausted` 503, `connection_lost` 503; works again afterwards |
+| Statement timeout, full pool, a connection closed while it waited (with a changed password), a connection killed during a request | `statement_timeout` 504, `pool_exhausted` 503, 200 (replaced before it was lent), `connection_lost` 503; works again afterwards |
+| The database away for 17 s: a proxy closes every connection and refuses new ones, then lets them through again | First answer `database_unreachable` after the 5 s wait, each later one within 1 s, the shop page in HTML; found again within 8 s; at most 4 connections at the same time |
 | A wrong password, then the right one and a busy pool | `login_failed`, then `pool_exhausted`: an old failure isn't blamed |
 | The login's connection limit set to 0 | `connection_limit_role` |
-| Deliberate mistakes in the code ([list](../../app/tests/break_it.py)) | 67 of 67 caught, 17 of them in the error catalogue: a wrong kind or status, a wait always blamed on busy connections, an attempt not recorded, the pool's line with the address kept, no request ID, no `Retry-After`, errors not counted |
+| Deliberate mistakes in the code ([list](../../app/tests/break_it.py)) | 82 of 82 caught. 15 in the database-away part: a pause not capped, giving up, no check before lending, waiting although the database is away, refusing although a connection is free, pages in JSON, a sent form sent again. 17 in the error catalogue: a wrong kind or status, a wait always blamed on busy connections, an attempt not recorded, the pool's line with the address kept, no request ID, no `Retry-After`, errors not counted |
 | In the account, after the deploy | The background traffic's refusals are logged as `not_found`; no line of the pool with the database's address |
 | In the account, two morning starts of the database | Every refusal named `database_unreachable` (234 and 249) or `connection_lost` (3 and 3, the database's own restart during its start), none `pool_exhausted`; no 5xx after the start. Each `database_unreachable` answer took the full 5 s wait. The app's first connection came 45 s after the database was ready (both days): the pause between its attempts had grown to about 30 s. After the restart it came 3 and 12 s after the database was ready. These are the reasons for answering at once and capping the pause |
 | Pages: same results as the API, values escaped, orders from another site refused, cost shown | Pass |

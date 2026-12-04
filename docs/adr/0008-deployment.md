@@ -72,6 +72,7 @@ container can't reach that role: the metadata service answers only one network h
 | First deployment from a push | Test, build, deploy in about 3 minutes, no manual step |
 | A version that can't start (start command broken on purpose) | Unhealthy after 74 s; the previous version runs again (exit 20) |
 | Deploy of an older version by hand | Healthy after 15 s |
+| Graceful stop on the server (the same version deployed again) | The old version finished in 0.1 s; the database logged its two connections as normal disconnections, without "Connection reset by peer" (2 at the deploy before, which removed the container at once); the app was away 2.4 s |
 | A commit that was never built; shell code as input | Both refused before anything reached the server |
 | All public pipeline logs (43 runs) | No account ID, address, key or password |
 
