@@ -65,8 +65,9 @@ aws ssm list-command-invocations --command-id <command ID> --details --query "Co
 When a push adds one, the app workflow waits for an approval in `production`, takes a snapshot (`aws-datasite-db-before-<commit>-<run>`, the
 newest two are kept), then migrates as `shop_migrate`. Each file runs in one transaction, so a failed file leaves nothing behind.
 
-**Changes that create roles** (like `0005` and `0006`) need the administrator: run them through the tunnel with
-`bash db/migrate.sh` as `dbadmin` before the push that needs them.
+**Changes that create roles** (like `0005`, `0006` and `0007`) need the administrator: run them through the tunnel with
+`bash db/migrate.sh` as `dbadmin` before the push that needs them, or before approving its migration (the migration login can't create
+roles: its transaction fails and leaves nothing behind).
 
 **Going back after a migration:**
 
@@ -81,8 +82,10 @@ newest two are kept), then migrates as `shop_migrate`. Each file runs in one tra
 ```
 python db/set_app_password.py                      # the app's login
 python db/set_app_password.py --role shop_migrate  # the migration login
+python db/set_app_password.py --role shop_monitor  # the database exporter's login
 ```
 Then deploy again, so that the server writes the new password for the app. The migration login reads its password at every migration.
+The exporter reads its password when it starts: run the monitoring server's association (`datasite-obs-stack`) once more.
 
 ## The infrastructure
 
