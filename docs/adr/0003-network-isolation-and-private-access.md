@@ -35,7 +35,9 @@ network or VPN. The servers still need outbound access for updates, container im
 The operator role and the Session Manager preferences are managed in `00-bootstrap`, which is applied only by hand, not in
 `10-network`, which the pipeline applies: so the pipeline doesn't manage the access path into the servers. They were created in
 `10-network` and moved with a `removed` block (`destroy = false`: forgotten there, not deleted) and `import` blocks in `00-bootstrap`.
-A test checks that only `00-bootstrap` calls the module and that the `removed` block keeps `destroy = false`.
+A test checks that only `00-bootstrap` calls the module and that the `removed` block keeps `destroy = false`. The CI apply role may not
+change the operator role or the preferences (explicit deny, ADR-0001). The operator role carries no permissions boundary: the project's
+boundary denies sessions, so with it every tunnel would be refused; its own policy is the limit.
 
 Code: [`modules/network`](../../terraform/modules/network/main.tf), [`modules/nat-instance`](../../terraform/modules/nat-instance/main.tf),
 [`modules/operator-access`](../../terraform/modules/operator-access/main.tf), [`live/10-network`](../../terraform/live/10-network/main.tf),
@@ -88,6 +90,7 @@ Offline module tests run in the pipeline before every plan. Checked against AWS 
 | Resuming an own open session by hand (`aws ssm resume-session`), same role session | From the company address: allowed. From a phone hotspot (company VPN off), 33 s later: `AccessDeniedException`, "no identity-based policy allows the ssm:ResumeSession action". Ending the same session from the hotspot: allowed. CloudTrail records all three with the operator role and the same role session |
 | Resuming a session opened under an earlier role session | Refused from the company address too: the owner check, not the address, decides |
 | Moving the operator role to `00-bootstrap` | Plans: `10-network` 0 to add, 0 to change, 0 to destroy, the 3 resources "no longer managed, but will not be destroyed"; `00-bootstrap` 3 to import, 3 to change (the `layer` tag on the role and the document; the role policy only marked sensitive, its value unchanged), 0 to destroy. Afterwards the role's trust, boundary, session length and policy and the document's content are byte-for-byte the same as before; only the tag reads `00-bootstrap`. Both stacks' next plans: no changes. Simulator results unchanged; a tunnel opened through the operator role |
+| The operator role protected from the CI apply role, without the boundary (ADR-0001) | Simulator: changing the role's policy or trust, passing it, and changing or deleting the preferences document: explicit deny for the apply role. Afterwards the role's policy, trust and the document are unchanged, only the boundary is gone; a tunnel opened through it |
 
 ## Outcome and further improvements
 The isolation works as designed in all checks above. Recommended improvement: a second NAT instance in the other zone, if outbound access must survive a failure.
