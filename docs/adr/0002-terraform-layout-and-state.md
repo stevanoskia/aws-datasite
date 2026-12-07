@@ -13,8 +13,8 @@ terraform/
   modules/                 reusable building blocks with inputs and outputs, no provider or backend config
     ci-access/  network/  nat-instance/  operator-access/  rds-postgres/  docker-host/  scheduler/
   live/                    one folder = one stack = one state file
-    00-bootstrap/          state bucket, alerts topic, budget, CI access   (applied by hand only)
-    10-network/            VPC, subnets, NAT instance, flow logs, SSM access
+    00-bootstrap/          state bucket, alerts topic, budget, CI access, operator role   (applied by hand only)
+    10-network/            VPC, subnets, NAT instance, flow logs
     20-data/               RDS, its parameter group and automatic stop
     30-app/                app server and automatic stop
 ```
