@@ -134,6 +134,10 @@ restarted, twice in one morning (RDS event "critically low on memory"). In the f
 with them for 20 to 26 s each, and then the database accepted no new connection for 94 s. A pool of 4 keeps the heavy statements at four at
 once; the other requests wait in the app.
 
+The same load test with the pool of 4 (ADR-0011): 4 connections instead of 14, new connections possible throughout instead of refused for
+94 s, the slowest answer 41 s instead of 60 s. Memory and disk were as busy as before (swap up to 126 MB, disk reads up to 128 MB/s): four
+statements that read whole tables already use the disk fully. Only indexes make them cheaper.
+
 [A test](../../app/tests/unit/test_connection_budget.py) reads the limits from the migrations and the pool from the settings: every login
 has a limit, all limits and the reserved connections fit into 78, the pool stays two below its login's limit and at most 4, and the deploy
 sets no other pool size.
@@ -184,10 +188,11 @@ sets no other pool size.
 | The database away for 17 s: a proxy closes every connection and refuses new ones, then lets them through again | First answer `database_unreachable` after the 5 s wait, each later one within 1 s, the shop page in HTML; found again within 8 s |
 | A wrong password, then the right one and a busy pool | `login_failed`, then `pool_exhausted`: an old failure isn't blamed |
 | The login's connection limit set to 0 | `connection_limit_role` |
-| Deliberate mistakes in the code ([list](../../app/tests/break_it.py)) | 87 of 87 caught. 15 in the database-away part: a pause not capped, giving up, no check before lending, waiting although the database is away, refusing although a connection is free, pages in JSON, a sent form sent again. 5 of them once more against the outage test alone, which the quicker tests would otherwise always reach first. 17 in the error catalogue: a wrong kind or status, a wait always blamed on busy connections, an attempt not recorded, the pool's line with the address kept, no request ID, no `Retry-After`, errors not counted |
+| Deliberate mistakes in the code ([list](../../app/tests/break_it.py)) | 88 of 88 caught; one is a pool larger than 4. 15 in the database-away part: a pause not capped, giving up, no check before lending, waiting although the database is away, refusing although a connection is free, pages in JSON, a sent form sent again. 5 of them once more against the outage test alone, which the quicker tests would otherwise always reach first. 17 in the error catalogue: a wrong kind or status, a wait always blamed on busy connections, an attempt not recorded, the pool's line with the address kept, no request ID, no `Retry-After`, errors not counted |
 | In the account, after the deploy | The background traffic's refusals are logged as `not_found`; no line of the pool with the database's address |
 | In the account, two morning starts of the database | Every refusal named `database_unreachable` (234 and 249) or `connection_lost` (3 and 3, the database's own restart during its start), none `pool_exhausted`; no 5xx after the start. Each `database_unreachable` answer took the full 5 s wait. The app's first connection came 45 s after the database was ready (both days): the pause between its attempts had grown to about 30 s. After the restart it came 3 and 12 s after the database was ready. These are the reasons for answering at once and capping the pause |
 | In the account, the first morning start with the database-away part (2026-12-07) | 162 refusals, all `database_unreachable`, none `connection_lost` or `pool_exhausted`; at the restart two connection attempts were named `database_starting` ("the database system is shutting down"). 155 answered within 2 ms, 7 after the 5 s wait: 5 that arrived before the app's first connection attempt had ended, 2 at the restart. The app's first connection came 3.6 s after the database was ready, and 0.5 s after it was ready again following the restart (before: 45 s and 3 to 12 s). At most 4 of the app's connections at once, 2 afterwards; no 5xx after the start |
+| In the account, the 4 December load test again with the pool of 4 (ADR-0011) | At most 4 of the app's connections; every refusal `pool_exhausted` (1,513), none `database_unreachable`; 10 statement timeouts (before: 19); no RDS event |
 | Pages: same results as the API, values escaped, orders from another site refused, cost shown | Pass |
 
 The outage test first missed a pause without its cap: with a pool of up to 4, the request that waits makes the pool grow, and that later
