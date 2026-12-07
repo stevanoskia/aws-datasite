@@ -15,6 +15,7 @@ Grafana in Docker Compose. On the app server, **Grafana Alloy** collects and **p
 app server:  Alloy ── scrapes ──> app /metrics (localhost:8000) and the server itself (node metrics)
              Alloy ── remote write, port 9090 ──> monitoring server: Prometheus <── Grafana (localhost:3000)
              k6 ── OpenTelemetry (OTLP over HTTP), port 9090 ──┘
+monitoring:  Prometheus ── scrapes ──> postgres_exporter (same server) ── port 5432, TLS ──> database (login shop_monitor)
 laptop:      tunnel.ps1 grafana ── SSM port forwarding ──> Grafana
 ```
 
@@ -43,11 +44,40 @@ laptop:      tunnel.ps1 grafana ── SSM port forwarding ──> Grafana
 - **Dashboards:** *Service* (requests per route and status, 5xx share, duration p50/p95/p99, statement duration per query,
   pool wait, failed statements), *Servers* (CPU, memory, disk, network; Prometheus' own memory and intake) and *Load test*
   (k6: requests, unexpected answers, duration and time to first byte per endpoint, virtual users; selectable by profile,
-  [ADR-0010](0010-traffic-generator.md)). The `loadgen` workflow checks that every k6 metric and label a dashboard uses
-  arrives in Prometheus.
+  [ADR-0010](0010-traffic-generator.md)), and *Database* (below). The `loadgen` workflow checks that every k6 and database
+  metric and label a dashboard uses arrives in Prometheus.
+
+**The database exporter.** The app's metrics show its own side of the connections (pool wait, failed statements); who holds the
+database's connections, in which state, and how close that is to the limits ([ADR-0007](0007-application.md), connection budget)
+can only be read inside PostgreSQL:
+
+- **Exporter:** `postgres_exporter` 0.21.1 on the monitoring server, scraped by Prometheus every 30 s inside the compose project's
+  network (no published port). Default collectors only; `pg_stat_statements` is not collected yet.
+- **Login:** `shop_monitor` ([migration 0007](../../db/migrations/0007_monitor_login.sql)), member of `obs_monitor` and so of
+  `pg_monitor`: the statistics of every session and statement, no table data. Limit 2 connections: the exporter keeps one and
+  opens one more for every scrape (its source, 0.21.1: the collectors connect and disconnect per scrape, the older code path keeps
+  a connection). Its statements stop after 5 s, a scrape after 10 s. The migration is applied by the administrator, because
+  creating a login needs a right the migration login does not have.
+- **Network:** the database's security group accepts 5432 from the monitoring server's group, and that group may send 5432 to it.
+  Both rules are made in `40-observability`, the stack after the database's; it finds the database's group by its name, so
+  `20-data` needs no new output.
+- **TLS:** `sslmode=verify-full` against the region's RDS certificate authorities. The bundle is downloaded at install and checked
+  by its SHA-256 checksum (the same file as in the app's image).
+- **Password:** `db/set_app_password.py --role shop_monitor` stores it in the secret `aws-datasite/monitor-db`, which only the
+  monitoring server's role may read (an explicit deny for everybody else, as for the app's secret, [ADR-0006](0006-application-database-login.md)).
+  Before `install.sh`, the monitoring server's document runs [`database_login.sh`](../../terraform/modules/observability/scripts/database_login.sh):
+  it reads the secret and the database's address (the parameter of `20-data`), writes the password, the address and the
+  certificate file to `/etc/datasite/postgres-exporter` (password and address readable by root and the exporter's user only, not
+  in the folder `install.sh` replaces), and switches on the exporter's compose profile. While the secret has no value, the exporter
+  is not started and the apply goes on; any other problem (no right to read, no address, another checksum) fails the apply. The
+  exporter reads its password when it starts: after a new password the association runs once more.
+- **Dashboard *Database*:** reachable or not; client connections in use against those usable by logins (`max_connections` minus
+  `superuser_reserved_connections` and `reserved_connections`); connections by login and by state; each login's limit; the longest
+  open transaction. Only client connections count (parallel workers and background processes take no connection slot). The
+  exporter's connection for the running scrape is not in its own count (the query leaves out its own session).
 
 Code: [`modules/observability`](../../terraform/modules/observability/main.tf), [`live/40-observability`](../../terraform/live/40-observability/main.tf),
-[`scripts/tunnel.ps1`](../../scripts/tunnel.ps1).
+[`scripts/tunnel.ps1`](../../scripts/tunnel.ps1), [`db/migrations/0007_monitor_login.sql`](../../db/migrations/0007_monitor_login.sql).
 
 ## Alternatives considered
 | Option | Pros | Cons | Why not chosen |
@@ -58,6 +88,10 @@ Code: [`modules/observability`](../../terraform/modules/observability/main.tf), 
 | CloudWatch metrics and dashboards | Already there | Custom metrics cost per metric; no PromQL; k6 and the app speak Prometheus | Less suited, and more expensive per metric |
 | Configuration copied by hand or in user data | Simple | By hand: not reproducible. User data: runs once at the first boot, and a change replaces the server and its data | SSM association applies every change, through the approved pipeline |
 | Grafana with its own admin password | A second factor | The password would live in Secrets Manager or the Terraform state, for a page only the tunnel reaches | The tunnel already limits who and from where |
+| Database exporter in Alloy on the app server (`prometheus.exporter.postgres`) | No new network path: the app server already reaches the database | Database metrics stop when the app server stops or breaks; the app server holds a second database password | Monitoring stays off the server it watches |
+| CloudWatch `DatabaseConnections` only | No login, no new rule | One number: no split by login or state | Does not show who holds the connections |
+| IAM authentication for the exporter's login | No password to keep | A token lasts 15 minutes; the exporter reads its password once, at start | Not usable with this exporter |
+| Exporter started without its password, retrying | One step less | Without its password file the exporter stops at once; `install.sh` then fails the apply | A compose profile waits for the login instead |
 
 ## Consequences
 - **Cost:** about $8 a month on the working-hours schedule (server and its 20 GB disk); the disk is charged while it is stopped.
@@ -67,6 +101,10 @@ Code: [`modules/observability`](../../terraform/modules/observability/main.tf), 
   (its write-ahead log holds about two hours). An apply that changes a file restarts the containers (a few seconds without data).
 - **Alloy reads the app server's `/proc`, `/sys` and file system** (read-only) for the node metrics, and runs in the host's network.
 - **Apply depends on the servers:** an apply that changes a document waits for the server; outside the schedule it times out.
+- **The exporter:** the monitoring server is a second client of the database on 5432. Its login sees every session's statement
+  text (`pg_monitor`), but no table data; root on the monitoring server can read its password. Every scrape is a login (TLS,
+  SCRAM) and a few catalogue queries: 120 logins an hour, each logged by the database (log lines: [ADR-0005](0005-database.md)).
+  The secret costs about $0.40 a month.
 
 ## Validation
 - Module tests ([`observability.tftest.hcl`](../../terraform/modules/observability/tests/observability.tftest.hcl), mocked AWS):
@@ -78,6 +116,19 @@ Code: [`modules/observability`](../../terraform/modules/observability/main.tf), 
   and restarts; every image comes from the pinned list; only Prometheus publishes a port beyond localhost; Grafana listens on
   localhost; Alloy opens no port; dashboards use the provisioned data source and only metrics the app defines.
 - Read-only plan against the real account: 17 to add, 0 to change, 0 to destroy; the monitoring document is 7.5 KB of SSM's 64 KB.
+- The database exporter, offline: module tests (the database lets in only the monitoring server's group, on 5432 only, and that
+  group sends 5432 only to the database's group; the login is prepared on the monitoring server only, before the containers
+  start, from its own secret and `20-data`'s parameter; the server's role may read that one parameter); file tests (no port, the
+  password from a file and not from a setting, a read-only container without capabilities, started through its profile only,
+  scraped by name not more often than every 30 s); [`test_database_login.py`](../../scripts/tests/test_database_login.py) runs
+  `database_login.sh` with stand-ins for the AWS CLI (with a password: login written, profile on; without: profile off, apply
+  goes on; no right to read, or a certificate file with another checksum: apply fails; the password never printed nor an
+  argument; files 0400; the umask restored for `install.sh`). The `loadgen` workflow runs the same image with the same flags
+  against PostgreSQL 18 with the migrations' `shop_monitor`: every database metric and label of the *Database* dashboard must
+  arrive in Prometheus, and every collector must succeed. 21 planted mistakes (module, files, script, the workflow's flags, names,
+  connection budget): 20 caught on the laptop; the 21st (password file readable by everybody) by a test that runs on Linux only.
+- Read-only plan with the exporter: 7 to add (2 security group rules, the secret, its policy and read right, the parameter read
+  right), 1 to change (the monitoring document), 1 to destroy (its association, replaced).
 - First apply: 16 of 17 created. The monitoring server's association succeeded after 2.5 minutes. The app server's association
   failed within a second with AccessDenied, before anything reached the server (the agent log has no trace of it, and the
   command was sent by the SSM service like the successful one). Started once more by hand with `start-associations-once`,
@@ -96,5 +147,5 @@ Code: [`modules/observability`](../../terraform/modules/observability/main.tf), 
 
 ## Outcome and further improvements
 Prometheus and Grafana run on their own server and receive the app's and the app server's metrics; k6 sends its results to the
-same Prometheus. Recommended next: Loki and the database exporters on the same server, alert rules, and a node exporter on the
-monitoring server itself.
+same Prometheus; the database exporter adds the database's connections. Recommended next: alert rules, the `pg_stat_statements`
+collector for the query dashboards, and a node exporter on the monitoring server itself.

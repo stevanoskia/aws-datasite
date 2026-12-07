@@ -1,5 +1,4 @@
-# Monitoring server. Memory limits keep the containers inside the server's 2 GB
-# (Loki and the database exporters join them later). Images are pinned by digest.
+# Monitoring server. Memory limits keep the containers inside the server's 2 GB. Images are pinned by digest.
 
 # Their output goes to CloudWatch Logs; "docker logs" still works on the server (Docker keeps a local copy).
 # non-blocking: a slow or unreachable CloudWatch never holds a container up (lines are dropped once 4 MB wait)
@@ -57,6 +56,33 @@ services:
       options:
         <<: *log-options
         awslogs-stream: grafana
+
+  # The database's statistics (login shop_monitor: pg_monitor, no table data). Started only once its login is ready
+  # (scripts/database_login.sh sets COMPOSE_PROFILES): without a password it would stop at once. No port: Prometheus
+  # scrapes it inside this project's network. It keeps one connection and opens another one for every scrape.
+  postgres-exporter:
+    image: ${images.postgres_exporter}
+    profiles: [database]
+    command:
+      - --datasource.uri-file=/run/secrets/db-uri
+      - --datasource.pass-file=/run/secrets/db-password
+      - --collection-timeout=10s # below Prometheus' scrape timeout; each statement stops after 5 s (the login's setting)
+    environment:
+      DATA_SOURCE_USER: ${monitor_login}
+    volumes:
+      - ${login_dir}/uri:/run/secrets/db-uri:ro
+      - ${login_dir}/password:/run/secrets/db-password:ro
+      - ${login_dir}/rds-ca.pem:/etc/rds-ca.pem:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 64m
+    restart: unless-stopped
+    logging:
+      driver: awslogs
+      options:
+        <<: *log-options
+        awslogs-stream: postgres-exporter
 
 volumes:
   prometheus-data:

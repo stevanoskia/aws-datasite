@@ -1,5 +1,5 @@
 # The app server pushes its metrics here (remote write from Alloy, OpenTelemetry from k6), so
-# Prometheus needs no route to it. Prometheus scrapes only itself; the database exporters follow.
+# Prometheus needs no route to it. Prometheus scrapes itself and the database exporter on this server.
 global:
   scrape_interval: 15s
   evaluation_interval: 15s
@@ -19,3 +19,11 @@ scrape_configs:
       - targets: ["localhost:9090"]
         labels:
           host: obs
+
+  # The database, through the exporter next to Prometheus (compose.yaml). Every 30 s: each scrape logs in anew,
+  # and the database is a small instance
+  - job_name: postgres
+    scrape_interval: 30s
+    scrape_timeout: 15s
+    static_configs:
+      - targets: ["postgres-exporter:9187"]

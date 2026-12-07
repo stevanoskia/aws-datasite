@@ -30,8 +30,9 @@ def test_the_pipelines_run_the_documents_that_the_stacks_make():
     assert used == {f"{PREFIX}-deploy", f"{PREFIX}-migrate", f"{PREFIX}-loadtest"}
 
 
-def test_the_server_reads_the_parameter_that_20_data_makes():
+def test_the_servers_read_the_parameter_that_20_data_makes():
     assert value("terraform/live/30-app/main.tf", "db_address_parameter") == PARAMETER
+    assert value("terraform/live/40-observability/main.tf", "db_address_parameter") == PARAMETER
 
 
 def log_groups_of(file: str) -> set[str]:

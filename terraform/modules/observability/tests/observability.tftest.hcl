@@ -14,6 +14,15 @@ mock_provider "aws" {
   mock_data "aws_region" {
     defaults = { region = "eu-north-1" }
   }
+  mock_resource "aws_secretsmanager_secret" {
+    defaults = { arn = "arn:aws:secretsmanager:eu-north-1:123456789012:secret:test/monitor-db-AbCdEf" }
+  }
+  mock_resource "aws_iam_role" {
+    defaults = { arn = "arn:aws:iam::123456789012:role/test-obs" }
+  }
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "123456789012" }
+  }
 }
 
 variables {
@@ -25,6 +34,8 @@ variables {
   app_instance_id          = "i-0app0000000000000"
   permissions_boundary_arn = "arn:aws:iam::123456789012:policy/test-boundary"
   agents_log_group         = "/test/agents"
+  db_security_group_id     = "sg-0db00000000000000"
+  db_address_parameter     = "/test/db/address"
   # The real traffic files, so that the document test below covers them too
   loadgen_files = { for name in fileset("../../../loadgen", "*.{js,json}") : name => file("../../../loadgen/${name}") }
 }
@@ -47,6 +58,72 @@ run "only_the_app_server_reaches_prometheus" {
       && aws_vpc_security_group_egress_rule.app_to_prometheus.from_port == 9090
     )
     error_message = "The app server may send to the monitoring server's port 9090 only."
+  }
+}
+
+# --- The database exporter ----------------------------------------------------------------
+
+run "only_the_monitoring_server_reaches_the_database" {
+  assert {
+    condition = (
+      aws_vpc_security_group_ingress_rule.db_from_obs.security_group_id == var.db_security_group_id
+      && aws_vpc_security_group_ingress_rule.db_from_obs.referenced_security_group_id == aws_security_group.obs.id
+      && aws_vpc_security_group_ingress_rule.db_from_obs.cidr_ipv4 == null
+      && aws_vpc_security_group_ingress_rule.db_from_obs.from_port == 5432
+      && aws_vpc_security_group_ingress_rule.db_from_obs.to_port == 5432
+    )
+    error_message = "The database must let in the monitoring server's security group on 5432 only."
+  }
+
+  assert {
+    condition = (
+      aws_vpc_security_group_egress_rule.obs_to_db.security_group_id == aws_security_group.obs.id
+      && aws_vpc_security_group_egress_rule.obs_to_db.referenced_security_group_id == var.db_security_group_id
+      && aws_vpc_security_group_egress_rule.obs_to_db.cidr_ipv4 == null
+      && aws_vpc_security_group_egress_rule.obs_to_db.from_port == 5432
+      && aws_vpc_security_group_egress_rule.obs_to_db.to_port == 5432
+    )
+    error_message = "The monitoring server may send to the database's security group on 5432 only."
+  }
+}
+
+run "the_exporter_login_is_prepared_on_the_monitoring_server_only" {
+  assert {
+    condition = alltrue([
+      for line in ["MONITOR_SECRET='test/monitor-db'", "DB_ADDRESS_PARAMETER='/test/db/address'", "EXPORTER_UID='65534'"] :
+      contains(jsondecode(aws_ssm_document.stack["obs"].content).mainSteps[0].inputs.runCommand, line)
+    ])
+    error_message = "The monitoring server's document must prepare the exporter's login from its own secret and 20-data's address."
+  }
+
+  assert {
+    # Before install.sh starts the containers: else the exporter never starts, or starts without its login
+    condition = (
+      index(jsondecode(aws_ssm_document.stack["obs"].content).mainSteps[0].inputs.runCommand, "  export COMPOSE_PROFILES=database # the exporter's service (compose.yaml)")
+      < index(jsondecode(aws_ssm_document.stack["obs"].content).mainSteps[0].inputs.runCommand, "docker compose --project-name \"$PROJECT\" up --detach --force-recreate --remove-orphans")
+    )
+    error_message = "The exporter's login must be prepared before install.sh starts the containers."
+  }
+
+  assert {
+    condition     = !strcontains(aws_ssm_document.stack["app"].content, "MONITOR_SECRET")
+    error_message = "Only the monitoring server prepares the exporter's login."
+  }
+}
+
+run "only_the_monitoring_server_reads_the_exporter_s_password_and_the_database_address" {
+  assert {
+    condition     = module.monitor_secret.name == "test/monitor-db"
+    error_message = "The exporter's password must be in a secret of its own (the name db/set_app_password.py writes to)."
+  }
+
+  assert {
+    condition = (
+      aws_iam_role_policy.read_db_address.role == module.host.role_name
+      && jsondecode(aws_iam_role_policy.read_db_address.policy).Statement[0].Action == "ssm:GetParameter"
+      && jsondecode(aws_iam_role_policy.read_db_address.policy).Statement[0].Resource == "arn:aws:ssm:eu-north-1:123456789012:parameter/test/db/address"
+    )
+    error_message = "The monitoring server's role may read the database's address parameter, and nothing else of SSM's parameters."
   }
 }
 
@@ -140,6 +217,8 @@ run "rejects_an_image_without_digest" {
       grafana    = "grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101"
       alloy      = "grafana/alloy:v1.22.0@sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189"
       k6         = "grafana/k6:2.4.0@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276"
+
+      postgres_exporter = "prometheuscommunity/postgres-exporter:v0.21.1@sha256:3b8e05a84282cd1199ad2fb6c66f362738bf4c68c1547d8f4226a34a7dd6d8d7"
     }
   }
 

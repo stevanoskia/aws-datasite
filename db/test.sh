@@ -26,7 +26,7 @@ if [ -z "${PGHOST:-}" ]; then
 fi
 
 export PGOPTIONS="-c client_min_messages=warning"
-psql -X -q -d postgres -v ON_ERROR_STOP=1 -c "drop database if exists migration_test" -c "drop role if exists shop_app, shop_migrate, shop_owner" -c "create database migration_test"
+psql -X -q -d postgres -v ON_ERROR_STOP=1 -c "drop database if exists migration_test" -c "drop role if exists shop_app, shop_migrate, shop_monitor, shop_owner" -c "create database migration_test"
 export PGDATABASE=migration_test
 fail() { echo "FAILED: $1" >&2; exit 1; }
 refused() { if "$@" > /dev/null 2>&1; then fail "this should have been refused: $1 ${2:-}"; fi; }
@@ -134,6 +134,21 @@ refused as_app "$second_password" "delete from public.schema_migrations"
 refused as_migrate psql -X -w -c "create role intruder login"
 psql -X -q -c "drop table shop.added_later" -c "delete from public.schema_migrations where version = '9998_added_later'"
 
+# 6b. the exporter's login: statistics of every session, no table data, at most 2 connections, no long statements
+as_monitor() { PGUSER=shop_monitor PGPASSWORD="$1" psql -X -q -At -w -v ON_ERROR_STOP=1 -c "$2" 2>&1 | tr -d '\r'; }
+refused as_monitor anything "select 1"
+set_password --role shop_monitor > "$work/out.log" 2>&1 || { cat "$work/out.log" >&2; fail "the exporter login's password could not be set"; }
+grep -q '"username": "shop_monitor"' "$work/stored.json" || fail "the exporter login's password was stored under another name"
+monitor_password="$(stored)"
+[ "$(as_monitor "$monitor_password" "select pg_has_role('pg_read_all_stats', 'member') and pg_has_role('pg_monitor', 'member')")" = "t" ] \
+  || fail "the exporter login cannot read the statistics of other sessions (pg_monitor)"
+[ "$(count "select rolconnlimit from pg_roles where rolname = 'shop_monitor'")" = "2" ] || fail "the exporter login is not limited to 2 connections"
+[ "$(as_monitor "$monitor_password" "show statement_timeout")" = "5s" ] || fail "the exporter login's statements have no time limit of 5 s"
+refused as_monitor "$monitor_password" "select count(*) from shop.orders"
+refused as_monitor "$monitor_password" "insert into ops.size_history (kind, relation, table_name, bytes) values ('table', 'x', 'x', 0)"
+[ "$(count "select rolcreaterole or rolcreatedb or rolsuper or rolreplication or rolbypassrls from pg_roles where rolname = 'shop_monitor'")" = "f" ] \
+  || fail "the exporter login has special rights"
+
 # 7. the generator: correct data, the same data again, also when interrupted
 fingerprint() { psql -X -q -At -v ON_ERROR_STOP=1 -f seed/fingerprint.sql | tr -d '\r'; }
 quiet() { "$@" > "$work/out.log" 2>&1 || { cat "$work/out.log" >&2; fail "$*"; }; }
@@ -159,5 +174,5 @@ psql -X -q -c "insert into shop.categories (name) values ('mine')"
 refused timeout 60 bash seed/seed.sh small # data that the generator did not create
 
 version="$(count 'show server_version_num')"
-psql -X -q -d postgres -c "drop database migration_test" -c "drop role shop_app, shop_migrate, shop_owner"
+psql -X -q -d postgres -c "drop database migration_test" -c "drop role shop_app, shop_migrate, shop_monitor, shop_owner"
 echo "database tests passed (PostgreSQL ${version:0:2}, $files migrations)"

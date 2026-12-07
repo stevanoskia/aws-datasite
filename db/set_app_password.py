@@ -3,6 +3,8 @@ Run it again to change the password.
 
     python db/set_app_password.py                      the app's login (shop_app)
     python db/set_app_password.py --role shop_migrate  the migration login
+    python db/set_app_password.py --role shop_monitor  the database exporter's login (then run the monitoring
+                                                       server's association again: the exporter reads it at start)
 
 The password is never shown and never on a command line, and the database only receives its SCRAM
 verifier: a readable password in ALTER ROLE could end up in the server log or in pg_stat_statements.
@@ -12,7 +14,7 @@ The connection comes from PGHOST, PGPORT, PGUSER, PGDATABASE, PGPASSWORD, PGSSLM
 import argparse, base64, hashlib, hmac, json, os, secrets, subprocess, sys, tempfile
 
 # Only these logins, each with its own secret: never the administrator
-SECRETS = {"shop_app": "aws-datasite/app-db", "shop_migrate": "aws-datasite/migrate-db"}
+SECRETS = {"shop_app": "aws-datasite/app-db", "shop_migrate": "aws-datasite/migrate-db", "shop_monitor": "aws-datasite/monitor-db"}
 
 
 def scram_verifier(password, salt, iterations=4096):

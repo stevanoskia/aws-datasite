@@ -3,7 +3,8 @@
 #
 # Proves: the background traffic reads no big table in full, every request of every profile gets an expected answer
 # (STRICT=1), the same seed sends the same requests, and the results arrive in Prometheus under the names and labels
-# the dashboards use (listed in the run's summary).
+# the dashboards use (listed in the run's summary). The database exporter runs too, as on the monitoring server, with
+# the migrations' login shop_monitor: its metrics must arrive the same way, and every one of its collectors must work.
 
 name: loadgen
 
@@ -18,7 +19,8 @@ on:
       - "app/shop/sql.py" # the statements decide which tables an endpoint reads in full (checked below)
       - "app/shop/service.py"
       - "terraform/modules/observability/files/obs/prometheus.yml"
-      - "terraform/modules/observability/files/obs/grafana/**" # the dashboards' k6 metrics are checked below
+      - "terraform/modules/observability/files/obs/grafana/**" # the dashboards' metrics are checked below
+      - "terraform/modules/observability/files/obs/compose.yaml" # the exporter's flags (a test compares them)
       - ".github/workflows/loadgen.yml"
   workflow_dispatch:
 
@@ -33,6 +35,7 @@ env:
   # The same images as on the servers (terraform/modules/observability/variables.tf; a test compares them)
   PROMETHEUS_IMAGE: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
   K6_IMAGE: grafana/k6:2.4.0@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276
+  POSTGRES_EXPORTER_IMAGE: prometheuscommunity/postgres-exporter:v0.21.1@sha256:3b8e05a84282cd1199ad2fb6c66f362738bf4c68c1547d8f4226a34a7dd6d8d7
 
 jobs:
   test:
@@ -144,6 +147,31 @@ jobs:
               print(f"::error::{problem}")
           sys.exit(1 if problems else 0)
           PY
+
+      # With the login and the flags of the monitoring server (compose.yaml); no TLS here. Prometheus scrapes it by its
+      # name on the server, which this runner gives to itself
+      - name: Start the database exporter as on the monitoring server
+        run: |
+          set -euo pipefail
+          psql -X -q -d loadgen -v ON_ERROR_STOP=1 -c "alter role shop_monitor password 'throwaway'"
+          login="$RUNNER_TEMP/exporter"
+          mkdir -p "$login"
+          printf throwaway > "$login/password"
+          echo "127.0.0.1:5432/loadgen?sslmode=disable&application_name=obs-exporter&connect_timeout=5" > "$login/uri"
+          chmod 0444 "$login/password" "$login/uri" # the exporter runs as "nobody"
+          echo "127.0.0.1 postgres-exporter" | sudo tee -a /etc/hosts > /dev/null
+          docker run -d --name postgres-exporter --network host \
+            -v "$login/uri:/run/secrets/db-uri:ro" -v "$login/password:/run/secrets/db-password:ro" \
+            -e DATA_SOURCE_USER=shop_monitor "$POSTGRES_EXPORTER_IMAGE" \
+            --datasource.uri-file=/run/secrets/db-uri --datasource.pass-file=/run/secrets/db-password --collection-timeout=10s \
+            --web.listen-address=127.0.0.1:9187 > /dev/null
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:9187/metrics 2> /dev/null | grep -qx "pg_up 1"; then exit 0; fi
+            sleep 1
+          done
+          docker logs postgres-exporter
+          echo "::error::the exporter did not reach the database as shop_monitor"
+          exit 1
 
       - name: Start Prometheus as on the monitoring server
         run: |
@@ -264,7 +292,7 @@ jobs:
                       expr = target["expr"]
                       used = {label.strip() for group in re.findall(r"\b(?:by|without) \(([^)]*)\)", expr) for label in group.split(",")}
                       used |= set(re.findall(r"([a-z_]+)=~?\"", expr))
-                      for metric in sorted(set(re.findall(r"\bk6_[a-z_]+", expr))):
+                      for metric in sorted(set(re.findall(r"\b(?:k6|pg)_[a-z_]+", expr))):
                           query = urllib.parse.urlencode({"match[]": metric})
                           series = json.load(urllib.request.urlopen(f"http://127.0.0.1:9090/api/v1/series?{query}"))["data"]
                           have = {key for s in series for key in s}
@@ -273,7 +301,15 @@ jobs:
                               problems.append(f"{panel['title']}: {metric} never arrived")
                           elif used - have:
                               problems.append(f"{panel['title']}: {metric} has no label {sorted(used - have)}")
-          print(f"- dashboards: {checked} uses of k6 metrics checked, {len(problems)} problems")
+          # The exporter drops all metrics of a collector that fails (e.g. a right that shop_monitor lacks)
+          query = urllib.parse.urlencode({"query": 'pg_scrape_collector_success{job="postgres"}'})
+          collectors = json.load(urllib.request.urlopen(f"http://127.0.0.1:9090/api/v1/query?{query}"))["data"]["result"]
+          failed = sorted(c["metric"]["collector"] for c in collectors if c["value"][1] != "1")
+          if not collectors:
+              problems.append("no collector of the database exporter reported")
+          problems += [f"the exporter's collector {name} failed as shop_monitor" for name in failed]
+          print(f"- dashboards: {checked} uses of k6 and database metrics checked; exporter collectors {len(collectors)}, failed: {failed or 'none'}")
+          print(f"- problems: {len(problems)}")
           for problem in problems:
               print(f"::error::{problem}")
           raise SystemExit(1 if problems or not checked else 0)
@@ -284,3 +320,4 @@ jobs:
         run: |
           tail -50 "$RUNNER_TEMP/app.log" || true
           docker logs prometheus 2>&1 | tail -50 || true
+          docker logs postgres-exporter 2>&1 | tail -50 || true

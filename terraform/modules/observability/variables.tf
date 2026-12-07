@@ -33,6 +33,45 @@ variable "app_instance_id" {
   type        = string
 }
 
+variable "db_security_group_id" {
+  description = "Security group of the database (module rds-postgres): it lets the monitoring server's exporter in"
+  type        = string
+}
+
+variable "db_address_parameter" {
+  description = "SSM parameter with the database's private address (made by 20-data); the monitoring server reads it"
+  type        = string
+}
+
+variable "db_name" {
+  description = "Database the exporter connects to"
+  type        = string
+  default     = "shop"
+}
+
+variable "monitor_login" {
+  description = "The exporter's database login (db/migrations/0007_monitor_login.sql); its password is set by db/set_app_password.py"
+  type        = string
+  default     = "shop_monitor"
+}
+
+variable "db_ca_bundle" {
+  description = "Certificate authorities of the database's region: the exporter checks who it talks to. The same file as in app/Dockerfile"
+  type = object({
+    url    = string
+    sha256 = string
+  })
+  default = {
+    url    = "https://truststore.pki.rds.amazonaws.com/eu-north-1/eu-north-1-bundle.pem"
+    sha256 = "8d8dc42958c7b9351846609d552b4b38f3b19c92c9d4816b2f814fd148fe18be"
+  }
+
+  validation {
+    condition     = startswith(var.db_ca_bundle.url, "https://") && can(regex("^[0-9a-f]{64}$", var.db_ca_bundle.sha256))
+    error_message = "The bundle comes over HTTPS and is checked by its SHA-256 checksum (64 hex characters)."
+  }
+}
+
 variable "agents_log_group" {
   description = "CloudWatch log group of the containers on the app server (made by 30-app, which owns the server's rights)"
   type        = string
@@ -88,16 +127,18 @@ variable "app_port" {
 variable "images" {
   description = "Container images, pinned by digest"
   type = object({
-    prometheus = string
-    grafana    = string
-    alloy      = string
-    k6         = string
+    prometheus        = string
+    grafana           = string
+    alloy             = string
+    k6                = string
+    postgres_exporter = string
   })
   default = {
-    prometheus = "prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06"
-    grafana    = "grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101"
-    alloy      = "grafana/alloy:v1.22.0@sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189"
-    k6         = "grafana/k6:2.4.0@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276"
+    prometheus        = "prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06"
+    grafana           = "grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101"
+    alloy             = "grafana/alloy:v1.22.0@sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189"
+    k6                = "grafana/k6:2.4.0@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276"
+    postgres_exporter = "prometheuscommunity/postgres-exporter:v0.21.1@sha256:3b8e05a84282cd1199ad2fb6c66f362738bf4c68c1547d8f4226a34a7dd6d8d7"
   }
 
   validation {

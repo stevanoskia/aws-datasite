@@ -57,7 +57,8 @@ Code: [`modules/rds-postgres`](../../terraform/modules/rds-postgres/main.tf), [`
   a verifier. RDS's own actions as `rdsadmin`, the rotation of the master password among them, are logged only when
   `rds.force_admin_logging_level` is set, according to AWS; it is not set here.
 - **Log volume:** a login is two lines and a session end one; the app keeps its connections in a pool. RDS's internal user
-  `rdsadmin` logs its own logins too: about 90 lines (16 KB) an hour.
+  `rdsadmin` logs its own logins too: about 90 lines (16 KB) an hour. The database exporter (`shop_monitor`,
+  [ADR-0009](0009-metrics-prometheus-grafana.md)) logs in for every scrape, every 30 s: about 360 lines an hour.
 - **Every reload of the settings,** each morning's start included, logs that RDS's own `unix_socket_permissions` needs a
   restart and that the configuration file "contains errors; unaffected changes were applied". Both come from RDS, not
   from this parameter group, and the other settings apply.

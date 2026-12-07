@@ -2,8 +2,9 @@
 #
 #   data.network    reads the outputs of 10-network (subnet, app security group)
 #   data.app        reads the outputs of 30-app (the app server)
-#   module.obs      monitoring server (Prometheus, Grafana) and, on the app server, the collector (Alloy) and the
-#                   background traffic (k6 with loadgen/: a change there is applied through this stack)
+#   data.db         the database's security group (20-data), found by its name: the exporter gets a way in
+#   module.obs      monitoring server (Prometheus, Grafana, the database exporter) and, on the app server, the collector
+#                   (Alloy) and the background traffic (k6 with loadgen/: a change there is applied through this stack)
 #   module.schedule weekdays 07:00-19:00 only, like the app server
 
 data "terraform_remote_state" "network" {
@@ -26,6 +27,13 @@ data "terraform_remote_state" "app" {
   }
 }
 
+# Made by 20-data (module rds-postgres). Found by name, so that 20-data needs no new output (a new output of a lower
+# stack can only be read after its own apply: a second push)
+data "aws_security_group" "db" {
+  name   = "${var.project}-db"
+  vpc_id = data.terraform_remote_state.network.outputs.vpc_id
+}
+
 # The boundary is created by 00-bootstrap; every role this stack creates must carry it
 data "aws_iam_policy" "boundary" {
   name = "${var.project}-boundary"
@@ -41,6 +49,8 @@ module "obs" {
   app_security_group_id    = data.terraform_remote_state.network.outputs.app_security_group_id
   app_instance_id          = data.terraform_remote_state.app.outputs.app_instance_id
   agents_log_group         = "/datasite/agents" # made by 30-app, which owns the app server's rights
+  db_security_group_id     = data.aws_security_group.db.id
+  db_address_parameter     = "/datasite/db/address" # made by 20-data
   permissions_boundary_arn = data.aws_iam_policy.boundary.arn
 
   background_rate = var.background_rate

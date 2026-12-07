@@ -19,6 +19,8 @@ RESERVED = 3 + 2  # superuser_reserved_connections (AWS's own administration) + 
 # workers) the database ran out of memory, or took no new connection for 94 s (ADR-0007, connection budget)
 HEAVY_AT_ONCE = 4
 SPARE = 2  # connections the app's login keeps beyond the pool: old ones the server has not yet seen closed
+# The database exporter (postgres_exporter 0.21) keeps one connection and opens another one for every scrape
+EXPORTER_CONNECTIONS = 2
 
 LOGIN = re.compile(r"create role (\w+)\s+(?:with\s+)?login(?:\s+connection limit (-?\d+))?", re.IGNORECASE)
 CHANGED = re.compile(r"alter role (\w+)\s+(?:with\s+)?connection limit (-?\d+)", re.IGNORECASE)
@@ -42,7 +44,7 @@ def app_pool() -> int:
 
 
 def test_the_migrations_create_the_logins_this_budget_knows():
-    assert set(login_limits()) == {"shop_app", "shop_migrate"}
+    assert set(login_limits()) == {"shop_app", "shop_migrate", "shop_monitor"}
 
 
 def test_every_login_has_a_connection_limit():
@@ -57,6 +59,11 @@ def test_all_logins_together_leave_room_for_the_administrators():
 def test_the_pool_stays_below_the_apps_login_limit():
     # Otherwise a full pool would be refused by the database (connection_limit_role) instead of waiting (pool_exhausted)
     assert app_pool() + SPARE <= login_limits()["shop_app"]
+
+
+def test_the_monitoring_login_leaves_room_for_the_exporter():
+    # One less, and every scrape is refused while the exporter's own connection is open: the dashboards go empty
+    assert login_limits()["shop_monitor"] >= EXPORTER_CONNECTIONS
 
 
 def test_the_pool_runs_no_more_heavy_statements_than_the_memory_allows():

@@ -127,6 +127,7 @@ connections free:
 | Roles with `pg_use_reserved_connections` | 2 (`reserved_connections`) | A way in when everything else is full |
 | `shop_app` | Limit 60, pool of 2 to 4 | The pool decides; the limit stays above it, so a full pool waits in the app (`pool_exhausted`) instead of being refused by the database (`connection_limit_role`) |
 | `shop_migrate` | Limit 3 | Migrations |
+| `shop_monitor` | Limit 2 | The database exporter: one connection it keeps, one per scrape ([ADR-0009](0009-metrics-prometheus-grafana.md)) |
 
 **Memory, not the number of connections, is the limit.** A statement that reads a whole table sorts and hashes in its own memory, and so
 does each of its parallel workers. With about 10 of the app's connections busy with such statements the database ran out of memory and

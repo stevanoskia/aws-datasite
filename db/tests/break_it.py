@@ -5,6 +5,7 @@ import os, shutil, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 T, V, R, H = "migrations/0002_tables.sql", "migrations/0003_views.sql", "migrations/0001_roles_and_extensions.sql", "migrations/0004_size_history.sql"
 L, P, O6 = "migrations/0005_app_login.sql", "set_app_password.py", "migrations/0006_owner_role.sql"
+M7 = "migrations/0007_monitor_login.sql"
 F = "seed/functions.sql"
 MISTAKES = [
     (T, "orders without foreign key", "bigint not null references shop.customers (id),\n  status", "bigint not null,\n  status"),
@@ -37,11 +38,17 @@ MISTAKES = [
     (O6, "later tables unusable for the app", "alter default privileges for role shop_owner in schema shop grant select, insert, update, delete on tables to app_rw;\n", ""),
     (O6, "the app can't see the migrations", "grant select on public.schema_migrations to app_rw, app_ro;\n", ""),
     (O6, "migration login creates as itself", "alter role shop_migrate set role shop_owner;", "select 1;"),
-    (P, "administrator password settable", '"shop_migrate": "aws-datasite/migrate-db"}', '"shop_migrate": "aws-datasite/migrate-db", "postgres": "x"}'),
+    (P, "administrator password settable", '"shop_monitor": "aws-datasite/monitor-db"}', '"shop_monitor": "aws-datasite/monitor-db", "postgres": "x"}'),
     (P, "login test as the wrong user", 'login = psql("select session_user"', 'login = psql("select current_user"'),
     (P, "password statement in the server log", "begin;\\nset local log_statement = 'none';\\n", ""),
     (P, "logging switched off outside a transaction", "begin;\\nset local log_statement", "set local log_statement"),
     (P, "database changed before the secret is checked", 'stop_if_failed(aws("describe-secret", "--secret-id", SECRET)', 'print(aws("describe-secret", "--secret-id", SECRET).returncode'),
+    (M7, "exporter login without connection limit", "login connection limit 2", "login"),
+    (M7, "exporter login without statistics", "grant obs_monitor to shop_monitor;", ""),
+    (M7, "exporter login reads shop data", "grant obs_monitor to shop_monitor;", "grant obs_monitor, app_ro to shop_monitor;"),
+    (M7, "exporter statements without time limit", "alter role shop_monitor set statement_timeout = '5s';", "select 1;"),
+    (M7, "exporter login may create roles", "login connection limit 2", "login createrole connection limit 2"),
+    (P, "exporter password not settable", ', "shop_monitor": "aws-datasite/monitor-db"}', "}"),
     (F, "real randomness", "select ((hashint8extended(id, seed * 1000003 + salt) >> 11) & 9007199254740991)::double precision / 9007199254740992.0", "select random() + 0 * id * seed * salt"),
     (F, "no whales", "gen.r(seed, salt, id) < 0.10 then", "gen.r(seed, salt, id) < 0 then"),
     (F, "products evenly popular", "power(gen.r(seed, salt, id), 3)", "gen.r(seed, salt, id)"),

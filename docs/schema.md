@@ -131,7 +131,8 @@ readers are not blocked.
 | `app_ro` | Read `shop` and `ops` |
 | `obs_monitor` | Read server statistics (`pg_monitor`) and `ops`; no table data in `shop` |
 
-The application's login `shop_app` is a member of `app_rw` ([ADR-0006](adr/0006-application-database-login.md)).
+The application's login `shop_app` is a member of `app_rw` ([ADR-0006](adr/0006-application-database-login.md)); the database exporter's
+login `shop_monitor` is a member of `obs_monitor`, limited to 2 connections and 5 s per statement ([ADR-0009](adr/0009-metrics-prometheus-grafana.md)).
 
 ## Generated data
 

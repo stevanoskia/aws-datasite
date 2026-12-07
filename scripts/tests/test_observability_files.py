@@ -1,7 +1,8 @@
 """The container files of the monitoring server and the app server's collector (terraform/modules/observability/files).
 
 What would hurt: a port open beyond the server, a container without memory limit taking the 2 GB server down,
-an image that changes under us, or dashboards that query metrics the app does not have.
+an image that changes under us, dashboards that query metrics the app does not have, or the database's password
+anywhere but in a file readable by the exporter only.
 """
 
 import json
@@ -48,7 +49,7 @@ def test_every_container_logs_to_cloudwatch_without_ever_waiting_for_it():
 def test_every_image_comes_from_the_pinned_list():
     for compose in (OBS, APP):
         for name, block in services(compose).items():
-            assert re.search(r"^    image: \$\{images\.[a-z0-9]+\}$", block, re.MULTILINE), f"{name}: image not from var.images"
+            assert re.search(r"^    image: \$\{images\.[a-z0-9_]+\}$", block, re.MULTILINE), f"{name}: image not from var.images"
 
 
 def test_only_prometheus_is_reachable_from_other_servers():
@@ -75,6 +76,34 @@ def test_the_background_traffic_opens_no_port_and_reports_nothing_outside():
     assert 'K6_NO_USAGE_REPORT: "true"' in traffic
     assert "--out, opentelemetry" in traffic and "K6_OTEL_HTTP_EXPORTER_ENDPOINT: ${otlp_endpoint}" in traffic
     assert "./loadgen:/loadgen:ro" in traffic
+
+
+def test_the_database_exporter_opens_no_port_and_reads_its_password_from_a_file():
+    exporter = services(OBS)["postgres-exporter"]
+    assert "ports:" not in exporter  # Prometheus scrapes it inside the project's network
+    assert "      - --datasource.pass-file=/run/secrets/db-password\n" in exporter
+    assert "      - ${login_dir}/password:/run/secrets/db-password:ro\n" in exporter
+    # Not as a setting: a container's environment is shown by docker inspect and kept in the compose file
+    assert "DATA_SOURCE_PASS:" not in exporter and "DATA_SOURCE_NAME:" not in exporter
+    for line in ("read_only: true", "cap_drop: [ALL]", "security_opt: [no-new-privileges:true]"):
+        assert f"    {line}\n" in exporter, f"exporter: {line} missing"
+
+
+def test_the_database_exporter_starts_only_once_its_login_is_ready():
+    # Without its password the exporter stops at once, and install.sh fails the apply: it waits in a profile that
+    # scripts/database_login.sh switches on
+    assert "    profiles: [database]\n" in services(OBS)["postgres-exporter"]
+    script = (ROOT / "terraform/modules/observability/scripts/database_login.sh").read_text(encoding="utf-8")
+    assert "export COMPOSE_PROFILES=database" in script
+    assert all("profiles:" not in block for name, block in services(OBS).items() if name != "postgres-exporter")
+
+
+def test_prometheus_scrapes_the_database_exporter_by_its_name():
+    prometheus = (FILES / "obs/prometheus.yml").read_text(encoding="utf-8")
+    job = prometheus.split("  - job_name: postgres\n", 1)[1]
+    assert 'targets: ["postgres-exporter:9187"]' in job
+    interval = int(re.search(r"scrape_interval: (\d+)s", job).group(1))
+    assert interval >= 30, "every scrape logs in to the database anew: not more often than every 30 s"
 
 
 def test_prometheus_accepts_remote_write_and_keeps_its_disk_share():

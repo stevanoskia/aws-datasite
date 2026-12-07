@@ -2,9 +2,14 @@
 #
 #   app server: Alloy ──scrapes──> app /metrics (localhost) and the server itself (CPU, memory, disk, network)
 #               Alloy, k6 ──remote write :9090──> monitoring server: Prometheus <── Grafana (localhost:3000, through the tunnel only)
+#   monitoring server: Prometheus ──scrapes──> postgres_exporter (same server) ──5432, TLS──> database (login shop_monitor)
 #
 # Nothing on the monitoring server accepts a connection except Prometheus' port, and only from the app server's
 # security group. Grafana listens on the server's localhost: the SSM tunnel (operator role, company address) is its door.
+# The exporter opens no port; the database lets in the monitoring server's security group on 5432 (rule made here).
+#
+# The exporter's password is set outside Terraform (db/set_app_password.py --role shop_monitor), into a secret only
+# this server's role may read. Until it is set, the exporter is not started (scripts/database_login.sh says so).
 #
 # A load test runs on the app server too (document <prefix>-loadtest, scripts/loadtest.sh): the app can't be reached
 # from outside the VPC. The pipeline starts it with the deploy user; the profiles are the files written by this module.
@@ -16,9 +21,13 @@
 # document on its server whenever the files change: config change -> plan -> approval -> apply -> servers updated.
 
 data "aws_region" "current" {}
+data "aws_caller_identity" "current" {}
 
 locals {
   full_name = "${var.name_prefix}-obs"
+  # The exporter's login on the monitoring server (password, address, certificate authorities): outside the folder that
+  # install.sh replaces at every change, readable by root and by the exporter's user only
+  login_dir = "/etc/datasite/postgres-exporter"
 
   # Values the files need, filled in by templatefile()
   values = {
@@ -32,13 +41,18 @@ locals {
   prometheus_address = "${module.host.private_ip}:${var.prometheus_port}"
 
   obs_files = {
-    "compose.yaml"                                     = templatefile("${path.module}/files/obs/compose.yaml", merge(local.values, { log_group = module.obs_logs.name }))
+    "compose.yaml" = templatefile("${path.module}/files/obs/compose.yaml", merge(local.values, {
+      log_group     = module.obs_logs.name
+      login_dir     = local.login_dir
+      monitor_login = var.monitor_login
+    }))
     "prometheus.yml"                                   = file("${path.module}/files/obs/prometheus.yml")
     "grafana/provisioning/datasources/prometheus.yaml" = file("${path.module}/files/obs/grafana/datasources.yaml")
     "grafana/provisioning/dashboards/files.yaml"       = file("${path.module}/files/obs/grafana/dashboards.yaml")
     "grafana/dashboards/service.json"                  = file("${path.module}/files/obs/grafana/service.json")
     "grafana/dashboards/host.json"                     = file("${path.module}/files/obs/grafana/host.json")
     "grafana/dashboards/loadtest.json"                 = file("${path.module}/files/obs/grafana/loadtest.json")
+    "grafana/dashboards/database.json"                 = file("${path.module}/files/obs/grafana/database.json")
   }
 
   app_compose = templatefile("${path.module}/files/app/compose.yaml", merge(local.values, {
@@ -57,10 +71,32 @@ locals {
     { for name, content in var.loadgen_files : "loadgen/${name}" => content },
   )
 
-  # Each server gets: its files (compressed), then install.sh, which starts the compose project
+  # Values for scripts/database_login.sh, put in front of it as shell variables
+  login_settings = {
+    REGION               = data.aws_region.current.region
+    MONITOR_SECRET       = module.monitor_secret.name
+    DB_ADDRESS_PARAMETER = var.db_address_parameter
+    DB_NAME              = var.db_name
+    LOGIN_DIR            = local.login_dir
+    APPLICATION_NAME     = "obs-exporter" # shown in the database's log lines (%a) and in pg_stat_activity
+    CA_URL               = var.db_ca_bundle.url
+    CA_SHA256            = var.db_ca_bundle.sha256
+    EXPORTER_UID         = "65534" # "nobody", the user the exporter's image runs as
+  }
+
+  # Each server gets: its files (compressed), its preparation (the monitoring server: the exporter's login), then
+  # install.sh, which starts the compose project
   documents = {
-    obs = { project = "datasite-obs", files = local.obs_files, instance_id = module.host.instance_id }
-    app = { project = "datasite-agents", files = local.app_files, instance_id = var.app_instance_id }
+    obs = {
+      project     = "datasite-obs"
+      files       = local.obs_files
+      instance_id = module.host.instance_id
+      prepare = concat(
+        [for name, value in local.login_settings : "${name}='${value}'"],
+        split("\n", trimspace(file("${path.module}/scripts/database_login.sh"))),
+      )
+    }
+    app = { project = "datasite-agents", files = local.app_files, instance_id = var.app_instance_id, prepare = [] }
   }
 
   # The load test: the profiles a run may choose (background is the always-on traffic, not a test)
@@ -126,6 +162,54 @@ resource "aws_vpc_security_group_egress_rule" "app_to_prometheus" {
   referenced_security_group_id = aws_security_group.obs.id
 }
 
+# The exporter reaches the database: the only way out of this server besides HTTPS. The database's own security group
+# (20-data) gets the matching rule here, because this stack comes later and only reads the lower stacks.
+# (The groups' descriptions stay as they are: a changed description replaces a security group.)
+resource "aws_vpc_security_group_egress_rule" "obs_to_db" {
+  security_group_id            = aws_security_group.obs.id
+  description                  = "PostgreSQL to the database (exporter)"
+  ip_protocol                  = "tcp"
+  from_port                    = 5432
+  to_port                      = 5432
+  referenced_security_group_id = var.db_security_group_id
+}
+
+resource "aws_vpc_security_group_ingress_rule" "db_from_obs" {
+  security_group_id            = var.db_security_group_id
+  description                  = "PostgreSQL from the monitoring server (exporter)"
+  ip_protocol                  = "tcp"
+  from_port                    = 5432
+  to_port                      = 5432
+  referenced_security_group_id = aws_security_group.obs.id
+}
+
+# The exporter's password: set by db/set_app_password.py, readable by this server's role only
+module "monitor_secret" {
+  source = "../app-secret"
+
+  name_prefix      = var.name_prefix
+  name             = "monitor-db"
+  description      = "Database login of the exporter (${var.monitor_login}), set by db/set_app_password.py"
+  reader_role_name = module.host.role_name
+  reader_role_arn  = module.host.role_arn
+}
+
+# ... and the database's address, which 20-data keeps in a parameter
+resource "aws_iam_role_policy" "read_db_address" {
+  name = "read-db-address"
+  role = module.host.role_name
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid      = "ReadTheDatabaseAddress"
+      Effect   = "Allow"
+      Action   = "ssm:GetParameter"
+      Resource = "arn:aws:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter${var.db_address_parameter}"
+    }]
+  })
+}
+
 # The containers' output (Prometheus, Grafana): CloudWatch Logs, written by this server's role only
 module "obs_logs" {
   source = "../log-group"
@@ -170,6 +254,7 @@ resource "aws_ssm_document" "stack" {
             "mkdir -p \"$new/${local.directory[path]}\"",
             "echo '${base64gzip(content)}' | base64 -d | gunzip > \"$new/${path}\"",
           ]]),
+          each.value.prepare,
           split("\n", trimspace(file("${path.module}/scripts/install.sh"))),
         )
       }
