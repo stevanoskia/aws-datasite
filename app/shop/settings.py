@@ -16,7 +16,7 @@ class Settings:
     db_sslmode: str = "verify-full"  # check the server's certificate and its name
     db_sslrootcert: str = ""
     pool_min: int = 2
-    pool_max: int = 10
+    pool_max: int = 4  # heavy statements the database can run at once without running out of memory
     pool_timeout: float = 5.0  # seconds a request waits for a free connection
     statement_timeout_ms: int = 30_000
     # A statement is prepared on the server after this many executions; None = never (PREPARE_THRESHOLD=off)
@@ -35,7 +35,7 @@ class Settings:
             db_sslmode=env.get("DB_SSLMODE", "verify-full"),
             db_sslrootcert=env.get("DB_SSLROOTCERT", ""),
             pool_min=int(env.get("POOL_MIN", "2")),
-            pool_max=int(env.get("POOL_MAX", "10")),
+            pool_max=int(env.get("POOL_MAX", "4")),
             pool_timeout=float(env.get("POOL_TIMEOUT", "5")),
             statement_timeout_ms=int(env.get("STATEMENT_TIMEOUT_MS", "30000")),
             prepare_threshold=None if threshold == "off" else int(threshold),

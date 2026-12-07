@@ -11,7 +11,7 @@ database, behave correctly under parallel requests, and run on a small server.
 |---|---|---|
 | SQL | All statements in [one file](../../app/shop/sql.py), values only as parameters | Each statement can be read, copied into `EXPLAIN` and improved on its own |
 | Names | Every statement starts with a comment such as `/* order_history */` | It can be recognised in `pg_stat_statements` and in the server log |
-| Connections | Pool of 2 to 10, borrowed only after the input is known to be valid, each one checked before it is lent | Connections are scarce on this instance; a bad request must not use one; a connection closed while it waited is replaced, not used |
+| Connections | Pool of 2 to 4, borrowed only after the input is known to be valid, each one checked before it is lent | The instance has memory for only a few heavy statements at once (see Connection budget); a bad request must not use a connection; a connection closed while it waited is replaced, not used |
 | Prepared statements | After 5 executions, adjustable or off | Needed to compare generic and custom plans |
 | Transactions | Reads run without one; writes use one explicitly | Fewer round trips; a failed order leaves nothing behind |
 | Locks | Stock is changed in product order; an order's status is changed under a row lock | No deadlocks between orders, nothing sold or given back twice |
@@ -115,12 +115,35 @@ The pages answer a database failure with an HTML page that names the cause and t
 loads itself again after `Retry-After`; after a sent order form the page points to the order history instead, because the form is never
 sent again by itself.
 
+## Connection budget
+
+The db.t4g.micro has about 717 MB of memory for everything (RDS's `DBInstanceClassMemory`, read back from `shared_buffers`). RDS derives
+the connection limit from it: `max_connections` = 78. Every login has its own limit, and all of them together leave the reserved
+connections free:
+
+| Who | Connections | Reason |
+|---|---|---|
+| AWS's own administration | 3 (`superuser_reserved_connections`) | Backups, monitoring, the master password's rotation |
+| Roles with `pg_use_reserved_connections` | 2 (`reserved_connections`) | A way in when everything else is full |
+| `shop_app` | Limit 60, pool of 2 to 4 | The pool decides; the limit stays above it, so a full pool waits in the app (`pool_exhausted`) instead of being refused by the database (`connection_limit_role`) |
+| `shop_migrate` | Limit 3 | Migrations |
+
+**Memory, not the number of connections, is the limit.** A statement that reads a whole table sorts and hashes in its own memory, and so
+does each of its parallel workers. With about 10 of the app's connections busy with such statements the database ran out of memory and
+restarted, twice in one morning (RDS event "critically low on memory"). In the first load test, all 10 connections of the pool were busy
+with them for 20 to 26 s each, and then the database accepted no new connection for 94 s. A pool of 4 keeps the heavy statements at four at
+once; the other requests wait in the app.
+
+[A test](../../app/tests/unit/test_connection_budget.py) reads the limits from the migrations and the pool from the settings: every login
+has a limit, all limits and the reserved connections fit into 78, the pool stays two below its login's limit and at most 4, and the deploy
+sets no other pool size.
+
 ## Alternatives considered
 
 | Option | Why not chosen |
 |---|---|
 | An object-relational mapper (SQLAlchemy, Django) | Hides and generates the SQL that is to be investigated |
-| Asynchronous code | More parallel requests than a database with about 100 connections can use; harder to debug |
+| Asynchronous code | More parallel requests than a database with memory for a few heavy statements can serve; harder to debug |
 | Node.js, Go or Java | Also suitable; Python has the most direct control over prepared statements with psycopg 3 |
 | A connection per request | Connecting takes longer than most statements |
 | Connection as a FastAPI dependency | Dependencies run even for invalid requests, which then use up the pool |
@@ -139,6 +162,8 @@ sent again by itself.
 - **While new connections are refused, a busy pool counts as away:** a request that finds every open connection busy is refused at once
   instead of waiting for one to come free.
 - **One more round trip per request:** the check before lending.
+- **At most 4 statements at once:** a fifth request waits up to 5 s for a connection, then gets `pool_exhausted`. Cheap requests wait
+  behind heavy ones, because they share the pool.
 - **A connection that gets no answer at all** (a network path that drops packets instead of refusing them) is not covered: the check then
   waits as long as the operating system's TCP timeout.
 - **Messages in English:** the kinds of a failed connection are read from libpq's and the server's messages. In another language they
@@ -148,7 +173,8 @@ sent again by itself.
 
 | Check | Result |
 |---|---|
-| 75 tests without a database: settings, refused input, every kind of the error catalogue, the connection record, the pool's log line, answers without a database and with a stand-in that fails on purpose; the database away: answered at once, a free connection still used, pauses between attempts capped and never given up (ten minutes on a clock moved by the test), pages in HTML | Pass |
+| 81 tests without a database: settings, the connection budget, refused input, every kind of the error catalogue, the connection record, the pool's log line, answers without a database and with a stand-in that fails on purpose; the database away: answered at once, a free connection still used, pauses between attempts capped and never given up (ten minutes on a clock moved by the test), pages in HTML | Pass |
+| The connection budget's 6 tests | Failed with the pool of 10; 6 of 6 deliberate mistakes caught: pool of 10, login limit 5 (below the pool), a login without a limit, a limit of 72 or -1 (no room for the reserved connections), a pool size set by the deploy |
 | 14 page tests with a stand-in database: empty boxes, filters kept on every page, a next link only when rows follow, wrong addresses | Pass; 10 of 10 deliberate mistakes caught |
 | 57 tests on PostgreSQL 18 with the real migrations and generated data, logged in as `shop_app`, the pages included | Pass |
 | 12 parallel orders for the last 5 items | 5 sold, 7 refused, stock 0 |

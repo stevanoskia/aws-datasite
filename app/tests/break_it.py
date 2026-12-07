@@ -101,6 +101,7 @@ MISTAKES = [
     (SET, "no statement timeout", " -c statement_timeout={self.statement_timeout_ms}", ""),
     (SET, "prepare setting ignored", '"prepare_threshold": self.prepare_threshold,', '"prepare_threshold": 5,'),
     (SET, "password kept", 'self.db_password_file.read_text(encoding="utf-8").strip()', '_once(self.db_password_file)'),
+    (SET, "pool larger than the memory allows", 'env.get("POOL_MAX", "4")', 'env.get("POOL_MAX", "10")'),
     (MOD, "a product twice", "if len({line.product_id for line in self.lines}) != len(self.lines):", "if False:"),
     (MOD, "negative quantities", "quantity: int = Field(ge=1, le=100)", "quantity: int = Field(le=100)"),
     (MOD, "unknown fields accepted", 'extra="forbid"', 'extra="ignore"'),
