@@ -33,3 +33,23 @@ variable "max_session_seconds" {
   type        = number
   default     = 3600
 }
+
+variable "protected_role_names" {
+  description = "Roles that only a hand apply changes (the operator role): the apply role may not change, pass or delete them"
+  type        = list(string)
+}
+
+variable "protected_document_names" {
+  description = "SSM documents that only a hand apply changes (the Session Manager preferences): no CI role and no role under the boundary may change them"
+  type        = list(string)
+}
+
+variable "bootstrap_state_prefix" {
+  description = "Key prefix of the hand-applied stack's state in the state bucket, e.g. 00-bootstrap/: the apply role may not write or delete under it"
+  type        = string
+
+  validation {
+    condition     = can(regex("^[0-9A-Za-z._-]+/$", var.bootstrap_state_prefix))
+    error_message = "Give one folder name with a trailing slash, e.g. 00-bootstrap/."
+  }
+}

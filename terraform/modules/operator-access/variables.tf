@@ -24,11 +24,6 @@ variable "project_tag" {
   type        = string
 }
 
-variable "permissions_boundary_arn" {
-  description = "Permissions boundary every project IAM role must carry"
-  type        = string
-}
-
 variable "max_session_seconds" {
   description = "Maximum role session length (role chaining from a login session caps it at 1 hour anyway)"
   type        = number

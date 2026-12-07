@@ -25,7 +25,9 @@ resource "aws_iam_role" "operator" {
   name                 = "${var.name_prefix}-operator"
   description          = "Daily access to the private servers via SSM, only from allowed IPs"
   max_session_duration = var.max_session_seconds
-  permissions_boundary = var.permissions_boundary_arn
+
+  # No permissions boundary: the project boundary is the ceiling for roles the CI pipeline creates and denies
+  # sessions. This role is changed only by a hand apply of 00-bootstrap; the CI apply role may not change it.
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"

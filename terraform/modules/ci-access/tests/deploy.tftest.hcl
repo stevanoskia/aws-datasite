@@ -13,10 +13,13 @@ mock_provider "aws" {
 }
 
 variables {
-  name_prefix            = "test"
-  state_bucket_arn       = "arn:aws:s3:::test-state"
-  deploy_document_name   = "test-deploy"
-  loadtest_document_name = "test-loadtest"
+  name_prefix              = "test"
+  state_bucket_arn         = "arn:aws:s3:::test-state"
+  deploy_document_name     = "test-deploy"
+  loadtest_document_name   = "test-loadtest"
+  protected_role_names     = ["test-operator"]
+  protected_document_names = ["SSM-SessionManagerRunShell"]
+  bootstrap_state_prefix   = "00-bootstrap/"
 }
 
 run "the_user_can_only_assume_its_role" {

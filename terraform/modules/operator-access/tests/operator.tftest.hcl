@@ -11,11 +11,10 @@ mock_provider "aws" {
 }
 
 variables {
-  name_prefix              = "test"
-  project_tag              = "test-project"
-  trusted_role_arns        = ["arn:aws:iam::123456789012:role/admin"]
-  allowed_source_cidrs     = ["203.0.113.10/32"]
-  permissions_boundary_arn = "arn:aws:iam::123456789012:policy/test-boundary"
+  name_prefix          = "test"
+  project_tag          = "test-project"
+  trusted_role_arns    = ["arn:aws:iam::123456789012:role/admin"]
+  allowed_source_cidrs = ["203.0.113.10/32"]
 }
 
 run "sessions_start_only_from_the_allowed_addresses" {
@@ -109,8 +108,8 @@ run "only_the_admin_role_may_switch_into_it" {
   }
 
   assert {
-    condition     = aws_iam_role.operator.permissions_boundary == var.permissions_boundary_arn
-    error_message = "The role must carry the permissions boundary."
+    condition     = aws_iam_role.operator.permissions_boundary == null
+    error_message = "The role must carry no permissions boundary: the project boundary denies sessions, so the tunnel would be refused."
   }
 }
 

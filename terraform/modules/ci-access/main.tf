@@ -16,11 +16,22 @@ locals {
   apply_name    = "${var.name_prefix}-ci-apply"
   boundary_name = "${var.name_prefix}-boundary"
 
-  # ARN patterns that CI must never be able to change (its own users, roles and the boundary)
-  protected_iam_arns = [
+  # ARN patterns that CI must never be able to change: its own users, roles and the boundary, and the roles that
+  # only a hand apply changes (the operator role: the access path into the servers)
+  protected_iam_arns = concat([
     "arn:aws:iam::${local.account_id}:user/${var.name_prefix}-ci-*",
     "arn:aws:iam::${local.account_id}:role/${var.name_prefix}-ci-*",
     "arn:aws:iam::${local.account_id}:policy/${local.boundary_name}",
+  ], [for name in var.protected_role_names : "arn:aws:iam::${local.account_id}:role/${name}"])
+
+  # SSM documents that only a hand apply changes (the Session Manager preferences)
+  protected_document_arns = [for name in var.protected_document_names : "arn:aws:ssm:${local.arn_end}:document/${name}"]
+  document_changes = [
+    "ssm:UpdateDocument",
+    "ssm:UpdateDocumentDefaultVersion",
+    "ssm:UpdateDocumentMetadata",
+    "ssm:DeleteDocument",
+    "ssm:ModifyDocumentPermission",
   ]
 }
 
@@ -128,6 +139,8 @@ resource "aws_iam_role_policy" "plan_state_lock" {
 # Permissions boundary: the ceiling for every role the other stacks create.
 # Even if CI creates a role with "*" permissions, the role can never do IAM
 # changes, touch Organizations/account settings, or exceed this boundary.
+# Its denies repeat the apply role's, so a role made by the apply role (and run
+# on a server it starts) can't do what the apply role itself may not.
 # -----------------------------------------------------------------------------
 
 resource "aws_iam_policy" "boundary" {
@@ -144,10 +157,30 @@ resource "aws_iam_policy" "boundary" {
         Resource  = "*"
       },
       {
-        Sid      = "AllowIamReadAndPassRole"
+        # No iam:PassRole: none of the project's roles hands a role to a service
+        Sid      = "AllowIamRead"
         Effect   = "Allow"
-        Action   = ["iam:Get*", "iam:List*", "iam:PassRole"]
+        Action   = ["iam:Get*", "iam:List*"]
         Resource = "*"
+      },
+      {
+        # Servers and schedules never open sessions or switch roles
+        Sid      = "DenySessionsAndOtherRoles"
+        Effect   = "Deny"
+        Action   = ["ssm:StartSession", "ssm:ResumeSession", "sts:AssumeRole"]
+        Resource = "*"
+      },
+      {
+        Sid      = "DenyStateBucket"
+        Effect   = "Deny"
+        Action   = ["s3:*"]
+        Resource = [var.state_bucket_arn, "${var.state_bucket_arn}/*"]
+      },
+      {
+        Sid      = "DenyAccessPathDocumentChanges"
+        Effect   = "Deny"
+        Action   = local.document_changes
+        Resource = local.protected_document_arns
       },
     ]
   })
@@ -269,8 +302,8 @@ resource "aws_iam_role_policy" "apply_guardrails" {
         Resource = "*"
       },
       {
-        # CI can't change its own users, roles or the boundary (no privilege escalation)
-        Sid       = "DenyChangesToCiAndBoundary"
+        # CI can't change its own users, roles or the boundary, nor the operator role (no privilege escalation)
+        Sid       = "DenyChangesToCiBoundaryAndOperator"
         Effect    = "Deny"
         NotAction = ["iam:Get*", "iam:List*"]
         Resource  = local.protected_iam_arns
@@ -288,6 +321,34 @@ resource "aws_iam_role_policy" "apply_guardrails" {
         Effect   = "Deny"
         Action   = ["ssm:StartSession", "ssm:ResumeSession"]
         Resource = "*"
+      },
+      {
+        # A role of its own making would not carry these denies (only the boundary's)
+        Sid      = "DenyAssumingRoles"
+        Effect   = "Deny"
+        Action   = ["sts:AssumeRole"]
+        Resource = "*"
+      },
+      {
+        # The Session Manager preferences belong to the access path, which only a hand apply changes
+        Sid      = "DenyAccessPathDocumentChanges"
+        Effect   = "Deny"
+        Action   = local.document_changes
+        Resource = local.protected_document_arns
+      },
+      {
+        # The hand-applied stack's state: CI never plans or applies it
+        Sid      = "DenyBootstrapStateChanges"
+        Effect   = "Deny"
+        Action   = ["s3:PutObject", "s3:DeleteObject"]
+        Resource = "${var.state_bucket_arn}/${var.bootstrap_state_prefix}*"
+      },
+      {
+        # Old state versions are the way back after a bad apply
+        Sid      = "DenyDeletingOldStateVersions"
+        Effect   = "Deny"
+        Action   = ["s3:DeleteObjectVersion"]
+        Resource = "${var.state_bucket_arn}/*"
       },
       {
         # The state bucket itself is managed only by 00-bootstrap (by hand)
