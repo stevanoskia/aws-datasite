@@ -186,3 +186,36 @@ module "ci_access" {
   deploy_document_name   = "datasite-deploy"   # made by 30-app (module app-deploy)
   loadtest_document_name = "datasite-loadtest" # made by 40-observability (module observability)
 }
+
+# -----------------------------------------------------------------------------
+# 5. Operator role: your daily access to the private servers (SSM sessions only from the allowed IPs)
+#    Here and not in a CI stack, so that only you change it. Moved from 10-network.
+# -----------------------------------------------------------------------------
+
+data "aws_caller_identity" "current" {}
+
+module "operator" {
+  source = "../../modules/operator-access"
+
+  name_prefix              = var.project
+  project_tag              = var.project
+  allowed_source_cidrs     = var.operator_allowed_cidrs
+  trusted_role_arns        = ["arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/${var.operator_trusted_role_path_name}"]
+  permissions_boundary_arn = module.ci_access.permissions_boundary_arn
+}
+
+# Takes over the role, its policy and the session settings that 10-network created (nothing new is made)
+import {
+  to = module.operator.aws_iam_role.operator
+  id = "aws-datasite-operator"
+}
+
+import {
+  to = module.operator.aws_iam_role_policy.operator_sessions
+  id = "aws-datasite-operator:ssm-sessions-from-allowed-ips"
+}
+
+import {
+  to = module.operator.aws_ssm_document.session_preferences
+  id = "SSM-SessionManagerRunShell"
+}

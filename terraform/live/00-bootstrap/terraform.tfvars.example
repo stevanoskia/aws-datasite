@@ -1,5 +1,8 @@
 # Copy this file to terraform.tfvars (git-ignored) and put in your real values.
 alert_email = "you@example.com"
 
+# The company network's public address(es): only from here may the operator role start or resume a session
+operator_allowed_cidrs = ["203.0.113.10/32"]
+
 # Optional, defaults are in variables.tf:
 # monthly_budget_usd = 45

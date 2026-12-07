@@ -27,3 +27,15 @@ variable "budget_thresholds_pct" {
   type        = list(number)
   default     = [50, 80, 100]
 }
+
+variable "operator_allowed_cidrs" {
+  description = "Public IP ranges (company network / VPN) allowed to start and resume SSM sessions. Only in the local terraform.tfvars"
+  type        = list(string)
+  sensitive   = true
+}
+
+variable "operator_trusted_role_path_name" {
+  description = "Path + name of the admin role allowed to switch into the operator role"
+  type        = string
+  default     = "managed/AccountFullAccessRole"
+}

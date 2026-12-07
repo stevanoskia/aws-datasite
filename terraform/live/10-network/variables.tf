@@ -16,18 +16,6 @@ variable "vpc_cidr" {
   default     = "10.30.0.0/16"
 }
 
-variable "operator_allowed_cidrs" {
-  description = "Public IP ranges (office / VPN egress) allowed to start SSM sessions. Local: terraform.tfvars; CI: secret OPERATOR_ALLOWED_CIDRS"
-  type        = list(string)
-  sensitive   = true
-}
-
-variable "operator_trusted_role_path_name" {
-  description = "Path + name of the admin role allowed to switch into the operator role"
-  type        = string
-  default     = "managed/AccountFullAccessRole"
-}
-
 variable "instance_az_index" {
   description = "Availability zone of the NAT and test instance: 0 = a, 1 = b (change it when AWS has no capacity in one zone)"
   type        = number

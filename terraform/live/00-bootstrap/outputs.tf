@@ -42,3 +42,8 @@ output "ci_deploy_role_arn" {
   description = "Role the deploy jobs assume (stored as a GitHub secret, not in the repo)"
   value       = module.ci_access.deploy_role_arn
 }
+
+output "operator_role_name" {
+  description = "Role to switch into for SSM sessions (the ARN goes into your local CLI profile)"
+  value       = module.operator.role_name
+}

@@ -28,11 +28,6 @@ output "nat_instance_id" {
   value       = module.nat.instance_id
 }
 
-output "operator_role_name" {
-  description = "Role to switch into for SSM sessions (the ARN goes into your local CLI profile)"
-  value       = module.operator.role_name
-}
-
 output "test_instance_id" {
   description = "Test instance for the isolation proofs (null when disabled)"
   value       = one(aws_instance.test[*].id)
