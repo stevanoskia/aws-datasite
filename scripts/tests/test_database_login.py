@@ -3,7 +3,7 @@ stand-ins for aws, curl and chown.
 
 What would hurt: the exporter started without its login (install.sh then fails the apply), a password that is
 printed or readable by others, a certificate file nobody checked, or an apply that fails only because the password
-is not set yet.
+is not set yet, or only because a read right made by the same apply has not reached AWS yet.
 """
 
 import hashlib
@@ -23,12 +23,23 @@ CA = "-----BEGIN CERTIFICATE-----\nonly for this test\n-----END CERTIFICATE-----
 
 AWS = f"""
 echo "$*" >> "$FAKE/aws.log"
+# refuse <file>: true while the file holds "always", or a number above 0 (one less at every call)
+refuse() {{
+  [ -e "$FAKE/$1" ] || return 1
+  left="$(cat "$FAKE/$1")"
+  [ "$left" = always ] && return 0
+  [ "$left" -gt 0 ] || return 1
+  echo "$((left - 1))" > "$FAKE/$1"
+}}
 case "$*" in
   *get-secret-value*)
     if [ -e "$FAKE/not_set" ]; then echo "An error occurred (ResourceNotFoundException) when calling the GetSecretValue operation: no value" >&2; exit 254; fi
-    if [ -e "$FAKE/denied" ]; then echo "An error occurred (AccessDeniedException) when calling the GetSecretValue operation" >&2; exit 254; fi
+    if [ -e "$FAKE/undecryptable" ]; then echo "An error occurred (DecryptionFailure) when calling the GetSecretValue operation: no key" >&2; exit 254; fi
+    if refuse secret_refused; then echo "An error occurred (AccessDeniedException) when calling the GetSecretValue operation" >&2; exit 254; fi
     echo '{{"username":"shop_monitor","password":"{PASSWORD}"}}' ;;
-  *get-parameter*) echo db.internal.example ;;
+  *get-parameter*)
+    if refuse parameter_refused; then echo "An error occurred (AccessDeniedException) when calling the GetParameter operation" >&2; exit 254; fi
+    echo db.internal.example ;;
   *) exit 99 ;;
 esac
 """
@@ -47,6 +58,7 @@ class Server:
         for path in (self.fake, self.bin):
             path.mkdir(parents=True)
         programs = {"aws": AWS, "curl": CURL, "chown": 'echo "$*" >> "$FAKE/chown.log"',
+                    "sleep": 'echo "$*" >> "$FAKE/sleep.log"',  # the pause is counted, not waited
                     "python3": f'"{Path(sys.executable).as_posix()}" "$@"'}  # fmt: skip
         for name, body in programs.items():
             (self.bin / name).write_text(f"#!/usr/bin/env bash\n{body}\n", newline="\n")
@@ -57,8 +69,16 @@ class Server:
                        "CA_URL": "https://ca.example/bundle.pem", "CA_SHA256": hashlib.sha256(CA.encode()).hexdigest(),
                        "EXPORTER_UID": "65534"}  # fmt: skip
 
-    def mark(self, name: str) -> None:
-        (self.fake / name).touch()
+    def mark(self, name: str, content: str = "") -> None:
+        (self.fake / name).write_text(content, newline="\n")
+
+    def calls(self, operation: str) -> int:
+        log = self.fake / "aws.log"
+        return sum(operation in line for line in log.read_text().splitlines()) if log.exists() else 0
+
+    def pauses(self) -> list[str]:
+        log = self.fake / "sleep.log"
+        return log.read_text().split() if log.exists() else []
 
     def run(self) -> tuple[int, str]:
         text = "\n".join(
@@ -126,14 +146,39 @@ def test_without_a_password_yet_the_exporter_waits_and_the_apply_goes_on(server)
     assert "PROFILES= " in output
     assert "its password is not set yet" in output
     assert not (server.login / "password").exists()
+    assert server.calls("get-secret-value") == 1 and not server.pauses(), "nothing to wait for: the value comes later, by hand"
 
 
-def test_any_other_problem_with_the_secret_fails_the_apply(server):
-    server.mark("denied")
+@pytest.mark.parametrize(("refused", "operation"), [("secret_refused", "get-secret-value"), ("parameter_refused", "get-parameter")])
+def test_a_read_right_made_by_the_same_apply_is_asked_again_until_it_arrives(server, refused, operation):
+    # The apply makes the read rights a second before this script runs; a new right can take seconds to reach AWS
+    server.mark(refused, "2")
+    code, output = server.run()
+    assert code == 0, output
+    assert "PROFILES=database " in output
+    assert server.read("password") == PASSWORD
+    assert server.calls(operation) == 3
+    assert server.pauses() == ["5", "5"]
+
+
+@pytest.mark.parametrize(("refused", "operation"), [("secret_refused", "get-secret-value"), ("parameter_refused", "get-parameter")])
+def test_a_refusal_that_lasts_fails_the_apply_after_about_a_minute(server, refused, operation):
+    server.mark(refused, "always")
     code, output = server.run()
     assert code != 0
     assert "AccessDeniedException" in output
     assert "PROFILES=" not in output
+    assert server.calls(operation) == 12
+    assert server.pauses() == ["5"] * 11
+
+
+def test_any_other_problem_with_the_secret_fails_the_apply_at_once(server):
+    server.mark("undecryptable")
+    code, output = server.run()
+    assert code != 0
+    assert "DecryptionFailure" in output
+    assert "PROFILES=" not in output
+    assert server.calls("get-secret-value") == 1 and not server.pauses()
 
 
 def test_a_certificate_file_with_another_checksum_fails_the_apply(server):

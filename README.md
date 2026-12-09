@@ -26,7 +26,7 @@ Target architecture. Parts marked ✅ exist.
  │                                                                                            │
  │ private-app subnets (2 AZs), no public IPs                                                 │
  │   app host:  FastAPI app ✅ · k6 traffic generator · Grafana Alloy (metrics ✅)            │
- │   obs host:  Prometheus ✅ · Grafana ✅ · postgres_exporter · YACE (CloudWatch)            │
+ │   obs host:  Prometheus ✅ · Grafana ✅ · postgres_exporter ✅ · YACE (CloudWatch)         │
  │                                                                                            │
  │ private-db subnets (2 AZs), no route out                                                   │
  │   RDS PostgreSQL 18 (db.t4g.micro), encrypted, not public, point-in-time recovery ✅       │

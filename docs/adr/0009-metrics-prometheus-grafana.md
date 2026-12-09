@@ -69,7 +69,9 @@ can only be read inside PostgreSQL:
   it reads the secret and the database's address (the parameter of `20-data`), writes the password, the address and the
   certificate file to `/etc/datasite/postgres-exporter` (password and address readable by root and the exporter's user only, not
   in the folder `install.sh` replaces), and switches on the exporter's compose profile. While the secret has no value, the exporter
-  is not started and the apply goes on; any other problem (no right to read, no address, another checksum) fails the apply. The
+  is not started and the apply goes on; any other problem (no right to read, no address, another checksum) fails the apply. A
+  refused read of the secret or the address is first asked again, every 5 s, 12 times in all (about a minute): the apply that
+  makes the read rights starts the script a second later, and a new IAM right can take seconds to reach every AWS server. The
   exporter reads its password when it starts: after a new password the association runs once more.
 - **Dashboard *Database*:** reachable or not; client connections in use against those usable by logins (`max_connections` minus
   `superuser_reserved_connections` and `reserved_connections`); connections by login and by state; each login's limit; the longest
@@ -92,6 +94,8 @@ Code: [`modules/observability`](../../terraform/modules/observability/main.tf), 
 | CloudWatch `DatabaseConnections` only | No login, no new rule | One number: no split by login or state | Does not show who holds the connections |
 | IAM authentication for the exporter's login | No password to keep | A token lasts 15 minutes; the exporter reads its password once, at start | Not usable with this exporter |
 | Exporter started without its password, retrying | One step less | Without its password file the exporter stops at once; `install.sh` then fails the apply | A compose profile waits for the login instead |
+| A fixed pause in Terraform after the read rights are made (`time_sleep`) | Nothing changes on the server | A guess: too short and the apply still fails, too long and every apply waits; another provider | The script asks again only when it is refused, and stops as soon as the right works |
+| Every failed read asked again | Covers short outages too | A missing secret value or a key that can't decrypt would wait a minute before it is reported; the AWS CLI already retries throttling and server errors | Only a refusal can be a right on its way |
 
 ## Consequences
 - **Cost:** about $8 a month on the working-hours schedule (server and its 20 GB disk); the disk is charged while it is stopped.
@@ -104,7 +108,7 @@ Code: [`modules/observability`](../../terraform/modules/observability/main.tf), 
 - **The exporter:** the monitoring server is a second client of the database on 5432. Its login sees every session's statement
   text (`pg_monitor`), but no table data; root on the monitoring server can read its password. Every scrape is a login (TLS,
   SCRAM) and a few catalogue queries: 120 logins an hour, each logged by the database (log lines: [ADR-0005](0005-database.md)).
-  The secret costs about $0.40 a month.
+  The secret costs about $0.40 a month. A right that is really missing fails the apply only after about a minute of asking.
 
 ## Validation
 - Module tests ([`observability.tftest.hcl`](../../terraform/modules/observability/tests/observability.tftest.hcl), mocked AWS):
@@ -121,14 +125,31 @@ Code: [`modules/observability`](../../terraform/modules/observability/main.tf), 
   start, from its own secret and `20-data`'s parameter; the server's role may read that one parameter); file tests (no port, the
   password from a file and not from a setting, a read-only container without capabilities, started through its profile only,
   scraped by name not more often than every 30 s); [`test_database_login.py`](../../scripts/tests/test_database_login.py) runs
-  `database_login.sh` with stand-ins for the AWS CLI (with a password: login written, profile on; without: profile off, apply
-  goes on; no right to read, or a certificate file with another checksum: apply fails; the password never printed nor an
+  `database_login.sh` with stand-ins for the AWS CLI and `sleep` (with a password: login written, profile on; without: profile
+  off, apply goes on, nothing asked twice; a certificate file with another checksum, or a secret that can't be decrypted: apply
+  fails at once; a read of the secret or of the address refused twice and then allowed: asked three times with two pauses of
+  5 s, login written; refused for good: apply fails after 12 attempts and 11 pauses; the password never printed nor an
   argument; files 0400; the umask restored for `install.sh`). The `loadgen` workflow runs the same image with the same flags
   against PostgreSQL 18 with the migrations' `shop_monitor`: every database metric and label of the *Database* dashboard must
   arrive in Prometheus, and every collector must succeed. 21 planted mistakes (module, files, script, the workflow's flags, names,
   connection budget): 20 caught on the laptop; the 21st (password file readable by everybody) by a test that runs on Linux only.
+  The four tests of a refused read failed on the script without the second attempt; 8 planted mistakes in it (no second attempt,
+  every error asked again, no end to the attempts, 20 attempts, no pause, the address read without it, a failure that doesn't
+  stop the script, a missing password that fails the apply) were all caught.
 - Read-only plan with the exporter: 7 to add (2 security group rules, the secret, its policy and read right, the parameter read
   right), 1 to change (the monitoring document), 1 to destroy (its association, replaced).
+- First apply with the exporter: everything was made except the association. On the monitoring server, `GetSecretValue` was
+  refused ("no identity-based policy allows"); its read right had been created one to two seconds before. The IAM simulator
+  allows that read with the right as it was created, and Terraform marked the association as tainted. After the password was
+  set, the next plan replaced only that association (1 to add, 1 to destroy), so the right stayed as it was; seven minutes
+  after the refusal, the new association read the secret and succeeded with `login ready`, and Grafana, Prometheus and the
+  exporter running. The new right had not yet reached every AWS server at the first read. Hence the second attempt above.
+- Running: the database log shows the exporter (`application_name=obs-exporter`, SSL) logging in every 30 s, one connection kept
+  and one per scrape (36 logins and 35 disconnections in 18 minutes), 37 to 81 ms to set up a login (median 38 ms over 66), no
+  errors and no statement timeouts: about 360 log lines an hour. In Prometheus `pg_up` is 1, all 15 collectors succeed,
+  `max_connections` is 78, and the sessions by login are the app 2, the exporter 1 (its scrape not counted) and `rdsadmin` 2.
+  The *Database* dashboard is provisioned. The plan of `20-data` after the apply shows no changes: the database's stack does not
+  take the new rule in its security group for a difference.
 - First apply: 16 of 17 created. The monitoring server's association succeeded after 2.5 minutes. The app server's association
   failed within a second with AccessDenied, before anything reached the server (the agent log has no trace of it, and the
   command was sent by the SSM service like the successful one). Started once more by hand with `start-associations-once`,
