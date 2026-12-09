@@ -300,7 +300,7 @@
       "id": 7,
       "type": "stat",
       "title": "Connection limit of each login",
-      "description": "As set in the database (db/migrations). A login above its limit is refused (too many connections for role).",
+      "description": "As set in the database (db/migrations). A login above its limit is refused (too many connections for role). shop_owner is left out: it owns the tables and cannot log in.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -320,7 +320,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max by (rolname) (pg_roles_connection_limit{job=\"postgres\",rolname=~\"shop_.*\"})",
+          "expr": "max by (rolname) (pg_roles_connection_limit{job=\"postgres\",rolname=~\"shop_.*\",rolname!=\"shop_owner\"})",
           "legendFormat": "{{rolname}}"
         }
       ],

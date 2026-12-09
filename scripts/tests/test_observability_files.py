@@ -147,7 +147,8 @@ def test_dashboards_use_the_provisioned_datasource_and_the_app_s_metrics():
         for panel in dashboard["panels"]:
             assert panel["datasource"]["uid"] == datasource_uid, f"{path.name}: {panel['title']}"
             for target in panel["targets"]:
-                for metric in re.findall(r"\b(shop_[a-z_]+)", target["expr"]):
+                outside_values = re.sub(r'"[^"]*"', '""', target["expr"])  # a label value such as rolname "shop_owner" is no metric
+                for metric in re.findall(r"\b(shop_[a-z_]+)", outside_values):
                     base = re.sub(r"_(total|bucket|sum|count)$", "", metric)
                     assert base in defined, f"{path.name}: {metric} is not a metric of the app"
 
