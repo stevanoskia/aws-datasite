@@ -36,6 +36,7 @@ variables {
   agents_log_group         = "/test/agents"
   db_security_group_id     = "sg-0db00000000000000"
   db_address_parameter     = "/test/db/address"
+  grafana_log_groups       = ["/test/app", "/test/database"]
   # The real traffic files, so that the document test below covers them too
   loadgen_files = { for name in fileset("../../../loadgen", "*.{js,json}") : name => file("../../../loadgen/${name}") }
 }
@@ -127,6 +128,72 @@ run "only_the_monitoring_server_reads_the_exporter_s_password_and_the_database_a
   }
 }
 
+# --- Grafana reads CloudWatch ---------------------------------------------------------------
+
+run "grafana_reads_lines_of_the_given_log_groups_only" {
+  assert {
+    condition     = aws_iam_role_policy.grafana_cloudwatch.role == module.host.role_name
+    error_message = "The right belongs to the monitoring server's role: no key, and no other server gets it."
+  }
+
+  assert {
+    # Every action that returns lines is in one statement, and that one names the groups
+    condition = alltrue([
+      for statement in jsondecode(aws_iam_role_policy.grafana_cloudwatch.policy).Statement :
+      length(setintersection(toset(statement.Action), ["logs:StartQuery", "logs:GetLogEvents", "logs:FilterLogEvents", "logs:GetLogRecord", "logs:StartLiveTail"])) == 0
+      || toset(statement.Resource) == toset([
+        "arn:aws:logs:eu-north-1:123456789012:log-group:/test/app", "arn:aws:logs:eu-north-1:123456789012:log-group:/test/app:*",
+        "arn:aws:logs:eu-north-1:123456789012:log-group:/test/database", "arn:aws:logs:eu-north-1:123456789012:log-group:/test/database:*",
+      ])
+    ])
+    error_message = "Grafana may read the lines of exactly the log groups given to the module."
+  }
+
+  assert {
+    condition     = anytrue([for statement in jsondecode(aws_iam_role_policy.grafana_cloudwatch.policy).Statement : contains(statement.Action, "logs:StartQuery")])
+    error_message = "Without logs:StartQuery no log panel shows anything."
+  }
+
+  assert {
+    # Named actions only, and none that changes anything (StopQuery ends a search that Grafana started)
+    condition = alltrue(flatten([
+      for statement in jsondecode(aws_iam_role_policy.grafana_cloudwatch.policy).Statement : [
+        for action in statement.Action : can(regex("^(cloudwatch:(Get|List)[A-Za-z]+|logs:(Get|Describe)[A-Za-z]+|logs:(Start|Stop)Query)$", action))
+      ]
+    ]))
+    error_message = "Grafana only reads CloudWatch."
+  }
+}
+
+run "rejects_a_pattern_as_log_group" {
+  command = plan
+
+  variables {
+    grafana_log_groups = ["/test/app", "/test/*"]
+  }
+
+  expect_failures = [var.grafana_log_groups]
+}
+
+run "grafana_s_data_sources_are_filled_in" {
+  assert {
+    condition = (
+      strcontains(local.obs_files["grafana/provisioning/datasources/files.yaml"], "url: http://127.0.0.1:9090\n")
+      && strcontains(local.obs_files["grafana/provisioning/datasources/files.yaml"], "defaultRegion: eu-north-1\n")
+      && strcontains(local.obs_files["compose.yaml"], "GF_SERVER_HTTP_PORT: \"3000\"\n")
+    )
+    error_message = "Grafana must ask Prometheus on the server's port, CloudWatch in this region, and listen on the port the tunnel uses."
+  }
+}
+
+run "documents_fit_into_ssm" {
+  # CreateDocument refuses more than 64 KB, which only an apply would show
+  assert {
+    condition     = alltrue([for key in ["obs", "app"] : length(aws_ssm_document.stack[key].content) < 64000])
+    error_message = "A document is close to SSM's limit of 64 KB (its files are compressed already)."
+  }
+}
+
 run "each_server_s_containers_log_into_their_own_group" {
   assert {
     condition = (
@@ -190,7 +257,7 @@ run "files_go_into_linux_folders_from_any_computer" {
   assert {
     condition = (
       local.directory["grafana/dashboards/host.json"] == "grafana/dashboards"
-      && local.directory["grafana/provisioning/datasources/prometheus.yaml"] == "grafana/provisioning/datasources"
+      && local.directory["grafana/provisioning/datasources/files.yaml"] == "grafana/provisioning/datasources"
       && local.directory["loadgen/shop.js"] == "loadgen"
       && local.directory["compose.yaml"] == "."
     )

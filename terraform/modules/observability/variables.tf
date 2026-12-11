@@ -89,6 +89,16 @@ variable "obs_log_retention_days" {
   default     = 14
 }
 
+variable "grafana_log_groups" {
+  description = "CloudWatch log groups whose lines Grafana may read: exactly those its dashboards search"
+  type        = list(string)
+
+  validation {
+    condition     = length(var.grafana_log_groups) > 0 && alltrue([for name in var.grafana_log_groups : can(regex("^/[A-Za-z0-9_./-]+$", name))])
+    error_message = "Name each log group in full (/datasite/app): a pattern such as * would let Grafana read other logs."
+  }
+}
+
 variable "permissions_boundary_arn" {
   description = "Permissions boundary every project IAM role must carry"
   type        = string

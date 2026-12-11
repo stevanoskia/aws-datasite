@@ -5,6 +5,8 @@
 # (STRICT=1), the same seed sends the same requests, and the results arrive in Prometheus under the names and labels
 # the dashboards use (listed in the run's summary). The database exporter runs too, as on the monitoring server, with
 # the migrations' login shop_monitor: its metrics must arrive the same way, and every one of its collectors must work.
+# Grafana starts with the servers' settings and files: it must load every dashboard and listen on localhost only. What
+# its CloudWatch panels show can't be tested here (no AWS access): scripts/tests/test_log_dashboards.py checks the searches.
 
 name: loadgen
 
@@ -20,7 +22,7 @@ on:
       - "app/shop/service.py"
       - "terraform/modules/observability/files/obs/prometheus.yml"
       - "terraform/modules/observability/files/obs/grafana/**" # the dashboards' metrics are checked below
-      - "terraform/modules/observability/files/obs/compose.yaml" # the exporter's flags (a test compares them)
+      - "terraform/modules/observability/files/obs/compose.yaml" # the exporter's flags (a test compares them), Grafana's settings
       - ".github/workflows/loadgen.yml"
   workflow_dispatch:
 
@@ -36,6 +38,7 @@ env:
   PROMETHEUS_IMAGE: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
   K6_IMAGE: grafana/k6:2.4.0@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276
   POSTGRES_EXPORTER_IMAGE: prometheuscommunity/postgres-exporter:v0.21.1@sha256:3b8e05a84282cd1199ad2fb6c66f362738bf4c68c1547d8f4226a34a7dd6d8d7
+  GRAFANA_IMAGE: grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
 
 jobs:
   test:
@@ -288,7 +291,9 @@ jobs:
           problems, checked = [], 0
           for path in sorted(glob.glob("terraform/modules/observability/files/obs/grafana/*.json")):
               for panel in json.load(open(path))["panels"]:
-                  for target in panel["targets"]:
+                  for target in panel.get("targets", []):  # a row is only a heading
+                      if "expr" not in target:
+                          continue  # a CloudWatch panel
                       expr = target["expr"]
                       used = {label.strip() for group in re.findall(r"\b(?:by|without) \(([^)]*)\)", expr) for label in group.split(",")}
                       used |= set(re.findall(r"([a-z_]+)=~?\"", expr))
@@ -315,9 +320,70 @@ jobs:
           raise SystemExit(1 if problems or not checked else 0)
           PY
 
+      # On the monitoring server Grafana is on the server's own network: its listen address keeps it on localhost, where the
+      # tunnel ends. An apply only sees that the container runs, not that a file was refused or a door is open
+      - name: Grafana loads every file and listens on localhost only
+        run: |
+          set -euo pipefail
+          files="$PWD/terraform/modules/observability/files/obs"
+          provisioning="$RUNNER_TEMP/provisioning"
+          mkdir -p "$provisioning/datasources" "$provisioning/dashboards"
+          cp "$files/grafana/dashboards.yaml" "$provisioning/dashboards/files.yaml"
+          # What Terraform fills in on the server
+          sed -e 's/${prometheus_port}/9090/' -e 's/${region}/eu-north-1/' "$files/grafana/datasources.yaml" > "$provisioning/datasources/files.yaml"
+          python3 - "$files/compose.yaml" > "$RUNNER_TEMP/grafana.env" <<'PY'
+          import re, sys
+          service = open(sys.argv[1]).read().split("\n  grafana:\n", 1)[1].split("\n  postgres-exporter:\n", 1)[0]
+          for name, value in re.findall(r"^      (GF_[A-Z_]+): (.+)$", service, re.MULTILINE):
+              value = value.strip('"').replace("${grafana_port}", "3000")
+              print(f"{name}={value}")
+          PY
+          if grep -rnF '${' "$provisioning" "$RUNNER_TEMP/grafana.env"; then echo "::error::a value that Terraform fills in is missing here"; exit 1; fi
+
+          ss -ltnH | awk '{print $4}' | sort -u > "$RUNNER_TEMP/before.txt"
+          docker run -d --name grafana --network host --env-file "$RUNNER_TEMP/grafana.env" \
+            -v "$provisioning:/etc/grafana/provisioning:ro" -v "$files/grafana:/var/lib/grafana/dashboards:ro" "$GRAFANA_IMAGE" > /dev/null
+          for _ in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:3000/api/health > /dev/null 2>&1; then break; fi
+            sleep 1
+          done
+
+          python3 - "$files/grafana" "$RUNNER_TEMP/before.txt" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import glob, json, subprocess, sys, time, urllib.request
+          def get(path):
+              return json.load(urllib.request.urlopen(f"http://127.0.0.1:3000/api/{path}"))
+          problems = []
+          wanted = {json.load(open(path))["uid"] for path in glob.glob(f"{sys.argv[1]}/*.json")}
+          for _ in range(30):  # the dashboards are read after the start
+              loaded = {d["uid"] for d in get("search?type=dash-db")}
+              if loaded == wanted:
+                  break
+              time.sleep(1)
+          if wanted != loaded:
+              problems.append(f"dashboards in Git {sorted(wanted)}, loaded {sorted(loaded)}")
+          sources = {s["uid"]: s for s in get("datasources")}
+          if set(sources) != {"prometheus", "cloudwatch"} or not all(s["readOnly"] for s in sources.values()):
+              problems.append(f"data sources: {sorted(sources)}")
+          health = get("datasources/uid/prometheus/health")  # through Grafana, with the provisioned address
+          if health["status"] != "OK":
+              problems.append(f"Grafana does not reach Prometheus: {health}")
+          # Without its plugin a panel only says "datasource not found"
+          plugin = get("plugins/cloudwatch/settings")["info"]["version"]
+          before = set(open(sys.argv[2]).read().split())
+          after = subprocess.run("ss -ltnH | awk '{print $4}'", shell=True, check=True, capture_output=True, text=True).stdout.split()
+          opened = sorted(set(after) - before)
+          if "127.0.0.1:3000" not in opened or [a for a in opened if not a.startswith(("127.0.0.1:", "[::1]:"))]:
+              problems.append(f"Grafana opened {opened}: only localhost is allowed")
+          print(f"- Grafana: {len(loaded)} dashboards, {len(sources)} data sources, CloudWatch plugin {plugin}, listens on {', '.join(opened)}")
+          for problem in problems:
+              print(f"::error::{problem}")
+          raise SystemExit(1 if problems else 0)
+          PY
+
       - name: Logs on failure
         if: failure()
         run: |
           tail -50 "$RUNNER_TEMP/app.log" || true
           docker logs prometheus 2>&1 | tail -50 || true
           docker logs postgres-exporter 2>&1 | tail -50 || true
+          docker logs grafana 2>&1 | tail -80 || true

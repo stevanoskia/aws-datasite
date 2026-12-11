@@ -1,8 +1,8 @@
 """The container files of the monitoring server and the app server's collector (terraform/modules/observability/files).
 
 What would hurt: a port open beyond the server, a container without memory limit taking the 2 GB server down,
-an image that changes under us, dashboards that query metrics the app does not have, or the database's password
-anywhere but in a file readable by the exporter only.
+an image that changes under us, dashboards that query metrics the app does not have, the database's password
+anywhere but in a file readable by the exporter only, or a dashboard that queries CloudWatch (paid per query) all day.
 """
 
 import json
@@ -61,7 +61,23 @@ def test_only_prometheus_is_reachable_from_other_servers():
 
 
 def test_grafana_listens_on_localhost_only():
-    assert published_ports(services(OBS)["grafana"]) == ["127.0.0.1:${grafana_port}:3000"]
+    # On the server's own network no port mapping keeps it there: Grafana's listen address is the only thing that does
+    grafana = services(OBS)["grafana"]
+    assert "    network_mode: host\n" in grafana and "ports:" not in grafana
+    assert "      GF_SERVER_HTTP_ADDR: 127.0.0.1\n" in grafana
+    assert '      GF_SERVER_HTTP_PORT: "${grafana_port}"\n' in grafana
+
+
+def test_only_grafana_gets_the_monitoring_server_s_credentials():
+    # A container on the server's own network reaches the instance's metadata, and with it the role's credentials;
+    # the others stay on the compose network, which the metadata service does not answer (hop limit 1)
+    for name, block in services(OBS).items():
+        assert ("network_mode:" in block) == (name == "grafana"), f"{name}: its network changed"
+
+
+def test_grafana_s_plugins_do_not_change_by_themselves():
+    # Left on, a start can bring other plugins than the pinned image had: the dashboards were written for those
+    assert '      GF_PLUGINS_PREINSTALL_AUTO_UPDATE: "false"\n' in services(OBS)["grafana"]
 
 
 def test_the_collector_opens_no_port():
@@ -127,30 +143,104 @@ def jobs_that_exist() -> set[str]:
     return jobs
 
 
+DASHBOARDS = {path.name: json.loads(path.read_text(encoding="utf-8")) for path in sorted((FILES / "obs/grafana").glob("*.json"))}
+
+
+def datasources() -> dict[str, str]:
+    """The provisioned data sources: the text of each one, by its uid."""
+    text = (FILES / "obs/grafana/datasources.yaml").read_text(encoding="utf-8")
+    blocks = re.split(r"^  - name: ", text, flags=re.MULTILINE)[1:]
+    return {re.search(r"^    uid: (\S+)$", block, re.MULTILINE).group(1): block for block in blocks}
+
+
+def panels(dashboard: dict) -> list[dict]:
+    """The panels that show data (a row is only a heading)."""
+    return [panel for panel in dashboard["panels"] if panel["type"] != "row"]
+
+
+def queries(kind: str):
+    """Every query of the dashboards that goes to the given data source: file, panel title, query."""
+    for name, dashboard in DASHBOARDS.items():
+        for panel in panels(dashboard):
+            if panel["datasource"]["uid"] == kind:
+                for target in panel["targets"]:
+                    yield name, panel["title"], target
+
+
 def test_dashboards_filter_only_on_jobs_that_exist():
     jobs = jobs_that_exist()
-    for path in (FILES / "obs/grafana").glob("*.json"):
-        for panel in json.loads(path.read_text(encoding="utf-8"))["panels"]:
-            for target in panel["targets"]:
-                for job in re.findall(r'job="([^"]+)"', target["expr"]):
-                    assert job in jobs, f"{path.name}, {panel['title']}: no job {job!r} arrives (jobs: {sorted(jobs)})"
+    for name, title, target in queries("prometheus"):
+        for job in re.findall(r'job="([^"]+)"', target["expr"]):
+            assert job in jobs, f"{name}, {title}: no job {job!r} arrives (jobs: {sorted(jobs)})"
 
 
-def test_dashboards_use_the_provisioned_datasource_and_the_app_s_metrics():
-    datasource_uid = re.search(r"^\s*uid: (\S+)$", (FILES / "obs/grafana/datasources.yaml").read_text(), re.MULTILINE).group(1)
-    observe = (ROOT / "app/shop/observe.py").read_text(encoding="utf-8")
-    defined = set(re.findall(r'(?:Counter|Histogram|Gauge)\(\s*"([a-z_]+)"', observe))
-    assert defined, "no metrics found in app/shop/observe.py"
+def test_dashboards_use_the_provisioned_datasources():
+    known = datasources()
+    for name, dashboard in DASHBOARDS.items():
+        for panel in panels(dashboard):
+            assert panel["datasource"]["uid"] in known, f"{name}: {panel['title']}"
+            assert f"    type: {panel['datasource']['type']}\n" in known[panel["datasource"]["uid"]], f"{name}: {panel['title']}"
+            assert panel["targets"], f"{name}: {panel['title']} asks for nothing"
 
-    for path in (FILES / "obs/grafana").glob("*.json"):
-        dashboard = json.loads(path.read_text(encoding="utf-8"))
-        for panel in dashboard["panels"]:
-            assert panel["datasource"]["uid"] == datasource_uid, f"{path.name}: {panel['title']}"
-            for target in panel["targets"]:
-                outside_values = re.sub(r'"[^"]*"', '""', target["expr"])  # a label value such as rolname "shop_owner" is no metric
-                for metric in re.findall(r"\b(shop_[a-z_]+)", outside_values):
-                    base = re.sub(r"_(total|bucket|sum|count)$", "", metric)
-                    assert base in defined, f"{path.name}: {metric} is not a metric of the app"
+
+def test_dashboards_use_the_app_s_metrics():
+    source = (ROOT / "app/shop/observe.py").read_text(encoding="utf-8") + (ROOT / "app/shop/database.py").read_text(encoding="utf-8")
+    defined = set(re.findall(r'(?:Counter|Histogram|Gauge|GaugeMetricFamily)\(\s*"([a-z_]+)"', source))
+    assert {"shop_errors", "shop_database_up"} <= defined, "the app's metrics were not found in its code"
+    for name, title, target in queries("prometheus"):
+        outside_values = re.sub(r'"[^"]*"', '""', target["expr"])  # a label value such as rolname "shop_owner" is no metric
+        for metric in re.findall(r"\b(shop_[a-z_]+)", outside_values):
+            base = re.sub(r"_(total|bucket|sum|count)$", "", metric)
+            assert base in defined, f"{name}, {title}: {metric} is not a metric of the app"
+
+
+# --- CloudWatch ----------------------------------------------------------------------------
+
+
+def test_grafana_s_datasources_hold_no_key_and_are_fixed():
+    known = datasources()
+    assert set(known) == {"prometheus", "cloudwatch"}
+    assert all("    editable: false\n" in block for block in known.values())
+    # Grafana is not on the compose network, where Prometheus has a name: it uses the port on the server itself
+    assert "    url: http://127.0.0.1:${prometheus_port}\n" in known["prometheus"]
+    # "default": the server's role, whose credentials change by themselves. No key may ever be written here
+    assert "      authType: default\n" in known["cloudwatch"] and "      defaultRegion: ${region}\n" in known["cloudwatch"]
+    for word in ("secureJsonData", "accessKey", "secretKey", "assumeRoleArn", "password"):
+        assert word.lower() not in (FILES / "obs/grafana/datasources.yaml").read_text(encoding="utf-8").lower(), word
+
+
+# What RDS reports for this instance (aws cloudwatch list-metrics). A wrong name gives an empty panel, not an error
+RDS_METRICS = {
+    "CPUUtilization", "CPUCreditBalance", "CPUCreditUsage", "CPUSurplusCreditBalance", "CPUSurplusCreditsCharged",
+    "FreeableMemory", "SwapUsage", "FreeStorageSpace", "DatabaseConnections", "DiskQueueDepth",
+    "EBSByteBalance%", "EBSIOBalance%", "ReadThroughput", "WriteThroughput", "ReadIOPS", "WriteIOPS", "ReadLatency", "WriteLatency",
+}  # fmt: skip
+
+
+def test_cloudwatch_metrics_are_those_of_the_database_instance():
+    main = (ROOT / "terraform/modules/rds-postgres/main.tf").read_text(encoding="utf-8")
+    assert 'identifier  = "${var.name_prefix}-db"' in main
+    metrics = [query for query in queries("cloudwatch") if query[2]["queryMode"] == "Metrics"]
+    assert metrics, "no dashboard shows the database instance"
+    for name, title, target in metrics:
+        where = f"{name}, {title}"
+        assert target["namespace"] == "AWS/RDS" and target["region"] == "default", where
+        assert target["dimensions"] == {"DBInstanceIdentifier": "aws-datasite-db"} and target["matchExact"] is True, where
+        assert target["metricName"] in RDS_METRICS, f"{where}: RDS has no metric {target['metricName']}"
+        assert target["statistic"] in ("Average", "Minimum", "Maximum", "Sum"), where
+        assert int(target["period"]) >= 60, f"{where}: RDS reports once a minute at most"
+
+
+def test_a_dashboard_that_queries_cloudwatch_does_not_refresh_all_day():
+    # Every metric request and every log search costs money, and an open browser tab repeats them
+    for name, dashboard in DASHBOARDS.items():
+        modes = {t["queryMode"] for p in panels(dashboard) if p["datasource"]["uid"] == "cloudwatch" for t in p["targets"]}
+        if "Logs" in modes:
+            assert dashboard["refresh"] == "", f"{name}: log searches must only run when somebody opens or reloads it"
+        elif modes:
+            number, unit = re.fullmatch(r"(\d+)(s|m|h)", dashboard["refresh"]).groups()
+            assert int(number) * {"s": 1, "m": 60, "h": 3600}[unit] >= 300, f"{name}: not more often than every 5 minutes"
+    assert any(p["datasource"]["uid"] == "cloudwatch" for d in DASHBOARDS.values() for p in panels(d))
 
 
 def test_every_changed_document_gets_a_new_association():

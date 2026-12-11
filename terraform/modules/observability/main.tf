@@ -3,9 +3,11 @@
 #   app server: Alloy ──scrapes──> app /metrics (localhost) and the server itself (CPU, memory, disk, network)
 #               Alloy, k6 ──remote write :9090──> monitoring server: Prometheus <── Grafana (localhost:3000, through the tunnel only)
 #   monitoring server: Prometheus ──scrapes──> postgres_exporter (same server) ──5432, TLS──> database (login shop_monitor)
+#                      Grafana ──reads──> CloudWatch (the database instance's metrics, the app's log, the database's log)
 #
 # Nothing on the monitoring server accepts a connection except Prometheus' port, and only from the app server's
 # security group. Grafana listens on the server's localhost: the SSM tunnel (operator role, company address) is its door.
+# It is the only container on the server's own network, and so the only one that gets the role's credentials.
 # The exporter opens no port; the database lets in the monitoring server's security group on 5432 (rule made here).
 #
 # The exporter's password is set outside Terraform (db/set_app_password.py --role shop_monitor), into a secret only
@@ -46,13 +48,15 @@ locals {
       login_dir     = local.login_dir
       monitor_login = var.monitor_login
     }))
-    "prometheus.yml"                                   = file("${path.module}/files/obs/prometheus.yml")
-    "grafana/provisioning/datasources/prometheus.yaml" = file("${path.module}/files/obs/grafana/datasources.yaml")
-    "grafana/provisioning/dashboards/files.yaml"       = file("${path.module}/files/obs/grafana/dashboards.yaml")
-    "grafana/dashboards/service.json"                  = file("${path.module}/files/obs/grafana/service.json")
-    "grafana/dashboards/host.json"                     = file("${path.module}/files/obs/grafana/host.json")
-    "grafana/dashboards/loadtest.json"                 = file("${path.module}/files/obs/grafana/loadtest.json")
-    "grafana/dashboards/database.json"                 = file("${path.module}/files/obs/grafana/database.json")
+    "prometheus.yml"                              = file("${path.module}/files/obs/prometheus.yml")
+    "grafana/provisioning/datasources/files.yaml" = templatefile("${path.module}/files/obs/grafana/datasources.yaml", local.values)
+    "grafana/provisioning/dashboards/files.yaml"  = file("${path.module}/files/obs/grafana/dashboards.yaml")
+    "grafana/dashboards/service.json"             = file("${path.module}/files/obs/grafana/service.json")
+    "grafana/dashboards/host.json"                = file("${path.module}/files/obs/grafana/host.json")
+    "grafana/dashboards/loadtest.json"            = file("${path.module}/files/obs/grafana/loadtest.json")
+    "grafana/dashboards/database.json"            = file("${path.module}/files/obs/grafana/database.json")
+    "grafana/dashboards/dblog.json"               = file("${path.module}/files/obs/grafana/dblog.json")
+    "grafana/dashboards/errors.json"              = file("${path.module}/files/obs/grafana/errors.json")
   }
 
   app_compose = templatefile("${path.module}/files/app/compose.yaml", merge(local.values, {
@@ -207,6 +211,40 @@ resource "aws_iam_role_policy" "read_db_address" {
       Action   = "ssm:GetParameter"
       Resource = "arn:aws:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter${var.db_address_parameter}"
     }]
+  })
+}
+
+# Grafana reads CloudWatch with this server's role: metrics, and the lines of the given log groups only
+resource "aws_iam_role_policy" "grafana_cloudwatch" {
+  name = "grafana-read-cloudwatch"
+  role = module.host.role_name
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "ReadMetrics"
+        Effect   = "Allow"
+        Action   = ["cloudwatch:GetMetricData", "cloudwatch:ListMetrics"]
+        Resource = "*" # these actions can't be limited to a namespace or an instance
+      },
+      {
+        Sid    = "ReadTheseLogGroups"
+        Effect = "Allow"
+        Action = ["logs:StartQuery", "logs:GetLogGroupFields", "logs:GetLogEvents"]
+        # The group itself (searches) and its streams (the lines around one line)
+        Resource = flatten([for name in var.grafana_log_groups : [
+          "arn:aws:logs:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:log-group:${name}",
+          "arn:aws:logs:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:log-group:${name}:*",
+        ]])
+      },
+      {
+        Sid      = "FollowItsSearches"
+        Effect   = "Allow"
+        Action   = ["logs:GetQueryResults", "logs:StopQuery", "logs:DescribeLogGroups"]
+        Resource = "*" # a search is known by its random ID only; DescribeLogGroups gives names, no lines
+      },
+    ]
   })
 }
 

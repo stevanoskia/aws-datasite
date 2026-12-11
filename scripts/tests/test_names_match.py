@@ -1,5 +1,6 @@
 """Names that several stacks and pipelines must agree on, and that AWS must accept. Two applies failed on these."""
 
+import json
 import re
 from pathlib import Path
 
@@ -44,6 +45,28 @@ def log_groups_of(file: str) -> set[str]:
 def test_the_collector_logs_into_a_group_that_30_app_makes():
     # 30-app owns the app server's rights; a group it doesn't make can't be written: the containers would not start
     assert value("terraform/live/40-observability/main.tf", "agents_log_group") in log_groups_of("terraform/live/30-app/main.tf")
+
+
+def test_grafana_may_read_exactly_the_groups_its_dashboards_search():
+    # A group that is missing here gives a panel "access denied"; one that is too many gives Grafana lines nobody asked for
+    variables = (ROOT / "terraform/live/40-observability/variables.tf").read_text(encoding="utf-8")
+    project = re.search(r'variable "project" \{.*?default\s*=\s*"([^"]+)"', variables, re.DOTALL).group(1)
+    live = (ROOT / "terraform/live/40-observability/main.tf").read_text(encoding="utf-8")
+    allowed = re.search(r"grafana_log_groups\s*=\s*\[(.*?)\]", live, re.DOTALL).group(1)
+    allowed = {name.replace("${var.project}", project) for name in re.findall(r'"([^"]+)"', allowed)}
+
+    searched = set()
+    for path in (ROOT / "terraform/modules/observability/files/obs/grafana").glob("*.json"):
+        for panel in json.loads(path.read_text(encoding="utf-8"))["panels"]:
+            for target in panel.get("targets", []):
+                searched |= {group["name"] for group in target.get("logGroups", [])}
+    assert searched == allowed
+
+    # ... and each of them exists: 30-app makes the app's, the database module makes the one RDS writes to
+    database = (ROOT / "terraform/modules/rds-postgres/main.tf").read_text(encoding="utf-8")
+    assert 'name              = "/aws/rds/instance/${local.identifier}/${each.key}"' in database
+    assert allowed == {"/datasite/app", f"/aws/rds/instance/{project}-db/postgresql"}
+    assert "/datasite/app" in log_groups_of("terraform/live/30-app/main.tf")
 
 
 def test_no_ssm_name_is_reserved_by_aws():

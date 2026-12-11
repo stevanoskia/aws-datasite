@@ -1,0 +1,867 @@
+{
+  "uid": "errors",
+  "title": "Errors",
+  "description": "Errors of the app, what could have caused them in the database, and the failed requests in the log",
+  "tags": [
+    "aws-datasite"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 41,
+  "version": 1,
+  "editable": false,
+  "graphTooltip": 1,
+  "refresh": "",
+  "time": {
+    "from": "now-3h",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "request_id",
+        "label": "Request ID",
+        "type": "textbox",
+        "query": "",
+        "current": {
+          "text": "",
+          "value": ""
+        },
+        "options": [
+          {
+            "text": "",
+            "value": "",
+            "selected": true
+          }
+        ],
+        "hide": 0
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "What users got",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Error answers per minute, by kind",
+      "description": "Kinds as in the answers and in the log (app/shop/errors.py). The first error of a kind after a start of the app is missing here (a counter needs two values); the list below has it.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 30,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "60 * sum by (kind) (rate(shop_errors_total[2m]))",
+          "legendFormat": "{{kind}}"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Error answers per minute, by route",
+      "description": "The same errors, by the address pattern that was asked for.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 1,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 30,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "60 * sum by (route) (rate(shop_errors_total[2m]))",
+          "legendFormat": "{{route}}"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 4,
+      "type": "row",
+      "title": "What could be the cause (same time axis)",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 5,
+      "type": "state-timeline",
+      "title": "Database reachable",
+      "description": "From the app (its last attempt to open a connection) and from the monitoring server (the exporter's last login).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 10,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "1": {
+                  "text": "yes",
+                  "color": "green"
+                },
+                "0": {
+                  "text": "no",
+                  "color": "red"
+                }
+              }
+            }
+          ],
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          },
+          "custom": {
+            "lineWidth": 0,
+            "fillOpacity": 70
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "min(shop_database_up)",
+          "legendFormat": "from the app"
+        },
+        {
+          "refId": "B",
+          "expr": "min(pg_up{job=\"postgres\"})",
+          "legendFormat": "from the monitoring server"
+        }
+      ],
+      "options": {
+        "showValue": "auto",
+        "mergeValues": true,
+        "rowHeight": 0.8,
+        "legend": {
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single"
+        }
+      }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Failed connection attempts of the app per minute",
+      "description": "The app's pool trying to open a connection, by the reason it failed.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 10,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 30,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "60 * sum by (kind) (rate(shop_db_connect_failures_total[2m]))",
+          "legendFormat": "{{kind}}"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Connections of the app's pool",
+      "description": "At most 4. Requests waiting means all of them are busy: slow statements hold them.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 10,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(shop_db_pool_connections{state=\"in_use\"})",
+          "legendFormat": "in use"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(shop_db_pool_connections{state=\"free\"})",
+          "legendFormat": "free"
+        },
+        {
+          "refId": "C",
+          "expr": "sum(shop_db_pool_requests_waiting)",
+          "legendFormat": "requests waiting"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Memory of the database server: free, and swapped out",
+      "description": "Little free memory with swap growing is what came before both crashes of the database: about 160 to 180 MB swapped out.",
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "cloudwatch"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 18,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryMode": "Metrics",
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "id": "",
+          "region": "default",
+          "namespace": "AWS/RDS",
+          "metricName": "FreeableMemory",
+          "dimensions": {
+            "DBInstanceIdentifier": "aws-datasite-db"
+          },
+          "matchExact": true,
+          "statistic": "Average",
+          "period": "60",
+          "expression": "",
+          "sqlExpression": "",
+          "label": "free"
+        },
+        {
+          "refId": "B",
+          "queryMode": "Metrics",
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "id": "",
+          "region": "default",
+          "namespace": "AWS/RDS",
+          "metricName": "SwapUsage",
+          "dimensions": {
+            "DBInstanceIdentifier": "aws-datasite-db"
+          },
+          "matchExact": true,
+          "statistic": "Average",
+          "period": "60",
+          "expression": "",
+          "sqlExpression": "",
+          "label": "swapped out"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Disk burst left",
+      "description": "The small instance may read and write faster than its base rate only until this allowance is used up. At 0 % every statement that reads from disk waits. Reported every 5 minutes.",
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "cloudwatch"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 18,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10
+          },
+          "min": 0,
+          "max": 100
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryMode": "Metrics",
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "id": "",
+          "region": "default",
+          "namespace": "AWS/RDS",
+          "metricName": "EBSByteBalance%",
+          "dimensions": {
+            "DBInstanceIdentifier": "aws-datasite-db"
+          },
+          "matchExact": true,
+          "statistic": "Average",
+          "period": "300",
+          "expression": "",
+          "sqlExpression": "",
+          "label": "bytes"
+        },
+        {
+          "refId": "B",
+          "queryMode": "Metrics",
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "id": "",
+          "region": "default",
+          "namespace": "AWS/RDS",
+          "metricName": "EBSIOBalance%",
+          "dimensions": {
+            "DBInstanceIdentifier": "aws-datasite-db"
+          },
+          "matchExact": true,
+          "statistic": "Average",
+          "period": "300",
+          "expression": "",
+          "sqlExpression": "",
+          "label": "operations"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Read from disk",
+      "description": "Many statements reading whole tables show up here first.",
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "cloudwatch"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 18,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryMode": "Metrics",
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "id": "",
+          "region": "default",
+          "namespace": "AWS/RDS",
+          "metricName": "ReadThroughput",
+          "dimensions": {
+            "DBInstanceIdentifier": "aws-datasite-db"
+          },
+          "matchExact": true,
+          "statistic": "Average",
+          "period": "60",
+          "expression": "",
+          "sqlExpression": "",
+          "label": "read"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Statements stopped and logins refused by the database, per 5 minutes",
+      "description": "From the database's log, by its error code. No bars: none happened.",
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "cloudwatch"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 26,
+        "w": 24,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 0,
+            "fillOpacity": 80,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryMode": "Logs",
+          "logsMode": "Insights",
+          "queryLanguage": "CWLI",
+          "id": "",
+          "region": "default",
+          "logGroups": [
+            {
+              "name": "/aws/rds/instance/aws-datasite-db/postgresql",
+              "arn": ""
+            }
+          ],
+          "expression": "parse @message /^\\S+ \\S+ UTC:[^:]*:(?<login>[^@:]*)@[^:]*:\\[\\d+\\]:\\d+:(?<sqlstate>[0-9A-Z]{5}):\\S+ \\S+ UTC:[^:]*:\\d+:[0-9a-f]+\\.[0-9a-f]+:(?<app>.*?):?(?<severity>LOG|INFO|NOTICE|WARNING|ERROR|FATAL|PANIC|STATEMENT|DETAIL|HINT|CONTEXT|QUERY):\\s+(?<text>.*)/ | filter (sqlstate = \"57014\" and severity = \"ERROR\") or (sqlstate in [\"28P01\", \"28000\", \"53300\"] and severity = \"FATAL\") | stats count(*) as lines by sqlstate, bin(5m)",
+          "statsGroups": [
+            "sqlstate"
+          ]
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "transformations": [
+        {
+          "id": "renameByRegex",
+          "options": {
+            "regex": "^57014.*",
+            "renamePattern": "statement stopped (timeout)"
+          }
+        },
+        {
+          "id": "renameByRegex",
+          "options": {
+            "regex": "^28P01.*",
+            "renamePattern": "wrong password"
+          }
+        },
+        {
+          "id": "renameByRegex",
+          "options": {
+            "regex": "^28000.*",
+            "renamePattern": "login not allowed"
+          }
+        },
+        {
+          "id": "renameByRegex",
+          "options": {
+            "regex": "^53300.*",
+            "renamePattern": "too many connections"
+          }
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "row",
+      "title": "The failed requests themselves (the app's log)",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 33,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 13,
+      "type": "table",
+      "title": "Latest requests the app could not answer (5xx)",
+      "description": "Newest first, at most 100 of the chosen time. Copy a request ID into the box at the top to see everything the app wrote about it.",
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "cloudwatch"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 34,
+        "w": 24,
+        "h": 10
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "duration"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "ms"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "in the database"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "ms"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "waited for a connection"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "ms"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Time"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 190
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "status"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 80
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "method"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 90
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryMode": "Logs",
+          "logsMode": "Insights",
+          "queryLanguage": "CWLI",
+          "id": "",
+          "region": "default",
+          "logGroups": [
+            {
+              "name": "/datasite/app",
+              "arn": ""
+            }
+          ],
+          "expression": "filter message = \"request\" and status >= 500 | display @timestamp, status, error, method, route, duration_ms, db_ms, pool_wait_ms, request_id | sort @timestamp desc | limit 100",
+          "statsGroups": []
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "Time",
+            "desc": true
+          }
+        ]
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "__log__grafana_internal__": true,
+              "__logstream__grafana_internal__": true
+            },
+            "indexByName": {},
+            "renameByName": {
+              "duration_ms": "duration",
+              "db_ms": "in the database",
+              "pool_wait_ms": "waited for a connection",
+              "request_id": "request ID"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "logs",
+      "title": "Everything the app wrote about one request",
+      "description": "For the request ID typed at the top (every answer carries it: header x-request-id, and in an error's body). The request must be inside the chosen time.",
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "cloudwatch"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 44,
+        "w": 24,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryMode": "Logs",
+          "logsMode": "Insights",
+          "queryLanguage": "CWLI",
+          "id": "",
+          "region": "default",
+          "logGroups": [
+            {
+              "name": "/datasite/app",
+              "arn": ""
+            }
+          ],
+          "expression": "filter request_id = \"$request_id\" | fields @timestamp, @message | sort @timestamp desc | limit 50",
+          "statsGroups": []
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "showCommonLabels": false,
+        "wrapLogMessage": true,
+        "prettifyLogMessage": false,
+        "enableLogDetails": true,
+        "dedupStrategy": "none",
+        "sortOrder": "Descending"
+      }
+    }
+  ]
+}

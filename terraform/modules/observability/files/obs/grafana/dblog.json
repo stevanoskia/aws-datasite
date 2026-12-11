@@ -1,0 +1,666 @@
+{
+  "uid": "dblog",
+  "title": "Database log",
+  "description": "What PostgreSQL wrote into its log: errors, slow statements with plans, logins (CloudWatch Logs)",
+  "tags": [
+    "aws-datasite"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 41,
+  "version": 1,
+  "editable": false,
+  "graphTooltip": 1,
+  "refresh": "",
+  "time": {
+    "from": "now-3h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Warnings and errors per 5 minutes",
+      "description": "The routine lines (logins, checkpoints) are left out. FATAL ends one connection, PANIC the whole server.",
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "cloudwatch"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 0,
+            "fillOpacity": 80,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryMode": "Logs",
+          "logsMode": "Insights",
+          "queryLanguage": "CWLI",
+          "id": "",
+          "region": "default",
+          "logGroups": [
+            {
+              "name": "/aws/rds/instance/aws-datasite-db/postgresql",
+              "arn": ""
+            }
+          ],
+          "expression": "parse @message /^\\S+ \\S+ UTC:[^:]*:(?<login>[^@:]*)@[^:]*:\\[\\d+\\]:\\d+:(?<sqlstate>[0-9A-Z]{5}):\\S+ \\S+ UTC:[^:]*:\\d+:[0-9a-f]+\\.[0-9a-f]+:(?<app>.*?):?(?<severity>LOG|INFO|NOTICE|WARNING|ERROR|FATAL|PANIC|STATEMENT|DETAIL|HINT|CONTEXT|QUERY):\\s+(?<text>.*)/ | filter severity in [\"WARNING\", \"ERROR\", \"FATAL\", \"PANIC\"] | stats count(*) as lines by severity, bin(5m)",
+          "statsGroups": [
+            "severity"
+          ]
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 2,
+      "type": "table",
+      "title": "Warnings and errors by code",
+      "description": "SQLSTATE codes of PostgreSQL. Normal at every morning start: 57P01 and 57P03 (RDS restarts the database once).",
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "cloudwatch"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "code"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 80
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "severity"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 90
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "times"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 80
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "last seen"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 190
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryMode": "Logs",
+          "logsMode": "Insights",
+          "queryLanguage": "CWLI",
+          "id": "",
+          "region": "default",
+          "logGroups": [
+            {
+              "name": "/aws/rds/instance/aws-datasite-db/postgresql",
+              "arn": ""
+            }
+          ],
+          "expression": "parse @message /^\\S+ \\S+ UTC:[^:]*:(?<login>[^@:]*)@[^:]*:\\[\\d+\\]:\\d+:(?<sqlstate>[0-9A-Z]{5}):\\S+ \\S+ UTC:[^:]*:\\d+:[0-9a-f]+\\.[0-9a-f]+:(?<app>.*?):?(?<severity>LOG|INFO|NOTICE|WARNING|ERROR|FATAL|PANIC|STATEMENT|DETAIL|HINT|CONTEXT|QUERY):\\s+(?<text>.*)/ | filter severity in [\"WARNING\", \"ERROR\", \"FATAL\", \"PANIC\"] | stats count(*) as times, max(@timestamp) as last_seen, latest(text) as latest_message by sqlstate, severity | sort times desc | limit 50",
+          "statsGroups": []
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "times",
+            "desc": true
+          }
+        ]
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "__log__grafana_internal__": true,
+              "__logstream__grafana_internal__": true
+            },
+            "indexByName": {},
+            "renameByName": {
+              "sqlstate": "code",
+              "last_seen": "last seen",
+              "latest_message": "latest message"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "table",
+      "title": "Slow statements, by name",
+      "description": "Statements above 500 ms. The app names its statements in a comment (app/shop/sql.py); without a name: typed by a person or run by a tool.",
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "cloudwatch"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "average"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "ms"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "slowest"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "ms"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryMode": "Logs",
+          "logsMode": "Insights",
+          "queryLanguage": "CWLI",
+          "id": "",
+          "region": "default",
+          "logGroups": [
+            {
+              "name": "/aws/rds/instance/aws-datasite-db/postgresql",
+              "arn": ""
+            }
+          ],
+          "expression": "parse @message /^\\S+ \\S+ UTC:[^:]*:(?<login>[^@:]*)@[^:]*:\\[\\d+\\]:\\d+:(?<sqlstate>[0-9A-Z]{5}):\\S+ \\S+ UTC:[^:]*:\\d+:[0-9a-f]+\\.[0-9a-f]+:(?<app>.*?):?(?<severity>LOG|INFO|NOTICE|WARNING|ERROR|FATAL|PANIC|STATEMENT|DETAIL|HINT|CONTEXT|QUERY):\\s+(?<text>.*)/ | parse @message /duration: (?<ms>[\\d.]+) ms  plan:\\s+Query Text: (?:\\/\\* (?<statement>\\w+) \\*\\/)?/ | filter ispresent(ms) | stats count(*) as times, avg(ms) as average_ms, max(ms) as slowest_ms by statement, login | sort times desc | limit 50",
+          "statsGroups": []
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "times",
+            "desc": true
+          }
+        ]
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "__log__grafana_internal__": true,
+              "__logstream__grafana_internal__": true
+            },
+            "indexByName": {},
+            "renameByName": {
+              "average_ms": "average",
+              "slowest_ms": "slowest"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "table",
+      "title": "Logins, by login and program",
+      "description": "Successful logins and how long each took to set up, TLS included. The exporter logs in anew for every scrape (every 30 s).",
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "cloudwatch"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "average"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "ms"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "slowest"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "ms"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryMode": "Logs",
+          "logsMode": "Insights",
+          "queryLanguage": "CWLI",
+          "id": "",
+          "region": "default",
+          "logGroups": [
+            {
+              "name": "/aws/rds/instance/aws-datasite-db/postgresql",
+              "arn": ""
+            }
+          ],
+          "expression": "parse @message /^\\S+ \\S+ UTC:[^:]*:(?<login>[^@:]*)@[^:]*:\\[\\d+\\]:\\d+:(?<sqlstate>[0-9A-Z]{5}):\\S+ \\S+ UTC:[^:]*:\\d+:[0-9a-f]+\\.[0-9a-f]+:(?<app>.*?):?(?<severity>LOG|INFO|NOTICE|WARNING|ERROR|FATAL|PANIC|STATEMENT|DETAIL|HINT|CONTEXT|QUERY):\\s+(?<text>.*)/ | parse @message /connection ready: setup total=(?<ms>[\\d.]+) ms/ | filter ispresent(ms) | stats count(*) as logins, avg(ms) as average_ms, max(ms) as slowest_ms by login, app | sort logins desc | limit 50",
+          "statsGroups": []
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "logins",
+            "desc": true
+          }
+        ]
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "__log__grafana_internal__": true,
+              "__logstream__grafana_internal__": true
+            },
+            "indexByName": {},
+            "renameByName": {
+              "app": "program",
+              "average_ms": "average",
+              "slowest_ms": "slowest"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "table",
+      "title": "Statements stopped before they finished",
+      "description": "By a timeout (the app's is 30 s) or by a person. Code 57014.",
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "cloudwatch"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 17,
+        "w": 12,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Time"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 190
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "login"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "program"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryMode": "Logs",
+          "logsMode": "Insights",
+          "queryLanguage": "CWLI",
+          "id": "",
+          "region": "default",
+          "logGroups": [
+            {
+              "name": "/aws/rds/instance/aws-datasite-db/postgresql",
+              "arn": ""
+            }
+          ],
+          "expression": "parse @message /^\\S+ \\S+ UTC:[^:]*:(?<login>[^@:]*)@[^:]*:\\[\\d+\\]:\\d+:(?<sqlstate>[0-9A-Z]{5}):\\S+ \\S+ UTC:[^:]*:\\d+:[0-9a-f]+\\.[0-9a-f]+:(?<app>.*?):?(?<severity>LOG|INFO|NOTICE|WARNING|ERROR|FATAL|PANIC|STATEMENT|DETAIL|HINT|CONTEXT|QUERY):\\s+(?<text>.*)/ | filter sqlstate = \"57014\" and severity = \"STATEMENT\" | display @timestamp, login, app, text | sort @timestamp desc | limit 100",
+          "statsGroups": []
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "Time",
+            "desc": true
+          }
+        ]
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "__log__grafana_internal__": true,
+              "__logstream__grafana_internal__": true
+            },
+            "indexByName": {},
+            "renameByName": {
+              "app": "program",
+              "text": "statement"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "table",
+      "title": "Refused logins",
+      "description": "Wrong password (28P01), login or address not allowed (28000), unknown database (3D000), no connection left (53300).",
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "cloudwatch"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 17,
+        "w": 12,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Time"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 190
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "login"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "code"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 80
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryMode": "Logs",
+          "logsMode": "Insights",
+          "queryLanguage": "CWLI",
+          "id": "",
+          "region": "default",
+          "logGroups": [
+            {
+              "name": "/aws/rds/instance/aws-datasite-db/postgresql",
+              "arn": ""
+            }
+          ],
+          "expression": "parse @message /^\\S+ \\S+ UTC:[^:]*:(?<login>[^@:]*)@[^:]*:\\[\\d+\\]:\\d+:(?<sqlstate>[0-9A-Z]{5}):\\S+ \\S+ UTC:[^:]*:\\d+:[0-9a-f]+\\.[0-9a-f]+:(?<app>.*?):?(?<severity>LOG|INFO|NOTICE|WARNING|ERROR|FATAL|PANIC|STATEMENT|DETAIL|HINT|CONTEXT|QUERY):\\s+(?<text>.*)/ | filter severity = \"FATAL\" and sqlstate in [\"28P01\", \"28000\", \"3D000\", \"53300\"] | display @timestamp, login, sqlstate, text | sort @timestamp desc | limit 100",
+          "statsGroups": []
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "Time",
+            "desc": true
+          }
+        ]
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "__log__grafana_internal__": true,
+              "__logstream__grafana_internal__": true
+            },
+            "indexByName": {},
+            "renameByName": {
+              "sqlstate": "code",
+              "text": "message"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "logs",
+      "title": "Latest slow statements, with their plans",
+      "description": "Newest first, at most 50. The plan is the one PostgreSQL chose, with its estimates (auto_explain).",
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "cloudwatch"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 26,
+        "w": 24,
+        "h": 14
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryMode": "Logs",
+          "logsMode": "Insights",
+          "queryLanguage": "CWLI",
+          "id": "",
+          "region": "default",
+          "logGroups": [
+            {
+              "name": "/aws/rds/instance/aws-datasite-db/postgresql",
+              "arn": ""
+            }
+          ],
+          "expression": "filter @message like /LOG:\\s+duration: [\\d.]+ ms  plan:/ | fields @timestamp, @message | sort @timestamp desc | limit 50",
+          "statsGroups": []
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "showCommonLabels": false,
+        "wrapLogMessage": true,
+        "prettifyLogMessage": false,
+        "enableLogDetails": true,
+        "dedupStrategy": "none",
+        "sortOrder": "Descending"
+      }
+    }
+  ]
+}

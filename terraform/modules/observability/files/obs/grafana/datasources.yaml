@@ -1,12 +1,25 @@
 apiVersion: 1
 
 datasources:
+  # By the server's own port: Grafana is on the server's network (compose.yaml), where "prometheus" is no known name
   - name: Prometheus
     uid: prometheus
     type: prometheus
     access: proxy
-    url: http://prometheus:9090
+    url: http://127.0.0.1:${prometheus_port}
     isDefault: true
     editable: false
     jsonData:
       timeInterval: 15s
+
+  # The database instance's metrics, the app's log and the database's log. No key: "default" takes the credentials of the
+  # server's role, which may read these only (aws_iam_role_policy.grafana_cloudwatch)
+  - name: CloudWatch
+    uid: cloudwatch
+    type: cloudwatch
+    access: proxy
+    editable: false
+    jsonData:
+      authType: default
+      defaultRegion: ${region}
+      logsTimeout: 2m # a log search that takes longer is given up

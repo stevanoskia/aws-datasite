@@ -31,12 +31,16 @@ services:
         <<: *log-options
         awslogs-stream: prometheus
 
+  # On the server's own network: only there does the metadata service give out the role's credentials (hop limit 1),
+  # which Grafana needs to read CloudWatch. The other containers stay on the compose network and can't get them.
+  # Its listen address is all that keeps it on this server: it is reached through the SSM tunnel
   grafana:
     image: ${images.grafana}
     depends_on: [prometheus]
-    ports:
-      - "127.0.0.1:${grafana_port}:3000" # this server only: reached through the SSM tunnel
+    network_mode: host
     environment:
+      GF_SERVER_HTTP_ADDR: 127.0.0.1
+      GF_SERVER_HTTP_PORT: "${grafana_port}"
       # The tunnel is the door (operator role, company address); Grafana's own login would add a second password
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
@@ -45,6 +49,8 @@ services:
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
       GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
       GF_NEWS_NEWS_FEED_ENABLED: "false"
+      # Else Grafana replaces its data source plugins with newer ones from the internet at any start, despite the pinned image
+      GF_PLUGINS_PREINSTALL_AUTO_UPDATE: "false"
     volumes:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
       - ./grafana/dashboards:/var/lib/grafana/dashboards:ro

@@ -1,7 +1,7 @@
 {
   "uid": "database",
   "title": "Database",
-  "description": "Connections of the PostgreSQL database: who holds them, in which state, against the limits (postgres_exporter on the monitoring server)",
+  "description": "Connections of the PostgreSQL database (postgres_exporter on the monitoring server), and the instance it runs on (CloudWatch)",
   "tags": [
     "aws-datasite"
   ],
@@ -9,7 +9,7 @@
   "schemaVersion": 41,
   "version": 1,
   "editable": false,
-  "refresh": "30s",
+  "refresh": "5m",
   "time": {
     "from": "now-6h",
     "to": "now"
@@ -368,6 +368,522 @@
           "refId": "A",
           "expr": "max by (usename) (pg_stat_activity_max_tx_duration{job=\"postgres\",backend_type=\"client backend\"})",
           "legendFormat": "{{usename}}"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 9,
+      "type": "row",
+      "title": "The instance it runs on (CloudWatch)",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 21,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "CPU busy",
+      "description": "Of both virtual CPUs together.",
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "cloudwatch"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 22,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10
+          },
+          "min": 0,
+          "max": 100
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryMode": "Metrics",
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "id": "",
+          "region": "default",
+          "namespace": "AWS/RDS",
+          "metricName": "CPUUtilization",
+          "dimensions": {
+            "DBInstanceIdentifier": "aws-datasite-db"
+          },
+          "matchExact": true,
+          "statistic": "Average",
+          "period": "60",
+          "expression": "",
+          "sqlExpression": "",
+          "label": "busy"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "CPU credits",
+      "description": "Left: saved up while the CPU is below its base rate; starts at 0 every morning. Borrowed: used beyond that; it is charged only if it isn't earned back. Reported every 5 minutes.",
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "cloudwatch"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 22,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryMode": "Metrics",
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "id": "",
+          "region": "default",
+          "namespace": "AWS/RDS",
+          "metricName": "CPUCreditBalance",
+          "dimensions": {
+            "DBInstanceIdentifier": "aws-datasite-db"
+          },
+          "matchExact": true,
+          "statistic": "Average",
+          "period": "300",
+          "expression": "",
+          "sqlExpression": "",
+          "label": "left"
+        },
+        {
+          "refId": "B",
+          "queryMode": "Metrics",
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "id": "",
+          "region": "default",
+          "namespace": "AWS/RDS",
+          "metricName": "CPUSurplusCreditBalance",
+          "dimensions": {
+            "DBInstanceIdentifier": "aws-datasite-db"
+          },
+          "matchExact": true,
+          "statistic": "Average",
+          "period": "300",
+          "expression": "",
+          "sqlExpression": "",
+          "label": "borrowed"
+        },
+        {
+          "refId": "C",
+          "queryMode": "Metrics",
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "id": "",
+          "region": "default",
+          "namespace": "AWS/RDS",
+          "metricName": "CPUSurplusCreditsCharged",
+          "dimensions": {
+            "DBInstanceIdentifier": "aws-datasite-db"
+          },
+          "matchExact": true,
+          "statistic": "Sum",
+          "period": "300",
+          "expression": "",
+          "sqlExpression": "",
+          "label": "charged"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Memory of the database server: free, and swapped out",
+      "description": "Little free memory with swap growing is what came before both crashes of the database: about 160 to 180 MB swapped out.",
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "cloudwatch"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 22,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryMode": "Metrics",
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "id": "",
+          "region": "default",
+          "namespace": "AWS/RDS",
+          "metricName": "FreeableMemory",
+          "dimensions": {
+            "DBInstanceIdentifier": "aws-datasite-db"
+          },
+          "matchExact": true,
+          "statistic": "Average",
+          "period": "60",
+          "expression": "",
+          "sqlExpression": "",
+          "label": "free"
+        },
+        {
+          "refId": "B",
+          "queryMode": "Metrics",
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "id": "",
+          "region": "default",
+          "namespace": "AWS/RDS",
+          "metricName": "SwapUsage",
+          "dimensions": {
+            "DBInstanceIdentifier": "aws-datasite-db"
+          },
+          "matchExact": true,
+          "statistic": "Average",
+          "period": "60",
+          "expression": "",
+          "sqlExpression": "",
+          "label": "swapped out"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Disk burst left",
+      "description": "The small instance may read and write faster than its base rate only until this allowance is used up. At 0 % every statement that reads from disk waits. Reported every 5 minutes.",
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "cloudwatch"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 30,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10
+          },
+          "min": 0,
+          "max": 100
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryMode": "Metrics",
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "id": "",
+          "region": "default",
+          "namespace": "AWS/RDS",
+          "metricName": "EBSByteBalance%",
+          "dimensions": {
+            "DBInstanceIdentifier": "aws-datasite-db"
+          },
+          "matchExact": true,
+          "statistic": "Average",
+          "period": "300",
+          "expression": "",
+          "sqlExpression": "",
+          "label": "bytes"
+        },
+        {
+          "refId": "B",
+          "queryMode": "Metrics",
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "id": "",
+          "region": "default",
+          "namespace": "AWS/RDS",
+          "metricName": "EBSIOBalance%",
+          "dimensions": {
+            "DBInstanceIdentifier": "aws-datasite-db"
+          },
+          "matchExact": true,
+          "statistic": "Average",
+          "period": "300",
+          "expression": "",
+          "sqlExpression": "",
+          "label": "operations"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "Disk: read and written",
+      "description": "Per second.",
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "cloudwatch"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 30,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryMode": "Metrics",
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "id": "",
+          "region": "default",
+          "namespace": "AWS/RDS",
+          "metricName": "ReadThroughput",
+          "dimensions": {
+            "DBInstanceIdentifier": "aws-datasite-db"
+          },
+          "matchExact": true,
+          "statistic": "Average",
+          "period": "60",
+          "expression": "",
+          "sqlExpression": "",
+          "label": "read"
+        },
+        {
+          "refId": "B",
+          "queryMode": "Metrics",
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "id": "",
+          "region": "default",
+          "namespace": "AWS/RDS",
+          "metricName": "WriteThroughput",
+          "dimensions": {
+            "DBInstanceIdentifier": "aws-datasite-db"
+          },
+          "matchExact": true,
+          "statistic": "Average",
+          "period": "60",
+          "expression": "",
+          "sqlExpression": "",
+          "label": "written"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "Disk: requests waiting",
+      "description": "Reads and writes that the disk has not answered yet.",
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "cloudwatch"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 38,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryMode": "Metrics",
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "id": "",
+          "region": "default",
+          "namespace": "AWS/RDS",
+          "metricName": "DiskQueueDepth",
+          "dimensions": {
+            "DBInstanceIdentifier": "aws-datasite-db"
+          },
+          "matchExact": true,
+          "statistic": "Average",
+          "period": "60",
+          "expression": "",
+          "sqlExpression": "",
+          "label": "waiting"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "Free storage",
+      "description": "Of 20 GB. Storage can be enlarged, never shrunk.",
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "cloudwatch"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 38,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryMode": "Metrics",
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "id": "",
+          "region": "default",
+          "namespace": "AWS/RDS",
+          "metricName": "FreeStorageSpace",
+          "dimensions": {
+            "DBInstanceIdentifier": "aws-datasite-db"
+          },
+          "matchExact": true,
+          "statistic": "Minimum",
+          "period": "300",
+          "expression": "",
+          "sqlExpression": "",
+          "label": "free"
         }
       ],
       "options": {

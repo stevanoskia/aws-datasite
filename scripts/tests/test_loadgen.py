@@ -78,7 +78,8 @@ def test_the_full_data_set_is_assumed_unless_told_otherwise():
 def test_the_workflow_tests_with_the_images_and_flags_of_the_servers():
     workflow = (ROOT / ".github/workflows/loadgen.yml").read_text(encoding="utf-8")
     variables = (ROOT / "terraform/modules/observability/variables.tf").read_text(encoding="utf-8")
-    for name, key in (("PROMETHEUS_IMAGE", "prometheus"), ("K6_IMAGE", "k6"), ("POSTGRES_EXPORTER_IMAGE", "postgres_exporter")):
+    images = {"PROMETHEUS_IMAGE": "prometheus", "K6_IMAGE": "k6", "POSTGRES_EXPORTER_IMAGE": "postgres_exporter", "GRAFANA_IMAGE": "grafana"}
+    for name, key in images.items():
         tested = re.search(rf"^  {name}: (\S+)$", workflow, re.MULTILINE).group(1)
         used = re.search(rf'^    {key}\s+= "([^"]+)"$', variables, re.MULTILINE).group(1)
         assert tested == used, f"the workflow tests {tested}, the servers run {used}"
