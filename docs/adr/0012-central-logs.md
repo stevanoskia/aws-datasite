@@ -26,7 +26,7 @@
   CloudWatch offers; "forever" is refused), and for one role the right to create streams and add lines in that group, and
   nothing else: no reading, no deleting, no other group.
 - **Containers:** Docker's `awslogs` driver sends each container's output. The Docker daemon on the server writes it with the
-  server's role; the containers themselves still can't reach that role (hop limit 1, ADR-0004). Each container writes its
+  server's role, so a container needs no AWS rights of its own for it. Each container writes its
   own stream: the app one per start (`<commit>/<start time>`), the others one per service (`alloy`, `traffic`,
   `prometheus`, `grafana`). `docker logs` keeps working on the server, from Docker's local copy.
 - **Never waiting for CloudWatch:** `mode=non-blocking` with a 4 MB buffer. A slow or unreachable CloudWatch never holds a
@@ -34,6 +34,8 @@
 - **Deploy pre-flight:** before the running version is touched, the deploy starts a short container with the driver in
   blocking mode. If the server can't write to its group, that container can't start, and the deploy stops with exit
   code 12: nothing changed. The schema check and the migrations keep their output in the SSM command output.
+- **Read in Grafana:** the dashboards *Errors* and *Database log* search `/datasite/app` and the PostgreSQL group with Logs
+  Insights, next to the metrics ([ADR-0009](0009-metrics-prometheus-grafana.md)). The other groups are read in the AWS console or CLI.
 - **Database:** the export groups are made before the export is switched on. RDS writes into fixed names; without the
   groups it would make them itself and keep the lines forever. RDS still keeps its own files for 3 days.
 
@@ -104,6 +106,6 @@
   Insights doesn't, because it returns no lines dated before the group was created.
 
 ## Outcome and further improvements
-The output of every container and the database log leave the servers and are kept for a chosen time. Recommended next:
-Grafana's CloudWatch data source, to read the lines next to the metrics; alerts on log patterns, such as `FATAL` in the
-database log; an interface endpoint for CloudWatch Logs if traffic through the NAT instance becomes a concern.
+The output of every container and the database log leave the servers and are kept for a chosen time; the app's and the
+database's lines are searched in Grafana, next to the metrics. Recommended next: alerts on log patterns, such as `FATAL` in
+the database log; an interface endpoint for CloudWatch Logs if traffic through the NAT instance becomes a concern.

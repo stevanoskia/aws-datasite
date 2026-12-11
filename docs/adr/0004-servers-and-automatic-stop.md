@@ -7,7 +7,9 @@ must fit a fixed amount of credits. The account's Free plan allows only a few in
 ## Decision
 **App server:** one private `t4g.small` (ARM, 2 vCPU, 2 GB) with Amazon Linux, Docker and Docker Compose.
 - No public IP, no SSH key, no inbound rule; reached through SSM only (ADR-0003).
-- Encrypted disk. IMDSv2 only, with a hop limit of 1, so containers can't reach the server's AWS credentials.
+- Encrypted disk. IMDSv2 only, with a hop limit of 1: containers in a network of their own (the app, Prometheus, the database exporter)
+  can't reach the server's AWS credentials. Containers in the server's network (Alloy and the background traffic on the app server,
+  Grafana on the monitoring server) can.
 - IAM role with the SSM agent policy and the project's permissions boundary.
 - Docker Compose is downloaded in a pinned version and checked against a pinned SHA-256.
 

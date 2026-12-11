@@ -16,18 +16,19 @@ app server:  Alloy ── scrapes ──> app /metrics (localhost:8000) and the 
              Alloy ── remote write, port 9090 ──> monitoring server: Prometheus <── Grafana (localhost:3000)
              k6 ── OpenTelemetry (OTLP over HTTP), port 9090 ──┘
 monitoring:  Prometheus ── scrapes ──> postgres_exporter (same server) ── port 5432, TLS ──> database (login shop_monitor)
+             Grafana ── HTTPS, the server's role ──> CloudWatch: the database instance's metrics, the app's and the database's log
 laptop:      tunnel.ps1 grafana ── SSM port forwarding ──> Grafana
 ```
 
 - **Network:** the monitoring server's security group accepts port 9090 from the app server's group only; the app server's group
-  gets one outbound rule to it. Grafana is published on the monitoring server's localhost, so the only way to it is an SSM
+  gets one outbound rule to it. Grafana listens on the monitoring server's localhost, so the only way to it is an SSM
   session (operator role, company address). Alloy's status page also stays on localhost.
 - **Push, not scrape:** Prometheus runs with `--web.enable-remote-write-receiver` (Alloy) and `--web.enable-otlp-receiver`
   (k6, [ADR-0010](0010-traffic-generator.md)) and scrapes only itself. OpenTelemetry metrics may arrive up to 30 minutes
   out of order (`out_of_order_time_window`, as the Prometheus guide recommends). The app keeps
   listening on localhost, and the monitoring server needs no route to the app server. When the monitoring server is down,
   Alloy keeps the samples in its write-ahead log and sends them later.
-- **Configuration from Git:** the compose files, `prometheus.yml`, Grafana's data source and the dashboards are in
+- **Configuration from Git:** the compose files, `prometheus.yml`, Grafana's data sources and the dashboards are in
   [`modules/observability/files`](../../terraform/modules/observability/files). Terraform writes them into two SSM documents
   (`datasite-obs-stack`, `datasite-app-stack`); an SSM association runs each document on its server, and again on a new
   server. The script ([`install.sh`](../../terraform/modules/observability/scripts/install.sh)) replaces the files as a whole,
@@ -36,7 +37,8 @@ laptop:      tunnel.ps1 grafana ── SSM port forwarding ──> Grafana
   waits for the server, and a broken configuration fails the apply. Each file's folder is computed with `/` as separator,
   not with `dirname()`, which returns `\` on Windows.
 - **Limits:** memory per container (Prometheus 700 MB, Grafana 350 MB, Alloy 200 MB), Prometheus keeps 30 days and at most
-  12 GB. Images are pinned by digest.
+  12 GB. Images are pinned by digest. Grafana's own update of its plugins at every start is switched off
+  (`GF_PLUGINS_PREINSTALL_AUTO_UPDATE`): it replaced plugins of the pinned image with newer ones from the internet.
 - **The containers' own output:** CloudWatch Logs, 14 days: `/datasite/obs` for Prometheus and Grafana, `/datasite/agents`
   for Alloy and the background traffic ([ADR-0012](0012-central-logs.md)).
 - **Grafana without its own login:** anonymous access with the Admin role, login form off. The tunnel is the authentication.
@@ -44,8 +46,8 @@ laptop:      tunnel.ps1 grafana ── SSM port forwarding ──> Grafana
 - **Dashboards:** *Service* (requests per route and status, 5xx share, duration p50/p95/p99, statement duration per query,
   pool wait, failed statements), *Servers* (CPU, memory, disk, network; Prometheus' own memory and intake) and *Load test*
   (k6: requests, unexpected answers, duration and time to first byte per endpoint, virtual users; selectable by profile,
-  [ADR-0010](0010-traffic-generator.md)), and *Database* (below). The `loadgen` workflow checks that every k6 and database
-  metric and label a dashboard uses arrives in Prometheus.
+  [ADR-0010](0010-traffic-generator.md)), and *Database*, *Errors* and *Database log* (below). The `loadgen` workflow checks
+  that every k6 and database metric and label a dashboard uses arrives in Prometheus, and that Grafana loads every file.
 
 **The database exporter.** The app's metrics show its own side of the connections (pool wait, failed statements); who holds the
 database's connections, in which state, and how close that is to the limits ([ADR-0007](0007-application.md), connection budget)
@@ -78,6 +80,28 @@ can only be read inside PostgreSQL:
   open transaction. Only client connections count (parallel workers and background processes take no connection slot). The
   exporter's connection for the running scrape is not in its own count (the query leaves out its own session).
 
+**CloudWatch in Grafana.** Prometheus doesn't know the instance's memory, disk burst and CPU credits (only AWS measures them),
+and the logs are in CloudWatch ([ADR-0012](0012-central-logs.md)). Grafana reads both from there, so that an error and its
+possible causes are on one page, on one time axis:
+
+- **Credentials:** no key. Grafana takes the monitoring server's role. The server gives its credentials only to the host's own
+  network (hop limit 1, [ADR-0004](0004-servers-and-automatic-stop.md)), so Grafana runs in that network, listens on
+  `127.0.0.1` only and reaches Prometheus by its localhost port. Prometheus and the exporter stay in the compose project's network.
+- **Rights** (policy `grafana-read-cloudwatch`): read metrics; search the app's log group and the PostgreSQL log group, and
+  no other. A group name with a pattern is refused by the module.
+- ***Errors***, from the effect to the cause: the app's error answers by kind and route; on the same time axis the database's
+  reachability, the app's failed connection attempts and its pool, the instance's free memory, swap, disk burst and reads, and the
+  statements the database stopped and the logins it refused; then the failed requests, and everything the app wrote about the
+  one request whose ID is typed in.
+- ***Database log***: warnings and errors by code, slow statements by name (count, duration) and with their plans, stopped
+  statements, logins by program, refused logins. The searches take the lines apart by the database's `log_line_prefix`
+  ([ADR-0005](0005-database.md)).
+- ***Database*** also shows the instance: CPU, credits, memory and swap, disk burst, reads and writes, queue, free storage.
+- **Every search names one log group.** Grafana tells groups apart by their ARN, the files contain only names (an ARN holds the
+  account's number), and of several groups without an ARN it keeps one.
+- **Read only when somebody looks:** *Errors* and *Database log* open with 3 hours and don't refresh by themselves; *Database*
+  refreshes every 5 minutes.
+
 Code: [`modules/observability`](../../terraform/modules/observability/main.tf), [`live/40-observability`](../../terraform/live/40-observability/main.tf),
 [`scripts/tunnel.ps1`](../../scripts/tunnel.ps1), [`db/migrations/0007_monitor_login.sql`](../../db/migrations/0007_monitor_login.sql).
 
@@ -95,6 +119,9 @@ Code: [`modules/observability`](../../terraform/modules/observability/main.tf), 
 | IAM authentication for the exporter's login | No password to keep | A token lasts 15 minutes; the exporter reads its password once, at start | Not usable with this exporter |
 | Exporter started without its password, retrying | One step less | Without its password file the exporter stops at once; `install.sh` then fails the apply | A compose profile waits for the login instead |
 | A fixed pause in Terraform after the read rights are made (`time_sleep`) | Nothing changes on the server | A guess: too short and the apply still fails, too long and every apply waits; another provider | The script asks again only when it is refused, and stops as soon as the right works |
+| YACE, a container that copies CloudWatch metrics into Prometheus | One query language and one store for all metrics; kept 30 days with the rest | One more container with the role's credentials; it reads every metric every few minutes, watched or not; metrics only, the logs would still need Grafana's CloudWatch source | One source covers metrics and logs, and is asked only when a dashboard is open |
+| Hop limit 2 for the monitoring server | Grafana could stay in the compose network | The role's credentials become readable for every container, also Prometheus and the exporter | Only the container that needs the role gets it |
+| An access key for Grafana's CloudWatch source | Works from any network | A static key to store and rotate | The server already has a role |
 | Every failed read asked again | Covers short outages too | A missing secret value or a key that can't decrypt would wait a minute before it is reported; the AWS CLI already retries throttling and server errors | Only a refusal can be a right on its way |
 
 ## Consequences
@@ -105,6 +132,12 @@ Code: [`modules/observability`](../../terraform/modules/observability/main.tf), 
   (its write-ahead log holds about two hours). An apply that changes a file restarts the containers (a few seconds without data).
 - **Alloy reads the app server's `/proc`, `/sys` and file system** (read-only) for the node metrics, and runs in the host's network.
 - **Apply depends on the servers:** an apply that changes a document waits for the server; outside the schedule it times out.
+- **Grafana can use everything the monitoring server's role may do:** besides the CloudWatch rights, that is reading the exporter's
+  database password (statistics only, no table data) and the SSM agent's rights. Whoever opens the tunnel may open a session on
+  that server anyway; new is that a flaw in Grafana or in one of its plugins would reach this far too.
+- **CloudWatch's prices:** reading metrics costs $0.01 per 1,000 (*Database* asks for 12 at every refresh, *Errors* for 5); log
+  searches cost by the data they read, which at 3 hours is a few MB. No metric is copied, so CloudWatch's own retention
+  applies, and Prometheus rules can't use these metrics.
 - **The exporter:** the monitoring server is a second client of the database on 5432. Its login sees every session's statement
   text (`pg_monitor`), but no table data; root on the monitoring server can read its password. Every scrape is a login (TLS,
   SCRAM) and a few catalogue queries: 120 logins an hour, each logged by the database (log lines: [ADR-0005](0005-database.md)).
@@ -150,6 +183,26 @@ Code: [`modules/observability`](../../terraform/modules/observability/main.tf), 
   `max_connections` is 78, and the sessions by login are the app 2, the exporter 1 (its scrape not counted) and `rdsadmin` 2.
   The *Database* dashboard is provisioned. The plan of `20-data` after the apply shows no changes: the database's stack does not
   take the new rule in its security group for a difference.
+- CloudWatch in Grafana, offline: module tests (the role searches only the groups it is given, writes nothing, a name with a pattern
+  is refused; both data sources get their values); file tests (only Grafana uses the host's network and it listens on localhost;
+  no key in the data source; no account number in a dashboard; no automatic plugin update; the log dashboards don't refresh by
+  themselves); [`test_log_dashboards.py`](../../scripts/tests/test_log_dashboards.py) takes the searches' patterns and applies
+  them to lines built from the database's own `log_line_prefix`, checks that the app writes the fields the searches use and that
+  every search names one group; [`test_names_match.py`](../../scripts/tests/test_names_match.py) checks that the stacks make these
+  groups. 27 planted mistakes, all caught.
+- The `loadgen` workflow starts the pinned Grafana with these files and settings: all 6 dashboards and both data sources are
+  loaded, Grafana reaches Prometheus, the CloudWatch plugin is there, and the only port opened is `127.0.0.1:3000`.
+- Every search and every CloudWatch metric of the dashboards was run against the account with a read-only login: all returned
+  rows. Two searches were refused first (a field made by `parse` can't be named again by `fields`); they use `display` now,
+  and a test checks it.
+- The IAM simulator with the role's permissions boundary answered 20 of 20 questions as intended: metrics and the two groups
+  allowed, other groups and every change denied.
+- In the account: the plan showed 2 to add, 1 to change, 1 to destroy, and nothing in the other stacks. The server's hop limit is
+  still 1 and its security group has no new rule. Grafana's log shows `address=127.0.0.1:3000`, the CloudWatch source, and no
+  plugin installed or updated after the start. Through the tunnel it answered the *Database* dashboard's 7 CloudWatch and 8
+  Prometheus panels without an error, with the role's credentials.
+- Found there: the server runs version 12.11.5 of the CloudWatch plugin, the image holds 12.11.3. An earlier automatic update had
+  put the newer copy into Grafana's volume, where it stays; a new server starts with the image's version.
 - First apply: 16 of 17 created. The monitoring server's association succeeded after 2.5 minutes. The app server's association
   failed within a second with AccessDenied, before anything reached the server (the agent log has no trace of it, and the
   command was sent by the SSM service like the successful one). Started once more by hand with `start-associations-once`,
@@ -168,5 +221,6 @@ Code: [`modules/observability`](../../terraform/modules/observability/main.tf), 
 
 ## Outcome and further improvements
 Prometheus and Grafana run on their own server and receive the app's and the app server's metrics; k6 sends its results to the
-same Prometheus; the database exporter adds the database's connections. Recommended next: alert rules, the `pg_stat_statements`
-collector for the query dashboards, and a node exporter on the monitoring server itself.
+same Prometheus; the database exporter adds the database's connections; Grafana shows them next to the instance's CloudWatch
+metrics and both logs. Recommended next: alert rules, the `pg_stat_statements` collector for the query dashboards, and a node
+exporter on the monitoring server itself.
