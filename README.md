@@ -37,7 +37,7 @@ Target architecture. Parts marked ✅ exist.
 
  Outside the VPC
    Terraform state: S3 bucket, versioned, encrypted, locked ✅
-   Alerts: SNS topic → email ✅ · monthly budget with alerts ✅
+   Alerts: database alarms (CloudWatch) and RDS events (EventBridge) → SNS topic → email · monthly budget with alerts ✅
    Scheduler: stops and starts hosts and database outside working hours ✅
 ```
 
@@ -45,7 +45,7 @@ Target architecture. Parts marked ✅ exist.
 |---|---|
 | `00-bootstrap` | State bucket, alerts topic, budget, CI access ([ADR-0001](docs/adr/0001-ci-access-without-oidc.md), [ADR-0002](docs/adr/0002-terraform-layout-and-state.md)), the operator role for private access ([ADR-0003](docs/adr/0003-network-isolation-and-private-access.md)) |
 | `10-network` | VPC, subnets, NAT instance, flow logs ([ADR-0003](docs/adr/0003-network-isolation-and-private-access.md)) |
-| `20-data` | RDS PostgreSQL, its settings, its log export and automatic stop ([ADR-0005](docs/adr/0005-database.md), [ADR-0012](docs/adr/0012-central-logs.md)) |
+| `20-data` | RDS PostgreSQL, its settings, its log export and automatic stop ([ADR-0005](docs/adr/0005-database.md), [ADR-0012](docs/adr/0012-central-logs.md)), email alerts about the instance ([ADR-0013](docs/adr/0013-database-alerts.md)) |
 | `30-app` | App server with Docker, automatic stop ([ADR-0004](docs/adr/0004-servers-and-automatic-stop.md)), the app's database password ([ADR-0006](docs/adr/0006-application-database-login.md)), image registry and deploy scripts ([ADR-0008](docs/adr/0008-deployment.md)), log groups of the app server ([ADR-0012](docs/adr/0012-central-logs.md)) |
 | `40-observability` | Monitoring server with Prometheus, Grafana (which also reads the instance's metrics and the logs from CloudWatch) and the database exporter (and its way into the database), and on the app server the collector, the background traffic and the load-test script ([ADR-0009](docs/adr/0009-metrics-prometheus-grafana.md), [ADR-0010](docs/adr/0010-traffic-generator.md), [ADR-0011](docs/adr/0011-load-tests-from-the-pipeline.md)) |
 

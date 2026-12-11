@@ -69,6 +69,28 @@ def test_grafana_may_read_exactly_the_groups_its_dashboards_search():
     assert "/datasite/app" in log_groups_of("terraform/live/30-app/main.tf")
 
 
+def test_the_database_alerts_go_to_the_topic_that_bootstrap_makes():
+    # 20-data looks the topic up by name; the email subscription hangs on the one that 00-bootstrap makes
+    def topic(file: str, kind: str) -> str:
+        return re.search(rf'^{kind} "aws_sns_topic" "alerts" \{{\s*name\s*=\s*"([^"]+)"', (ROOT / file).read_text(encoding="utf-8"), re.MULTILINE).group(1)
+
+    assert topic("terraform/live/20-data/main.tf", "data") == topic("terraform/live/00-bootstrap/main.tf", "resource")
+
+
+def test_every_database_alert_has_the_runbook_its_email_links():
+    module = (ROOT / "terraform/modules/db-alerts/main.tf").read_text(encoding="utf-8")
+    alarms = re.findall(r'^    "([a-z-]+)" = \{$', module, re.MULTILINE)
+    written_out = re.findall(r"\$\{var\.runbooks_url\}/db-([a-z-]+)\.md", module)
+    assert len(alarms) == 3 and written_out == ["memory-critical"]
+
+    for alert in alarms + written_out:
+        runbook = ROOT / f"docs/runbooks/db-{alert}.md"
+        assert runbook.is_file(), f"the email about {alert} links {runbook.name}, which doesn't exist"
+        assert f"`aws-datasite-db-{alert}`" in runbook.read_text(encoding="utf-8"), f"{runbook.name} doesn't name its alert"
+    url = value("terraform/live/20-data/main.tf", "runbooks_url")
+    assert url.endswith("/aws-datasite/blob/main/docs/runbooks")
+
+
 def test_no_ssm_name_is_reserved_by_aws():
     for name in (PREFIX, PARAMETER.lstrip("/")):
         assert not re.match(r"(aws|amazon|amzn|ssm)", name, re.IGNORECASE), name

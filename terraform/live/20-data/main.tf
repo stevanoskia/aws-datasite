@@ -3,6 +3,7 @@
 #   data.network       reads the outputs of 10-network (VPC, db subnets, app security group)
 #   module.postgres    private RDS PostgreSQL, reachable from the app server only
 #   module.schedule    weekdays 07:00-19:00 only
+#   module.alerts      emails when the instance runs into its limits
 
 data "terraform_remote_state" "network" {
   backend = "s3"
@@ -49,4 +50,19 @@ resource "aws_ssm_parameter" "db_address" {
   description = "Private address of the database"
   type        = "String"
   value       = module.postgres.address
+}
+
+# Made by 00-bootstrap, with the email subscription. Found by its name: the pipeline doesn't read that stack's state
+data "aws_sns_topic" "alerts" {
+  name = "${var.project}-alerts"
+}
+
+module "alerts" {
+  source = "../../modules/db-alerts"
+
+  name_prefix              = var.project
+  db_instance_id           = module.postgres.instance_id
+  topic_arn                = data.aws_sns_topic.alerts.arn
+  runbooks_url             = "https://github.com/stevanoskia/aws-datasite/blob/main/docs/runbooks"
+  permissions_boundary_arn = data.aws_iam_policy.boundary.arn
 }

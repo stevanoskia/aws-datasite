@@ -28,3 +28,13 @@ answers the same questions: what, why, how, alternatives, why this one, drawback
 | [0010](adr/0010-traffic-generator.md) | Reproducible traffic and background traffic |
 | [0011](adr/0011-load-tests-from-the-pipeline.md) | Load tests from the pipeline |
 | [0012](adr/0012-central-logs.md) | Central logs in CloudWatch Logs |
+| [0013](adr/0013-database-alerts.md) | Alerts about the database instance |
+
+## Runbooks
+
+| Alert | What it means |
+|---|---|
+| [`aws-datasite-db-disk-burst-low`](runbooks/db-disk-burst-low.md) | The database's disk burst credit runs out: the early warning before a crash |
+| [`aws-datasite-db-reads-slow`](runbooks/db-reads-slow.md) | The database's disk answers slowly |
+| [`aws-datasite-db-storage-low`](runbooks/db-storage-low.md) | The database's disk fills up |
+| [`aws-datasite-db-memory-critical`](runbooks/db-memory-critical.md) | The database crashed and ran critically low on memory |
