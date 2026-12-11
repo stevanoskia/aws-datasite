@@ -16,6 +16,7 @@ on:
       - "app/**"
       - "db/**"
       - "scripts/ci_*"
+      - "!scripts/ci_test_alerts.py" # the alerts workflow's test: no reason to deploy the app
       - "scripts/safe_log.py"
       - ".github/workflows/app.yml"
       - ".github/workflows/deploy.yml"

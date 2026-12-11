@@ -234,15 +234,15 @@ class Stack:
         run("bash", "db/migrate.sh", env={"PGDATABASE": "alerts"})
         for login in ("shop_app", "shop_monitor"):
             run("psql", "-X", "-q", "-d", "alerts", "-v", "ON_ERROR_STOP=1", "-c", f"alter role {login} password 'throwaway'")
+        (self.folder / "password").write_text("throwaway")  # for both apps and the exporter
+        (self.folder / "password").chmod(0o444)
         self.start_app(8000, {})
         self.start_app(8001, {"DB_USER": "postgres", "STATEMENT_TIMEOUT_MS": "300"})
         self.start_monitoring()
 
     def start_app(self, port: int, extra: dict[str, str]) -> None:
-        password = self.folder / "password"
-        password.write_text("throwaway")
-        password.chmod(0o444)
-        env = {**os.environ, "DB_HOST": "127.0.0.1", "DB_NAME": "alerts", "DB_PASSWORD_FILE": str(password), "DB_SSLMODE": "prefer", **extra}
+        password = str(self.folder / "password")
+        env = {**os.environ, "DB_HOST": "127.0.0.1", "DB_NAME": "alerts", "DB_PASSWORD_FILE": password, "DB_SSLMODE": "prefer", **extra}
         command = [sys.executable, "-m", "uvicorn", "shop.main:create_app", "--factory", "--port", str(port), "--no-access-log"]
         self.apps.append(subprocess.Popen(command, cwd=ROOT / "app", env=env, stdout=(self.folder / f"app-{port}.log").open("w"), stderr=subprocess.STDOUT))
         wait_for(f"the app on port {port} answers", lambda: answers(f"http://127.0.0.1:{port}/health"), 30)

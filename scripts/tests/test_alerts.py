@@ -13,6 +13,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_deploy_scripts import shell_path
@@ -168,6 +169,27 @@ def test_the_live_test_changes_only_times():
     assert {name: value for name, value in settings.items() if name != "api_url"} == real
     assert notifications["muteTimes"][0] == live.NOTIFICATIONS["muteTimes"][0]  # loaded, so Grafana checks it
     assert live.NOTIFICATIONS["policies"][0]["routes"][0]["group_wait"] == "30s", "the original was changed"
+
+
+def test_the_live_test_prepares_every_file_its_containers_get(tmp_path, monkeypatch):
+    # Its whole start, without Docker: the first real run is in the pipeline, minutes after a push
+    commands = []
+    monkeypatch.setattr(live, "run", lambda *command, env=None: commands.append(command) or "")
+    monkeypatch.setattr(live, "wait_for", lambda *_: 0.0)
+    monkeypatch.setattr(live, "Topic", lambda: SimpleNamespace(mails=[]))
+    monkeypatch.setattr(live.subprocess, "Popen", lambda command, **_: commands.append(tuple(command)))
+    for name in ("PGHOST", "PGUSER", "PGPASSWORD", "POSTGRES_IMAGE"):  # the start sets them: put back afterwards
+        monkeypatch.setenv(name, "postgres")
+    live.Stack(tmp_path).start()
+
+    assert [c[c.index("--port") + 1] for c in commands if "--port" in c] == ["8000", "8001"]
+    started = [c[c.index("--name") + 1] for c in commands if c[:2] == ("docker", "run")]
+    assert started == ["database", "postgres-exporter", "prometheus", "grafana"]
+    mounted = [c[i + 1].rsplit(":", 2)[0] for c in commands for i, part in enumerate(c) if part == "-v" and c[0] == "docker"]
+    assert len(mounted) == 4 and all(Path(path).exists() for path in mounted), mounted
+    for name in ("rules", "notifications"):
+        assert json.loads((tmp_path / f"provisioning/alerting/{name}.yaml").read_text())["apiVersion"] == 1
+    assert "${" not in (tmp_path / "provisioning/datasources/files.yaml").read_text()
 
 
 def test_the_live_test_uses_the_servers_prometheus_and_grafana():
