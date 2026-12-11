@@ -72,6 +72,10 @@ Code: module [`db-alerts`](../../terraform/modules/db-alerts/main.tf), used by [
   Each alarm recovered once; none flapped.
 - The rule's pattern checked by EventBridge itself (`aws events test-event-pattern`): it matches the event and the test source, and not the
   daily stop and start, MySQL's version of the event (0403) or another database.
+- In the account, after the apply: the three alarms read real values (burst credit 99 %, reads 0.7 to 1.0 ms, 12.7 GB free). Each was set to
+  ALARM by hand and went back to OK on its own values after 9 to 72 seconds; a test event went through the rule, its role and the topic.
+  Every email arrived, 7 of 7; the topic reports no failed delivery, the rule no failed call.
+- The real limits were not crossed on purpose: that would mean driving the database close to a crash. The replay stands for them.
 
 ## Outcome and further improvements
 The database instance reports by email before it crashes, with the steps to follow. Recommended next: alert rules in Grafana for what

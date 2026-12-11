@@ -43,3 +43,4 @@ Making the disk larger takes time, and it can't be made larger twice within 6 ho
 | Date | How it was triggered | Fired after | Recovered after | Notes |
 |---|---|---|---|---|
 | 2026-12-11 | The rule replayed over the metric's history | not at all | | Never below 11 GB since 24 November, so no alarm is right |
+| 2026-12-11 | Status set to ALARM by hand (`aws cloudwatch set-alarm-state`) | at once | 9 s, on real values | Both emails arrived. Tests the way to the email, not the limit |

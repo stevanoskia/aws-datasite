@@ -37,7 +37,7 @@ Target architecture. Parts marked ✅ exist.
 
  Outside the VPC
    Terraform state: S3 bucket, versioned, encrypted, locked ✅
-   Alerts: database alarms (CloudWatch) and RDS events (EventBridge) → SNS topic → email · monthly budget with alerts ✅
+   Alerts: database alarms (CloudWatch) and RDS events (EventBridge) → SNS topic → email ✅ · monthly budget with alerts ✅
    Scheduler: stops and starts hosts and database outside working hours ✅
 ```
 

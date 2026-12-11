@@ -63,3 +63,4 @@ slowly, look at "Database reachable" on the dashboard *Errors* and at the events
 | Date | How it was triggered | Fired after | Recovered after | Notes |
 |---|---|---|---|---|
 | 2026-12-11 | The rule replayed over the metric's history | 10 min below 30 % | first value above | 7 alarms and 7 recoveries, table above; never since 1 December |
+| 2026-12-11 | Status set to ALARM by hand (`aws cloudwatch set-alarm-state`) | at once | 72 s, on real values | Both emails arrived. Tests the way to the email, not the limit |

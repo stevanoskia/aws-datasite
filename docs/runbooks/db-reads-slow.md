@@ -44,3 +44,4 @@ restarted database reads fast again: check "Database reachable" on the dashboard
 | Date | How it was triggered | Fired after | Recovered after | Notes |
 |---|---|---|---|---|
 | 2026-12-11 | The rule replayed over the metric's history | 10 min above 10 ms | first value below | 7 alarms and 7 recoveries between 27 November and 1 December, none on a healthy day |
+| 2026-12-11 | Status set to ALARM by hand (`aws cloudwatch set-alarm-state`) | at once | 67 s, on real values | Both emails arrived. Tests the way to the email, not the limit |

@@ -38,3 +38,4 @@ The app answers again, `show shared_buffers` is back at 183496kB after the next 
 | Date | How it was triggered | Fired after | Recovered after | Notes |
 |---|---|---|---|---|
 | 2026-12-11 | The rule's pattern checked by EventBridge (`aws events test-event-pattern`) | | | Matches the event and the test source; not the daily stop and start, MySQL's event (0403) or another database |
+| 2026-12-11 | A test event with the source `datasite.test` (`aws events put-events`) | at once | no recovery email by design | The email arrived as text, with the event's message and this runbook |
