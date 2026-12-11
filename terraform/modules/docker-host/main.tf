@@ -48,7 +48,7 @@ resource "aws_instance" "host" {
 
   metadata_options {
     http_tokens                 = "required" # IMDSv2 only
-    http_put_response_hop_limit = 1          # containers can't reach the server's AWS credentials
+    http_put_response_hop_limit = 1          # containers can't reach the server's AWS credentials, unless they run on its own network
   }
 
   root_block_device {
