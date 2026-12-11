@@ -222,5 +222,5 @@ Code: [`modules/observability`](../../terraform/modules/observability/main.tf), 
 ## Outcome and further improvements
 Prometheus and Grafana run on their own server and receive the app's and the app server's metrics; k6 sends its results to the
 same Prometheus; the database exporter adds the database's connections; Grafana shows them next to the instance's CloudWatch
-metrics and both logs. Recommended next: alert rules, the `pg_stat_statements` collector for the query dashboards, and a node
-exporter on the monitoring server itself.
+metrics and both logs, and sends alerts ([ADR-0013](0013-database-alerts.md)). Recommended next: the `pg_stat_statements` collector for
+the query dashboards, and a node exporter on the monitoring server itself.

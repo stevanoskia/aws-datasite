@@ -1,4 +1,4 @@
-# ADR-0013: Alerts about the database instance
+# ADR-0013: Alerts about the database
 
 ## Context
 - The database restarted by itself 6 times between 27 November and 1 December 2026. Nobody was told; the crashes were found by
@@ -7,10 +7,15 @@
   database log showed why: the background traffic read large tables in full ([ADR-0010](0010-traffic-generator.md)), and the waiting
   statements piled up in 1 GB of memory.
 - The dashboards ([ADR-0009](0009-metrics-prometheus-grafana.md)) show all of this, but only to somebody who is looking.
+- CloudWatch knows the instance: disk, memory, storage. It doesn't know what happens inside PostgreSQL, or whether the app gets a
+  connection. Prometheus does.
 - An alert is useful only if it comes early enough, stays quiet on healthy days, and says what to do.
 
 ## Decision
-**CloudWatch and EventBridge watch the database instance and send an email through the existing SNS topic.**
+**CloudWatch and EventBridge watch the database instance, Grafana watches the inside of the database and the app's way to it. Both send
+their emails through the existing SNS topic.**
+
+### The instance: CloudWatch and EventBridge
 Code: module [`db-alerts`](../../terraform/modules/db-alerts/main.tf), used by [`live/20-data`](../../terraform/live/20-data/main.tf).
 
 | Alert | Fires | Runbook |
@@ -32,6 +37,30 @@ Code: module [`db-alerts`](../../terraform/modules/db-alerts/main.tf), used by [
 - **A second source, `datasite.test`:** nobody but AWS can send events as `aws.rds`, so the rule also accepts this one. A test event with
   it takes the whole way to the email.
 
+### Inside the database, and the app: Grafana
+Files: [`alerting/rules.json`](../../terraform/modules/observability/files/obs/alerting/rules.json) and
+[`notifications.json`](../../terraform/modules/observability/files/obs/alerting/notifications.json), applied with Grafana's other files
+([ADR-0009](0009-metrics-prometheus-grafana.md)).
+
+| Alert | Fires | Runbook |
+|---|---|---|
+| `db-down` | the exporter doesn't reach the database, or sends nothing, for 2 minutes | [db-down](../runbooks/db-down.md) |
+| `app-no-connection` | more than 5 requests a minute fail for want of a connection for 3 minutes, while the database answers | [app-no-connection](../runbooks/app-no-connection.md) |
+| `db-statement-timeouts` | more than 5 statements stopped by the app's 30-second limit within 10 minutes | [db-statement-timeouts](../runbooks/db-statement-timeouts.md) |
+| `db-long-transaction` | a client's transaction open for more than 5 minutes | [db-long-transaction](../runbooks/db-long-transaction.md) |
+| `db-connections-high` | more than 80 % of the connections that logins may open are in use for 2 minutes | [db-connections-high](../runbooks/db-connections-high.md) |
+
+- **One failure, one alert:** without the database every request fails, so `app-no-connection` is quiet while `db-down` can speak. Only
+  `db-down` fires when there is no data at all. Alerts that start together come in one email.
+- **Emails on weekdays from 07:10 to 19:00 Berlin time.** The servers start at 07:00 and the database needs up to 6 minutes; an email every
+  morning would teach everybody to ignore them. The rules are evaluated at any time; only the sending pauses.
+- **The server's role sends,** with the right to publish to this one topic. No key and no mail server.
+- **The server finds out the topic's address itself** ([`alerts_topic.sh`](../../terraform/modules/observability/scripts/alerts_topic.sh)). The
+  address holds the account's number, and Terraform's plan, with the compressed files in it, is printed in a public log. Without the
+  address Grafana is not started: it would evaluate, and every alert would go nowhere.
+- **The errors are counted as a difference, not with `increase()`:** the app creates a counter with its first error, and `increase()` doesn't
+  see that first step. 8 timeouts in one moment would have counted as 0.
+
 ## Alternatives considered
 | Option | Pros | Cons | Why not chosen |
 |---|---|---|---|
@@ -40,6 +69,10 @@ Code: module [`db-alerts`](../../terraform/modules/db-alerts/main.tf), used by [
 | RDS event subscription to the topic | No rule, no role | Subscribes to whole categories: the stop and start of every day, and the recovery that is part of every morning's start | Several useless emails a day |
 | Opening the topic to `events.amazonaws.com` in its policy | No role | Lets a whole AWS service in, and the topic is applied by hand in `00-bootstrap` | The role is narrower and stays in one stack |
 | CloudWatch anomaly detection | No fixed limit | Learns from two weeks of history, which here holds the crashes; costs three metrics per alarm | Two known limits are enough |
+| Prometheus' own rules with Alertmanager | Independent of Grafana | One more container on a 2 GB server and one more configuration | Grafana runs already, has the same data and the same files in Git |
+| Alerts created in Grafana's interface | Quick | Not in Git, not reviewed, gone with the server's disk | Files are tested and come back with a new server |
+| Grafana's emails over SMTP | No AWS topic | Needs a mail server and its password | The topic exists, its address is confirmed |
+| One notification policy per rule, inside the rule | No separate policy file | Grafana then always groups by alert name: one email per alert | The policy groups them into one email |
 
 ## Consequences
 - **Cost:** 3 of the 10 free alarms; events of AWS services and the few emails are free.
@@ -48,10 +81,14 @@ Code: module [`db-alerts`](../../terraform/modules/db-alerts/main.tf), used by [
 - **The slow reads alarm can be late:** it would have come 2 to 39 minutes before the crashes, before CloudWatch's own delay of a few minutes.
   The burst credit is the early one.
 - **The limits fit this instance size and this disk.** A larger instance has another baseline and needs a new look.
-- **Not seen by these alerts:** the database down for another reason, connections, long transactions, errors in the app.
+- **Grafana's alerts depend on the monitoring server.** When it is down, they are silent; the CloudWatch alarms are not.
+- **No email outside the working hours,** not even a recovery: if an alert ends after 19:00, the email about its end may never come.
+- **Every change of the files restarts Grafana and Prometheus.** For about a minute nothing is evaluated.
+- **Not seen by these alerts:** a slow app that still answers, errors that aren't about connections or time limits, deadlocks, and CPU credits.
 - **The email comes from AWS** and names the account and the instance; it goes to one private address.
 
 ## Validation
+### The instance
 - Module tests with a mocked provider, 9: every alarm watches this instance with two 5-minute values; the limits are in the units of
   the metrics (percent, seconds, bytes); alarm and recovery both go to the topic, with the right runbook; missing values change nothing;
   the rule matches this event of this instance only; the email's lines are quoted as EventBridge needs them; the role may send to the
@@ -77,7 +114,23 @@ Code: module [`db-alerts`](../../terraform/modules/db-alerts/main.tf), used by [
   Every email arrived, 7 of 7; the topic reports no failed delivery, the rule no failed call.
 - The real limits were not crossed on purpose: that would mean driving the database close to a crash. The replay stands for them.
 
+### Inside the database, and the app
+- The limits replayed over the app's log of 1 to 11 December. After the morning starts, requests failed for want of a connection in the two
+  heavy load tests only (up to 282 a minute), and so did statements at the time limit (19 and 10). `app-no-connection` and
+  `db-statement-timeouts` would each have fired twice, and never on a normal day.
+- Script tests ([`test_alerts.py`](../../scripts/tests/test_alerts.py)): every rule compares its own query with its limit and asks for a metric,
+  a job and error kinds that exist; every rule reaches the topic, firing and recovered; the quiet hours fit the servers' schedule; every
+  runbook exists and names its alert; no account number and no key in the files; the server's script refuses an answer without an account.
+- Module tests with a mocked provider: the role may publish to this topic only; both files and the script are in the monitoring server's
+  document and not in the app server's; a full address is refused as the topic's name.
+- 38 deliberate mistakes, each planted alone in a copy, all caught: a missing error kind, another metric or job, a limit on the wrong query,
+  silence without data, no or wrong quiet hours, a recovery not sent, a file not shipped, a role that may do more, the address in the file,
+  and a live test that would look away.
+- The workflow [`alerts`](../../.github/workflows/alerts.yml) runs the servers' rules, images and settings with a real database at every change,
+  and causes each failure: connections used up, the app locked out, statements stopped, a transaction left open, and the database stopped.
+  It reads the emails from a stand-in for the topic. Only times are shortened, never a limit (a script test checks that); the one
+  limit that is itself a time is 10 seconds instead of 5 minutes.
+
 ## Outcome and further improvements
-The database instance reports by email before it crashes, with the steps to follow. Recommended next: alert rules in Grafana for what
-CloudWatch can't see (the database unreachable, connection errors, statement timeouts, long transactions, connections near their limit),
-and alarms on charged CPU credits.
+The database instance reports by email before it crashes, and Grafana reports when the database or the app's way to it fails, each with the
+steps to follow. Recommended next: alarms on charged CPU credits, deadlocks and refused logins, and alerts on the app's answer times.

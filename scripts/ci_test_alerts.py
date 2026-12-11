@@ -1,0 +1,387 @@
+"""Makes every Grafana alert fire and recover for real, and reads the emails (pipeline only: it needs Docker and psql).
+
+    python scripts/ci_test_alerts.py        (workflow "alerts"; prints a summary for the run's page)
+
+Starts the database, the app, the exporter, Prometheus and Grafana as on the servers, with the files of
+terraform/modules/observability, and a stand-in for SNS that keeps what Grafana sends. Then it causes the real
+failures: no connection for the app, statements stopped by the time limit, an open transaction, connections used up,
+and at last a stopped database. Only times are shortened (shortened(), prometheus_config()), so that minutes become
+seconds; the limits, the queries, the texts and the routing are the servers' own.
+"""
+
+import copy
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable
+from datetime import datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+ROOT = Path(__file__).resolve().parents[1]
+MODULE = ROOT / "terraform/modules/observability"
+RULES = json.loads((MODULE / "files/obs/alerting/rules.json").read_text(encoding="utf-8"))
+NOTIFICATIONS = json.loads((MODULE / "files/obs/alerting/notifications.json").read_text(encoding="utf-8"))
+
+TOPIC_PORT = 4566
+TOPIC_ARN = "arn:aws:sns:eu-north-1:123456789012:test-alerts"
+APP, FAST_APP = "http://127.0.0.1:8000", "http://127.0.0.1:8001"  # the second app has a time limit of 300 ms
+WITH_THE_DATABASE_UP = {"app-no-connection", "db-statement-timeouts", "db-long-transaction", "db-connections-high"}
+
+
+# --- The servers' files, with shorter times --------------------------------------------------
+
+
+def replaced(text: str, pairs: dict[str, str]) -> str:
+    for old, new in pairs.items():
+        if old not in text:
+            raise ValueError(f"{old!r} is not in {text[:200]!r}: this script and the alert files no longer fit together")
+        text = text.replace(old, new)
+    return text
+
+
+def shortened(rules: dict, notifications: dict) -> tuple[dict, dict]:
+    """The alert files for this test: the same rules and texts, with minutes turned into seconds."""
+    rules, notifications = copy.deepcopy(rules), copy.deepcopy(notifications)
+    expressions = {"app-no-connection": {"[2m]": "[30s]"}, "db-statement-timeouts": {"offset 10m": "offset 1m"}}
+    for group in rules["groups"]:
+        group["interval"] = "10s"  # Grafana's shortest
+        for rule in group["rules"]:
+            # Still longer than its 30 s window, as on the server: else old failures would count after the database is back
+            rule["for"] = {"2m": "20s", "3m": "60s", "0s": "0s"}[rule["for"]]
+            query, limit = rule["data"][0]["model"], rule["data"][1]["model"]["conditions"][0]["evaluator"]
+            query["expr"] = replaced(query["expr"], expressions.get(rule["uid"], {}))
+            if rule["uid"] == "db-long-transaction":
+                limit["params"] = [10]
+    # The run can be at night: a second time window that is always open. The real one is loaded too, so it is checked
+    always = {"orgId": 1, "name": "always", "time_intervals": [{"times": [{"start_time": "00:00", "end_time": "24:00"}]}]}
+    notifications["muteTimes"].append(always)
+    for route in notifications["policies"][0]["routes"]:
+        route.update(active_time_intervals=["always"], group_wait="1s", group_interval="10s")
+    notifications["contactPoints"][0]["receivers"][0]["settings"]["api_url"] = f"http://127.0.0.1:{TOPIC_PORT}"
+    return rules, notifications
+
+
+def prometheus_config(text: str) -> str:
+    """The monitoring server's Prometheus, scraping every 5 s, and scraping the apps itself (there: Alloy does, and pushes)."""
+    text = replaced(text, {"scrape_interval: 15s": "scrape_interval: 5s", "scrape_interval: 30s": "scrape_interval: 5s",
+                           "scrape_timeout: 15s": "scrape_timeout: 5s"})  # fmt: skip
+    return text.rstrip("\n") + '\n  - job_name: shop\n    static_configs:\n      - targets: ["127.0.0.1:8000", "127.0.0.1:8001"]\n'
+
+
+def grafana_settings(compose: str) -> dict[str, str]:
+    """Grafana's environment on the server."""
+    service = compose.split("\n  grafana:\n", 1)[1].split("\n  postgres-exporter:\n", 1)[0]
+    found = dict(re.findall(r"^      (GF_[A-Z_]+): (.+)$", service, re.MULTILINE))
+    return {name: value.strip('"').replace("${grafana_port}", "3000") for name, value in found.items()}
+
+
+def images() -> dict[str, str]:
+    """The servers' images, pinned in the module."""
+    text = (MODULE / "variables.tf").read_text(encoding="utf-8")
+    return dict(re.findall(r'^    ([a-z_]+)\s+= "([^"]+@sha256:[0-9a-f]{64})"$', text, re.MULTILINE))
+
+
+# --- The emails ------------------------------------------------------------------------------
+
+ALARM = re.compile(r"^ALARM: (.+) \(since (\d{1,2} [A-Z][a-z]{2} \d\d:\d\d)\)$")
+OK = re.compile(r"^OK again: (.+) \(from \d{1,2} [A-Z][a-z]{2} \d\d:\d\d to \d\d:\d\d\)$")
+RUNBOOKS = "https://github.com/stevanoskia/aws-datasite/blob/main/docs/runbooks/"
+
+
+class Topic:
+    """Stands in for SNS: takes Grafana's calls and keeps the emails."""
+
+    def __init__(self, port: int = TOPIC_PORT) -> None:
+        self.mails: list[dict[str, str]] = []
+        topic = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                body = self.rfile.read(int(self.headers["Content-Length"])).decode()
+                form = {name: values[0] for name, values in urllib.parse.parse_qs(body).items()}
+                topic.mails.append(form)
+                answer = (
+                    '<PublishResponse xmlns="http://sns.amazonaws.com/doc/2010-03-31/"><PublishResult><MessageId>1</MessageId>'
+                    "</PublishResult><ResponseMetadata><RequestId>1</RequestId></ResponseMetadata></PublishResponse>"
+                ).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/xml")
+                self.send_header("Content-Length", str(len(answer)))
+                self.end_headers()
+                self.wfile.write(answer)
+
+            def log_message(self, *_: object) -> None:
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+
+def read_mail(mail: dict[str, str], titles: dict[str, str], now: datetime) -> tuple[set[str], set[str], list[str]]:
+    """The alerts an email reports as firing and as over (uid), and what is wrong with it. `titles`: uid of each title."""
+    problems = []
+    if mail.get("Action") != "Publish" or mail.get("TopicArn") != TOPIC_ARN:
+        problems.append(f"not sent to the topic: {mail.get('Action')} {mail.get('TopicArn')}")
+    subject, text = mail.get("Subject", ""), mail.get("Message", "")
+    for sign in ("{{", "<no value>", "[no value]", "%!", "$"):
+        if sign in subject + text:
+            problems.append(f"an unfilled place in the text: {sign}")
+    firing, over = set(), set()
+    for block in filter(None, text.strip().split("\n\n")):
+        lines = block.split("\n")
+        alarm, ok = ALARM.match(lines[0]), OK.match(lines[0])
+        uid = titles.get((alarm or ok).group(1)) if alarm or ok else None
+        if uid is None:
+            problems.append(f"a part nobody can read: {block!r}")
+        elif ok:
+            over.add(uid)
+        else:
+            firing.add(uid)
+            if len(lines) != 3 or len(lines[1]) < 40 or lines[2] != f"What to do: {RUNBOOKS}{uid}.md":
+                problems.append(f"{uid}: no explanation, or not its runbook: {lines[1:]}")
+            since = datetime.strptime(f"{now.year} {alarm.group(2)}", "%Y %d %b %H:%M")
+            if not timedelta(minutes=-1) < now - since < timedelta(minutes=30):
+                problems.append(f"{uid}: began at {since:%H:%M}, but it is {now:%H:%M}")
+    word, named = ("ALARM:", firing) if firing else ("OK:", over)
+    if not subject.startswith(word) or len(subject) > 100:
+        problems.append(f"subject {subject!r} for {sorted(named)}")
+    return firing, over, problems
+
+
+# --- The test --------------------------------------------------------------------------------
+
+
+def run(*command: str, env: dict[str, str] | None = None) -> str:
+    done = subprocess.run(command, env={**os.environ, **(env or {})}, cwd=ROOT, capture_output=True, text=True, check=False)
+    if done.returncode != 0:
+        raise SystemExit(f"::error::{' '.join(command[:4])} ended with {done.returncode}\n{done.stdout}{done.stderr}")
+    return done.stdout
+
+
+def wait_for(what: str, check: Callable[[], object], seconds: int) -> float:
+    start = time.monotonic()
+    while True:
+        if check():
+            return time.monotonic() - start
+        if time.monotonic() - start > seconds:
+            raise SystemExit(f"::error::after {seconds} s still not: {what}")
+        time.sleep(1)
+
+
+def answers(url: str) -> bool:
+    try:
+        with urllib.request.urlopen(url, timeout=5) as answer:
+            return answer.status == 200
+    except (urllib.error.URLError, OSError):
+        return False
+
+
+def ask(url: str) -> int:
+    """Status of one request."""
+    try:
+        with urllib.request.urlopen(url, timeout=40) as answer:
+            return answer.status
+    except urllib.error.HTTPError as error:
+        return error.code
+    except (urllib.error.URLError, OSError):
+        return 0
+
+
+class Traffic:
+    """Keeps asking the app, 8 requests at a time, until it is stopped."""
+
+    def __init__(self) -> None:
+        self.stopped, self.statuses = threading.Event(), []
+        self.threads = [threading.Thread(target=self.send, daemon=True) for _ in range(8)]
+        for thread in self.threads:
+            thread.start()
+
+    def send(self) -> None:
+        while not self.stopped.is_set():
+            self.statuses.append(ask(f"{APP}/products/1"))
+            time.sleep(0.5)
+
+    def stop(self) -> None:
+        self.stopped.set()
+        for thread in self.threads:
+            thread.join()
+
+
+class Stack:
+    """Everything the alerts need, started as on the servers."""
+
+    def __init__(self, folder: Path) -> None:
+        self.folder, self.images, self.topic = folder, images(), Topic()
+        self.titles = {rule["title"]: rule["uid"] for group in RULES["groups"] for rule in group["rules"]}
+        self.apps: list[subprocess.Popen] = []
+
+    def start(self) -> None:
+        database = {"PGHOST": "127.0.0.1", "PGUSER": "postgres", "PGPASSWORD": "throwaway"}
+        os.environ.update(database)
+        run("docker", "run", "-d", "--name", "database", "-p", "127.0.0.1:5432:5432", "-e", "POSTGRES_PASSWORD=throwaway", os.environ["POSTGRES_IMAGE"])
+        # Over the network: the image first starts a server for its own setup, which doesn't listen there
+        wait_for("the database accepts connections", lambda: subprocess.run(["pg_isready", "-q"], check=False).returncode == 0, 60)
+        run("psql", "-X", "-q", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-c", "create database alerts")
+        run("bash", "db/migrate.sh", env={"PGDATABASE": "alerts"})
+        for login in ("shop_app", "shop_monitor"):
+            run("psql", "-X", "-q", "-d", "alerts", "-v", "ON_ERROR_STOP=1", "-c", f"alter role {login} password 'throwaway'")
+        self.start_app(8000, {})
+        self.start_app(8001, {"DB_USER": "postgres", "STATEMENT_TIMEOUT_MS": "300"})
+        self.start_monitoring()
+
+    def start_app(self, port: int, extra: dict[str, str]) -> None:
+        password = self.folder / "password"
+        password.write_text("throwaway")
+        password.chmod(0o444)
+        env = {**os.environ, "DB_HOST": "127.0.0.1", "DB_NAME": "alerts", "DB_PASSWORD_FILE": str(password), "DB_SSLMODE": "prefer", **extra}
+        command = [sys.executable, "-m", "uvicorn", "shop.main:create_app", "--factory", "--port", str(port), "--no-access-log"]
+        self.apps.append(subprocess.Popen(command, cwd=ROOT / "app", env=env, stdout=(self.folder / f"app-{port}.log").open("w"), stderr=subprocess.STDOUT))
+        wait_for(f"the app on port {port} answers", lambda: answers(f"http://127.0.0.1:{port}/health"), 30)
+
+    def start_monitoring(self) -> None:
+        (self.folder / "uri").write_text("127.0.0.1:5432/alerts?sslmode=disable&application_name=obs-exporter&connect_timeout=5")
+        (self.folder / "uri").chmod(0o444)
+        run("docker", "run", "-d", "--name", "postgres-exporter", "--network", "host",
+            "-v", f"{self.folder}/uri:/run/secrets/db-uri:ro", "-v", f"{self.folder}/password:/run/secrets/db-password:ro",
+            "-e", "DATA_SOURCE_USER=shop_monitor", self.images["postgres_exporter"], "--datasource.uri-file=/run/secrets/db-uri",
+            "--datasource.pass-file=/run/secrets/db-password", "--collection-timeout=10s", "--web.listen-address=127.0.0.1:9187")  # fmt: skip
+
+        obs = MODULE / "files/obs"
+        (self.folder / "prometheus.yml").write_text(prometheus_config((obs / "prometheus.yml").read_text(encoding="utf-8")))
+        run("docker", "run", "-d", "--name", "prometheus", "--network", "host", "--add-host", "postgres-exporter:127.0.0.1",
+            "-v", f"{self.folder}/prometheus.yml:/etc/prometheus/prometheus.yml:ro", self.images["prometheus"],
+            "--config.file=/etc/prometheus/prometheus.yml", "--web.listen-address=127.0.0.1:9090")  # fmt: skip
+        wait_for("Prometheus is ready", lambda: answers("http://127.0.0.1:9090/-/ready"), 30)
+
+        provisioning = self.folder / "provisioning"
+        for name in ("datasources", "alerting"):
+            (provisioning / name).mkdir(parents=True)
+        sources = replaced((obs / "grafana/datasources.yaml").read_text(encoding="utf-8"), {"${prometheus_port}": "9090", "${region}": "eu-north-1"})
+        (provisioning / "datasources/files.yaml").write_text(sources)
+        for name, content in zip(("rules", "notifications"), shortened(RULES, NOTIFICATIONS), strict=True):
+            (provisioning / f"alerting/{name}.yaml").write_text(json.dumps(content))  # the same file names as on the server
+        settings = grafana_settings((obs / "compose.yaml").read_text(encoding="utf-8"))
+        settings |= {"ALERTS_TOPIC_ARN": TOPIC_ARN, "AWS_ACCESS_KEY_ID": "test", "AWS_SECRET_ACCESS_KEY": "test"}  # there: the server's role
+        options = [part for name, value in settings.items() for part in ("-e", f"{name}={value}")]
+        run("docker", "run", "-d", "--name", "grafana", "--network", "host", *options, "-v", f"{provisioning}:/etc/grafana/provisioning:ro", self.images["grafana"])
+        wait_for("Grafana answers", lambda: answers("http://127.0.0.1:3000/api/health"), 90)
+
+    def states(self) -> dict[str, str]:
+        """State of each rule (inactive, pending, firing), by uid; a rule Grafana can't evaluate shows its error."""
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:3000/api/prometheus/grafana/api/v1/rules", timeout=10) as answer:
+                groups = json.load(answer)["data"]["groups"]
+        except (urllib.error.URLError, OSError) as error:
+            return {"Grafana": str(error)}
+        rules = [rule for group in groups for rule in group["rules"]]
+        return {self.titles.get(r["name"], r["name"]): r["state"] if r["health"] == "ok" else f"{r['health']}: {r.get('lastError', '')}" for r in rules}
+
+    def firing(self) -> set[str]:
+        return {uid for uid, state in self.states().items() if state in ("firing", "alerting")}
+
+    def mails(self, since: int = 0) -> tuple[set[str], set[str], list[str]]:
+        """What the emails from number `since` on say: alerts that fire, alerts that are over, problems."""
+        now = datetime.now(ZoneInfo("Europe/Berlin")).replace(tzinfo=None)  # the emails' times, like the working hours
+        firing, over, problems = set(), set(), []
+        for mail in self.topic.mails[since:]:
+            fires, ends, wrong = read_mail(mail, self.titles, now)
+            firing |= fires
+            over |= ends
+            problems += wrong
+        return firing, over, problems
+
+
+def scenario(stack: Stack) -> None:
+    import psycopg  # the app's library; only the pipeline needs it here
+
+    def say(text: str) -> None:
+        print(f"- {text}", flush=True)
+
+    everything = set(stack.titles.values())
+    print("### The alerts fire, recover and are mailed", flush=True)
+    stack.start()
+    took = wait_for("every rule evaluated and quiet", lambda: stack.states() == dict.fromkeys(everything, "inactive"), 120)
+    say(f"{len(everything)} rules loaded, evaluated without error and quiet after {took:.0f} s")
+
+    # 1. The database is up, and everything else goes wrong
+    held = [psycopg.connect(dbname="alerts", autocommit=True) for _ in range(84)]  # of 97
+    held[0].execute("begin")
+    held[0].execute("select 1")  # open, and idle from now on
+    held[1].execute("begin")
+    held[1].execute("lock table shop.products in access exclusive mode")
+    stopped: list[int] = []
+    waiting = [threading.Thread(target=lambda: stopped.append(ask(f"{FAST_APP}/products/1"))) for _ in range(8)]
+    for thread in waiting:
+        thread.start()
+    for thread in waiting:
+        thread.join()
+    held[1].execute("rollback")  # at once: the exporter's own queries wait for this lock too
+    if stopped.count(504) < 6:
+        raise SystemExit(f"::error::the time limit stopped too few statements: {stopped}")
+    held[2].execute("alter role shop_app connection limit 0")
+    held[2].execute("select pg_terminate_backend(pid) from pg_stat_activity where usename = 'shop_app'")
+    traffic = Traffic()
+    # Counted in the emails, not at one moment: the time-limit alert is over before the connection alert begins
+    took = wait_for(f"emails about {sorted(WITH_THE_DATABASE_UP)} and nothing else", lambda: stack.mails()[0] == WITH_THE_DATABASE_UP, 240)
+    say(f"fired and mailed after {took:.0f} s with the database up: {', '.join(sorted(WITH_THE_DATABASE_UP))}")
+
+    held[2].execute("alter role shop_app connection limit 60")
+    traffic.stop()
+    for connection in held:
+        connection.close()
+    took = wait_for("all four are over and mailed", lambda: not stack.firing() and stack.mails()[1] == WITH_THE_DATABASE_UP, 240)
+    say(f"over and mailed after {took:.0f} s")
+
+    # 2. The database stops: one alert says so, and the app's failures are not reported as a second problem
+    before = len(stack.topic.mails)
+    traffic = Traffic()
+    run("docker", "stop", "database")
+    took = wait_for("db-down fires and is mailed", lambda: stack.mails(before)[0] == {"db-down"}, 120)
+    say(f"fired and mailed after {took:.0f} s without a database: db-down")
+    time.sleep(75)  # longer than the app's alert would need
+    if traffic.statuses.count(503) < 20:
+        raise SystemExit(f"::error::the app did not fail: {traffic.statuses}")
+    run("docker", "start", "database")
+    took = wait_for("db-down is over and mailed", lambda: not stack.firing() and stack.mails(before)[1] == {"db-down"}, 120)
+    time.sleep(45)  # the app's old failures are still in its alert's window
+    traffic.stop()
+    firing, over, problems = stack.mails(before)
+    if firing != {"db-down"} or over != {"db-down"}:
+        problems.append(f"emails about more than the database: {sorted(firing | over)}")
+    say(f"over and mailed after {took:.0f} s; no other alert, although the app failed {traffic.statuses.count(503)} requests")
+
+    problems += stack.mails()[2]
+    print(f"- {len(stack.topic.mails)} emails, problems: {len(problems)}\n")
+    for mail in (stack.topic.mails[0], stack.topic.mails[-1]):
+        print("```\n" + mail["Subject"] + "\n\n" + mail["Message"].strip() + "\n```")
+    for problem in sorted(set(problems)):
+        print(f"::error::{problem}")
+    if problems:
+        raise SystemExit(1)
+
+
+def main() -> None:
+    folder = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "alerts"  # noqa: S108
+    folder.mkdir()
+    stack = Stack(folder)
+    try:
+        scenario(stack)
+    except BaseException:
+        print("states:", stack.states(), "\nemails:", json.dumps(stack.topic.mails, indent=1))
+        raise
+    finally:
+        for app in stack.apps:
+            app.terminate()
+
+
+if __name__ == "__main__":
+    main()

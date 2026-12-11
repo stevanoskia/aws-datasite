@@ -3,7 +3,8 @@
 #   data.network    reads the outputs of 10-network (subnet, app security group)
 #   data.app        reads the outputs of 30-app (the app server)
 #   data.db         the database's security group (20-data), found by its name: the exporter gets a way in
-#   module.obs      monitoring server (Prometheus, the database exporter, and Grafana, which also reads CloudWatch) and,
+#   module.obs      monitoring server (Prometheus, the database exporter, and Grafana, which also reads CloudWatch and
+#                   mails its alerts through the topic of 00-bootstrap) and,
 #                   on the app server, the collector (Alloy) and the background traffic (k6 with loadgen/: a change there
 #                   is applied through this stack)
 #   module.schedule weekdays 07:00-19:00 only, like the app server
@@ -56,6 +57,8 @@ module "obs" {
 
   # What the dashboards search: the app's log (made by 30-app) and the database's (made by 20-data)
   grafana_log_groups = ["/datasite/app", "/aws/rds/instance/${var.project}-db/postgresql"]
+
+  alerts_topic_name = "${var.project}-alerts" # made by 00-bootstrap, with the email subscription
 
   background_rate = var.background_rate
   loadgen_files   = { for name in fileset("${path.module}/../../../loadgen", "*.{js,json}") : name => file("${path.module}/../../../loadgen/${name}") }

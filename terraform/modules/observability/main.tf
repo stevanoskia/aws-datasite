@@ -19,6 +19,9 @@
 # Every container's output goes to CloudWatch Logs: the monitoring server's into its own group (made here), the app
 # server's agents' into the group that 30-app makes, because 30-app owns that server's rights.
 #
+# Grafana also checks the alert rules (files/obs/alerting) and sends them to the alerts topic with this server's role.
+# The topic's address holds the account's number, so it is not in the files: scripts/alerts_topic.sh finds it out.
+#
 # The configuration files live in files/. Terraform puts them into two SSM documents, and an association runs each
 # document on its server whenever the files change: config change -> plan -> approval -> apply -> servers updated.
 
@@ -57,6 +60,10 @@ locals {
     "grafana/dashboards/database.json"            = file("${path.module}/files/obs/grafana/database.json")
     "grafana/dashboards/dblog.json"               = file("${path.module}/files/obs/grafana/dblog.json")
     "grafana/dashboards/errors.json"              = file("${path.module}/files/obs/grafana/errors.json")
+    # Written as JSON, which every test can read, and shipped as YAML, which it also is: Grafana reads its notification
+    # policies from YAML files only
+    "grafana/provisioning/alerting/rules.yaml"         = file("${path.module}/files/obs/alerting/rules.json")
+    "grafana/provisioning/alerting/notifications.yaml" = file("${path.module}/files/obs/alerting/notifications.json")
   }
 
   app_compose = templatefile("${path.module}/files/app/compose.yaml", merge(local.values, {
@@ -88,8 +95,8 @@ locals {
     EXPORTER_UID         = "65534" # "nobody", the user the exporter's image runs as
   }
 
-  # Each server gets: its files (compressed), its preparation (the monitoring server: the exporter's login), then
-  # install.sh, which starts the compose project
+  # Each server gets: its files (compressed), its preparation (the monitoring server: the exporter's login and the
+  # address of the alerts topic), then install.sh, which starts the compose project
   documents = {
     obs = {
       project     = "datasite-obs"
@@ -98,6 +105,8 @@ locals {
       prepare = concat(
         [for name, value in local.login_settings : "${name}='${value}'"],
         split("\n", trimspace(file("${path.module}/scripts/database_login.sh"))),
+        ["ALERTS_TOPIC='${var.alerts_topic_name}'"],
+        split("\n", trimspace(file("${path.module}/scripts/alerts_topic.sh"))),
       )
     }
     app = { project = "datasite-agents", files = local.app_files, instance_id = var.app_instance_id, prepare = [] }
@@ -245,6 +254,22 @@ resource "aws_iam_role_policy" "grafana_cloudwatch" {
         Resource = "*" # a search is known by its random ID only; DescribeLogGroups gives names, no lines
       },
     ]
+  })
+}
+
+# ... and sends its alerts to the topic that 00-bootstrap makes (it mails them)
+resource "aws_iam_role_policy" "grafana_alerts" {
+  name = "grafana-send-alerts"
+  role = module.host.role_name
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid      = "SendToTheAlertsTopic"
+      Effect   = "Allow"
+      Action   = "sns:Publish"
+      Resource = "arn:aws:sns:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:${var.alerts_topic_name}"
+    }]
   })
 }
 

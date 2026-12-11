@@ -1,0 +1,53 @@
+{
+  "apiVersion": 1,
+  "contactPoints": [
+    {
+      "orgId": 1,
+      "name": "alerts-topic",
+      "receivers": [
+        {
+          "uid": "alerts-topic",
+          "type": "sns",
+          "disableResolveMessage": false,
+          "settings": {
+            "topic_arn": "$ALERTS_TOPIC_ARN",
+            "sigv4": { "region": "eu-north-1" },
+            "subject": "{{ if .Alerts.Firing }}ALARM:{{ range .Alerts.Firing }} {{ .Labels.alertname }}.{{ end }}{{ else }}OK:{{ range .Alerts.Resolved }} {{ .Labels.alertname }}.{{ end }}{{ end }}",
+            "message": "{{ range .Alerts.Firing }}ALARM: {{ .Labels.alertname }} (since {{ .StartsAt | tz \"Europe/Berlin\" | date \"2 Jan 15:04\" }})\n{{ .Annotations.summary }}\nWhat to do: {{ .Annotations.runbook_url }}\n\n{{ end }}{{ range .Alerts.Resolved }}OK again: {{ .Labels.alertname }} (from {{ .StartsAt | tz \"Europe/Berlin\" | date \"2 Jan 15:04\" }} to {{ .EndsAt | tz \"Europe/Berlin\" | date \"15:04\" }})\n\n{{ end }}"
+          }
+        }
+      ]
+    }
+  ],
+  "muteTimes": [
+    {
+      "orgId": 1,
+      "name": "working-hours",
+      "time_intervals": [
+        {
+          "times": [{ "start_time": "07:10", "end_time": "19:00" }],
+          "weekdays": ["monday:friday"],
+          "location": "Europe/Berlin"
+        }
+      ]
+    }
+  ],
+  "policies": [
+    {
+      "orgId": 1,
+      "receiver": "alerts-topic",
+      "group_by": ["grafana_folder"],
+      "routes": [
+        {
+          "receiver": "alerts-topic",
+          "object_matchers": [["grafana_folder", "=", "Alerts"]],
+          "group_by": ["grafana_folder"],
+          "active_time_intervals": ["working-hours"],
+          "group_wait": "30s",
+          "group_interval": "5m",
+          "repeat_interval": "4h"
+        }
+      ]
+    }
+  ]
+}

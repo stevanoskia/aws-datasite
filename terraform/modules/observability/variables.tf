@@ -99,6 +99,16 @@ variable "grafana_log_groups" {
   }
 }
 
+variable "alerts_topic_name" {
+  description = "Name of the SNS topic that Grafana sends its alerts to (made by 00-bootstrap, with the email subscription)"
+  type        = string
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9_-]{1,256}$", var.alerts_topic_name))
+    error_message = "The topic's name only: its full address holds the account's number, which must not get into the files."
+  }
+}
+
 variable "permissions_boundary_arn" {
   description = "Permissions boundary every project IAM role must carry"
   type        = string

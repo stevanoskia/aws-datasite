@@ -51,6 +51,8 @@ services:
       GF_NEWS_NEWS_FEED_ENABLED: "false"
       # Else Grafana replaces its data source plugins with newer ones from the internet at any start, despite the pinned image
       GF_PLUGINS_PREINSTALL_AUTO_UPDATE: "false"
+      # Where the alerts go (provisioning/alerting/notifications.yaml). From .env, which scripts/alerts_topic.sh writes
+      ALERTS_TOPIC_ARN: "$${ALERTS_TOPIC_ARN:?not set: scripts/alerts_topic.sh writes it into .env}"
     volumes:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
       - ./grafana/dashboards:/var/lib/grafana/dashboards:ro

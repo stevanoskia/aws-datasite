@@ -37,6 +37,7 @@ variables {
   db_security_group_id     = "sg-0db00000000000000"
   db_address_parameter     = "/test/db/address"
   grafana_log_groups       = ["/test/app", "/test/database"]
+  alerts_topic_name        = "test-alerts"
   # The real traffic files, so that the document test below covers them too
   loadgen_files = { for name in fileset("../../../loadgen", "*.{js,json}") : name => file("../../../loadgen/${name}") }
 }
@@ -163,6 +164,58 @@ run "grafana_reads_lines_of_the_given_log_groups_only" {
     ]))
     error_message = "Grafana only reads CloudWatch."
   }
+}
+
+run "grafana_may_only_send_to_the_alerts_topic" {
+  assert {
+    condition = (
+      aws_iam_role_policy.grafana_alerts.role == module.host.role_name
+      && jsondecode(aws_iam_role_policy.grafana_alerts.policy).Statement == [{
+        Sid      = "SendToTheAlertsTopic"
+        Effect   = "Allow"
+        Action   = "sns:Publish"
+        Resource = "arn:aws:sns:eu-north-1:123456789012:test-alerts"
+      }]
+    )
+    error_message = "The monitoring server may publish to the alerts topic and nothing else."
+  }
+}
+
+# The plan prints the documents, and the pipeline's log is public: a compressed account number would pass its filter
+run "the_alert_files_reach_the_server_without_the_account_s_number" {
+  assert {
+    condition = alltrue([
+      for name in ["rules", "notifications"] : strcontains(
+        aws_ssm_document.stack["obs"].content,
+        base64gzip(file("files/obs/alerting/${name}.json")),
+      )
+    ])
+    error_message = "Both alert files must be in the monitoring server's document."
+  }
+
+  assert {
+    condition     = alltrue([for path, content in local.obs_files : !strcontains(content, "123456789012")])
+    error_message = "No file may hold the account's number: the server puts the topic's address together (scripts/alerts_topic.sh)."
+  }
+
+  # After "new" is made, and before install.sh moves the folder and starts Grafana
+  assert {
+    condition = (
+      length(regexall("(?s)new=.*ALERTS_TOPIC='test-alerts'.*get-caller-identity.*mv ..[$]new", aws_ssm_document.stack["obs"].content)) == 1
+      && !strcontains(aws_ssm_document.stack["app"].content, "ALERTS_TOPIC")
+    )
+    error_message = "The monitoring server (only) must write the topic's address before its containers start."
+  }
+}
+
+run "rejects_the_topic_s_full_address" {
+  command = plan
+
+  variables {
+    alerts_topic_name = "arn:aws:sns:eu-north-1:123456789012:test-alerts"
+  }
+
+  expect_failures = [var.alerts_topic_name]
 }
 
 run "rejects_a_pattern_as_log_group" {

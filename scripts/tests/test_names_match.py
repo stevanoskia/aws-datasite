@@ -69,12 +69,14 @@ def test_grafana_may_read_exactly_the_groups_its_dashboards_search():
     assert "/datasite/app" in log_groups_of("terraform/live/30-app/main.tf")
 
 
-def test_the_database_alerts_go_to_the_topic_that_bootstrap_makes():
+def test_every_alert_goes_to_the_topic_that_bootstrap_makes():
     # 20-data looks the topic up by name; the email subscription hangs on the one that 00-bootstrap makes
     def topic(file: str, kind: str) -> str:
         return re.search(rf'^{kind} "aws_sns_topic" "alerts" \{{\s*name\s*=\s*"([^"]+)"', (ROOT / file).read_text(encoding="utf-8"), re.MULTILINE).group(1)
 
-    assert topic("terraform/live/20-data/main.tf", "data") == topic("terraform/live/00-bootstrap/main.tf", "resource")
+    made = topic("terraform/live/00-bootstrap/main.tf", "resource")
+    assert topic("terraform/live/20-data/main.tf", "data") == made
+    assert value("terraform/live/40-observability/main.tf", "alerts_topic_name") == made  # Grafana's alerts
 
 
 def test_every_database_alert_has_the_runbook_its_email_links():

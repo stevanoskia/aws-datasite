@@ -1,0 +1,227 @@
+"""Grafana's alert rules and where they go (terraform/modules/observability/files/obs/alerting), and the script that tries
+them out in the pipeline (scripts/ci_test_alerts.py).
+
+What would hurt: an alert that can never fire or reaches nobody, an email without instructions, emails every morning while
+the servers start, or the account's number in a file that goes through a public pipeline log.
+"""
+
+import json
+import re
+import subprocess
+import sys
+import urllib.parse
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+from test_deploy_scripts import shell_path
+from test_infra_workflow import BASH
+from test_observability_files import jobs_that_exist
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+import ci_test_alerts as live  # noqa: E402
+
+MODULE = ROOT / "terraform/modules/observability"
+RULES = {rule["uid"]: rule for group in live.RULES["groups"] for rule in group["rules"]}
+TITLES = {rule["title"]: uid for uid, rule in RULES.items()}
+
+
+def expression(uid: str) -> str:
+    return RULES[uid]["data"][0]["model"]["expr"]
+
+
+def seconds(duration: str) -> int:
+    number, unit = re.fullmatch(r"(\d+)(s|m|h)", duration).groups()
+    return int(number) * {"s": 1, "m": 60, "h": 3600}[unit]
+
+
+# --- The rules -------------------------------------------------------------------------------
+
+
+def test_every_rule_compares_its_query_with_its_limit():
+    # Another reference, and Grafana would alert on the bare value: always, or never
+    for uid, rule in RULES.items():
+        query, limit = rule["data"]
+        assert (query["refId"], query["model"]["refId"], query["datasourceUid"], query["model"]["instant"]) == ("A", "A", "prometheus", True), uid
+        assert (limit["refId"], limit["model"]["refId"], limit["datasourceUid"]) == ("B", "B", "__expr__"), uid
+        assert (rule["condition"], limit["model"]["type"], limit["model"]["expression"]) == ("B", "threshold", "A"), uid
+
+
+def test_every_alert_has_the_runbook_its_email_links():
+    for uid, rule in RULES.items():
+        assert rule["annotations"]["runbook_url"] == f"{live.RUNBOOKS}{uid}.md", uid
+        runbook = ROOT / f"docs/runbooks/{uid}.md"
+        assert runbook.is_file(), f"{uid}: no runbook"
+        assert f"`{uid}`" in runbook.read_text(encoding="utf-8"), f"{runbook.name} doesn't name its alert"
+        assert len(rule["annotations"]["summary"]) > 40, f"{uid}: the email wouldn't say what happened"
+
+
+def test_the_rules_ask_for_things_that_exist():
+    app = "".join((ROOT / f"app/shop/{name}.py").read_text(encoding="utf-8") for name in ("observe", "database"))
+    defined = set(re.findall(r'(?:Counter|Gauge|GaugeMetricFamily)\(\s*"([a-z_]+)"', app))
+    for uid in RULES:
+        for metric in re.findall(r"\bshop_[a-z_]+", expression(uid)):
+            assert metric.removesuffix("_total") in defined, f"{uid}: the app has no metric {metric}"
+        for job in re.findall(r'job="([^"]+)"', expression(uid)):
+            assert job in jobs_that_exist(), f"{uid}: no job {job}"
+
+
+def test_the_connection_alert_counts_every_way_to_get_no_connection():
+    source = (ROOT / "app/shop/errors.py").read_text(encoding="utf-8")
+    no_use_of_the_database = re.search(r"# The database can't be used.*?\n(.*?)# The request doesn't fit", source, re.DOTALL).group(1)
+    kinds = set(re.findall(r'Kind\("([a-z_]+)", 503', no_use_of_the_database)) - {"transaction_conflict", "database_resources"}
+    assert set(re.search(r'kind=~"([^"]+)"', expression("app-no-connection")).group(1).split("|")) == kinds
+    assert 'Kind("statement_timeout", 504' in source and 'kind="statement_timeout"' in expression("db-statement-timeouts")
+
+
+def test_only_the_database_alert_speaks_when_nothing_is_known():
+    # No data or no Prometheus: one email, not five
+    for uid, rule in RULES.items():
+        wanted = "Alerting" if uid == "db-down" else "OK"
+        assert (rule["noDataState"], rule["execErrState"]) == (wanted, wanted), uid
+
+
+def test_one_failure_gives_one_alert():
+    # While the database is down, the app's failures are no second problem. And once it is back, the failures of the last
+    # minutes are still in the window: the alert must wait longer than that
+    assert ' and on() (min(pg_up{job="postgres"}) == 1)' in expression("app-no-connection")
+    window = re.search(r"\[(\d+[sm])\]", expression("app-no-connection")).group(1)
+    assert seconds(RULES["app-no-connection"]["for"]) > seconds(window) + 30
+
+
+# --- Where they go ---------------------------------------------------------------------------
+
+
+def test_every_rule_reaches_the_topic():
+    (contact,), (policy,) = live.NOTIFICATIONS["contactPoints"], live.NOTIFICATIONS["policies"]
+    (receiver,), (route,) = contact["receivers"], policy["routes"]
+    assert policy["receiver"] == route["receiver"] == contact["name"]
+    folders = {group["folder"] for group in live.RULES["groups"]}
+    assert route["object_matchers"] == [["grafana_folder", "=", folder] for folder in folders]
+    assert receiver["type"] == "sns" and receiver["disableResolveMessage"] is False  # the recovery is mailed too
+
+
+def test_the_emails_keep_to_the_servers_hours():
+    (hours,) = live.NOTIFICATIONS["muteTimes"]
+    assert live.NOTIFICATIONS["policies"][0]["routes"][0]["active_time_intervals"] == [hours["name"]]
+    ((interval,), (span,)) = hours["time_intervals"], hours["time_intervals"][0]["times"]
+    scheduler = (ROOT / "terraform/modules/scheduler/variables.tf").read_text(encoding="utf-8")
+    start, stop = (int(re.search(rf'cron\(0 (\d+) {rest}', scheduler).group(1)) for rest in (r"\? \* MON-FRI", r"\* \* \?"))
+    assert f'"{interval["location"]}"' in scheduler and interval["weekdays"] == ["monday:friday"]
+    # The database needs up to 6 minutes after the start, and the app fails until then
+    assert f"{start:02}:07" <= span["start_time"] <= f"{start:02}:30" and span["end_time"] == f"{stop:02}:00"
+
+
+def test_no_key_and_no_account_in_the_files():
+    text = json.dumps([live.RULES, live.NOTIFICATIONS])
+    assert "arn:" not in text and not re.search(r"\d{12}|access_key|secret_key", text)
+    settings = live.NOTIFICATIONS["contactPoints"][0]["receivers"][0]["settings"]
+    assert settings["topic_arn"] == "$ALERTS_TOPIC_ARN" and settings["sigv4"] == {"region": "eu-north-1"}
+    # Grafana fills in $NAME from its environment there, and only there: any other $ would be emptied
+    assert (settings["subject"] + settings["message"]).count("$") == 0
+
+
+SERVER_SCRIPT = (MODULE / "scripts/alerts_topic.sh").read_text(encoding="utf-8")
+
+
+def on_the_server(folder: Path, answer: str) -> tuple[int, str, Path]:
+    (folder / "aws").write_text(f'#!/usr/bin/env bash\necho "$*" >> "{folder.as_posix()}/calls"\n{answer}\n', newline="\n")
+    (folder / "aws").chmod(0o755)
+    (folder / "new").mkdir()
+    head = f"set -euo pipefail\nPATH=\"{shell_path(folder)}:$PATH\"\nnew='{(folder / 'new').as_posix()}'\nREGION=eu-north-1\nALERTS_TOPIC=test-alerts\n"
+    (folder / "script.sh").write_text(head + SERVER_SCRIPT + "\necho went-on\n", newline="\n")
+    done = subprocess.run([BASH, (folder / "script.sh").as_posix()], capture_output=True, text=True, check=False)
+    return done.returncode, done.stdout + done.stderr, folder / "new/.env"
+
+
+def test_the_server_puts_the_topic_s_address_together(tmp_path):
+    code, output, env = on_the_server(tmp_path, "echo 123456789012")
+    assert code == 0, output
+    assert env.read_text() == "ALERTS_TOPIC_ARN=arn:aws:sns:eu-north-1:123456789012:test-alerts\n"
+    assert "ALERTS_TOPIC_ARN: " in (MODULE / "files/obs/compose.yaml").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("answer", ["echo None", "echo", "echo denied >&2; exit 254"])
+def test_without_its_topic_grafana_is_not_started(tmp_path, answer):
+    # It would start and evaluate, and every alert would go nowhere
+    code, output, env = on_the_server(tmp_path, answer)
+    assert code != 0 and not env.exists() and "went-on" not in output
+
+
+# --- The live test ---------------------------------------------------------------------------
+
+
+def test_the_live_test_changes_only_times():
+    rules, notifications = live.shortened(live.RULES, live.NOTIFICATIONS)
+    for group in rules["groups"]:
+        for short in group["rules"]:
+            real = RULES[short["uid"]]
+            for key in ("title", "condition", "noDataState", "execErrState", "annotations"):
+                assert short[key] == real[key], short["uid"]
+            if short["uid"] != "db-long-transaction":  # its limit is a time
+                assert short["data"][1] == real["data"][1], short["uid"]
+            without_times = [re.sub(r"\d+[sm]\b", "", text) for text in (short["data"][0]["model"]["expr"], expression(short["uid"]))]
+            assert without_times[0] == without_times[1], short["uid"]
+    settings, real = (n["contactPoints"][0]["receivers"][0]["settings"] for n in (notifications, live.NOTIFICATIONS))
+    assert {name: value for name, value in settings.items() if name != "api_url"} == real
+    assert notifications["muteTimes"][0] == live.NOTIFICATIONS["muteTimes"][0]  # loaded, so Grafana checks it
+    assert live.NOTIFICATIONS["policies"][0]["routes"][0]["group_wait"] == "30s", "the original was changed"
+
+
+def test_the_live_test_uses_the_servers_prometheus_and_grafana():
+    config = live.prometheus_config((MODULE / "files/obs/prometheus.yml").read_text(encoding="utf-8"))
+    assert "postgres-exporter:9187" in config and "job_name: shop" in config and "30s" not in config
+    settings = live.grafana_settings((MODULE / "files/obs/compose.yaml").read_text(encoding="utf-8"))
+    assert settings["GF_SERVER_HTTP_ADDR"] == "127.0.0.1" and settings["GF_SERVER_HTTP_PORT"] == "3000"
+    assert {"grafana", "prometheus", "postgres_exporter"} <= set(live.images())
+
+
+def test_the_live_test_s_database_is_the_pipeline_s():
+    images = [re.search(r"postgres@sha256:[0-9a-f]{64}", (ROOT / f".github/workflows/{name}.yml").read_text()).group(0) for name in ("alerts", "loadgen")]
+    assert images[0] == images[1]
+
+
+NOW = datetime(2026, 12, 11, 14, 30)
+ALARM_TEXT = f"ALARM: Database down (since 11 Dec 14:28)\n{RULES['db-down']['annotations']['summary']}\nWhat to do: {live.RUNBOOKS}db-down.md\n\n"
+OK_TEXT = "OK again: Long transaction (from 11 Dec 14:10 to 14:25)\n\n"
+
+
+def mail(subject: str, message: str, **more: str) -> dict[str, str]:
+    return {"Action": "Publish", "TopicArn": live.TOPIC_ARN, "Subject": subject, "Message": message, **more}
+
+
+def test_an_email_is_read():
+    assert live.read_mail(mail("ALARM: Database down.", ALARM_TEXT + OK_TEXT), TITLES, NOW) == ({"db-down"}, {"db-long-transaction"}, [])
+    assert live.read_mail(mail("OK: Long transaction.", OK_TEXT), TITLES, NOW) == (set(), {"db-long-transaction"}, [])
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        mail("ALARM: Database down.", ALARM_TEXT.replace("db-down.md", "db-up.md")),
+        mail("ALARM: Database down.", ALARM_TEXT.replace(RULES["db-down"]["annotations"]["summary"], "")),
+        mail("ALARM: Database down.", ALARM_TEXT.replace("has not answered", "<no value>")),
+        mail("ALARM: Database down.", ALARM_TEXT.replace("14:28", "12:28")),  # the server's time instead of Berlin's
+        mail("ALARM: Database down.", "[FIRING:1] Database down"),  # Grafana's own text
+        mail("OK: Database down.", ALARM_TEXT),
+        mail("ALARM: Database down.", ALARM_TEXT, TopicArn="arn:aws:sns:eu-north-1:123456789012:other"),
+    ],
+    ids=["other runbook", "no summary", "unfilled", "wrong time zone", "not our text", "says OK", "other topic"],
+)
+def test_a_bad_email_is_noticed(bad):
+    assert live.read_mail(bad, TITLES, NOW)[2]
+
+
+def test_the_stand_in_for_sns_keeps_what_it_gets():
+    topic = live.Topic(port=0)
+    body = urllib.parse.urlencode(mail("ALARM: Database down.", ALARM_TEXT)).encode()
+    with urllib.request.urlopen(f"http://127.0.0.1:{topic.server.server_address[1]}/", data=body, timeout=5) as answer:
+        assert answer.status == 200 and b"<MessageId>" in answer.read()
+    assert topic.mails == [mail("ALARM: Database down.", ALARM_TEXT)]
+
+
+def test_files_that_changed_are_noticed_by_the_live_test():
+    with pytest.raises(ValueError, match="no longer fit together"):
+        live.replaced("rate(x[5m])", {"[2m]": "[30s]"})

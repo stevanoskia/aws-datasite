@@ -1,0 +1,150 @@
+{
+  "apiVersion": 1,
+  "groups": [
+    {
+      "orgId": 1,
+      "name": "database",
+      "folder": "Alerts",
+      "interval": "30s",
+      "rules": [
+        {
+          "uid": "db-down",
+          "title": "Database down",
+          "condition": "B",
+          "data": [
+            {
+              "refId": "A",
+              "datasourceUid": "prometheus",
+              "relativeTimeRange": { "from": 600, "to": 0 },
+              "model": { "refId": "A", "instant": true, "expr": "min(pg_up{job=\"postgres\"})" }
+            },
+            {
+              "refId": "B",
+              "datasourceUid": "__expr__",
+              "model": { "refId": "B", "type": "threshold", "expression": "A", "conditions": [{ "evaluator": { "type": "lt", "params": [1] } }] }
+            }
+          ],
+          "for": "2m",
+          "noDataState": "Alerting",
+          "execErrState": "Alerting",
+          "annotations": {
+            "summary": "The database has not answered the monitoring server for 2 minutes, or nothing is known about it.",
+            "runbook_url": "https://github.com/stevanoskia/aws-datasite/blob/main/docs/runbooks/db-down.md"
+          }
+        },
+        {
+          "uid": "app-no-connection",
+          "title": "App gets no database connection",
+          "condition": "B",
+          "data": [
+            {
+              "refId": "A",
+              "datasourceUid": "prometheus",
+              "relativeTimeRange": { "from": 600, "to": 0 },
+              "model": {
+                "refId": "A",
+                "instant": true,
+                "expr": "60 * sum(rate(shop_errors_total{kind=~\"database_unreachable|database_starting|login_failed|connection_lost|connection_limit_role|connection_limit_server|pool_exhausted\"}[2m])) and on() (min(pg_up{job=\"postgres\"}) == 1) or vector(0)"
+              }
+            },
+            {
+              "refId": "B",
+              "datasourceUid": "__expr__",
+              "model": { "refId": "B", "type": "threshold", "expression": "A", "conditions": [{ "evaluator": { "type": "gt", "params": [5] } }] }
+            }
+          ],
+          "for": "3m",
+          "noDataState": "OK",
+          "execErrState": "OK",
+          "annotations": {
+            "summary": "The app fails {{ printf \"%.0f\" $values.A.Value }} requests a minute because it gets no database connection, although the database answers.",
+            "runbook_url": "https://github.com/stevanoskia/aws-datasite/blob/main/docs/runbooks/app-no-connection.md"
+          }
+        },
+        {
+          "uid": "db-statement-timeouts",
+          "title": "Statement timeouts",
+          "condition": "B",
+          "data": [
+            {
+              "refId": "A",
+              "datasourceUid": "prometheus",
+              "relativeTimeRange": { "from": 600, "to": 0 },
+              "model": {
+                "refId": "A",
+                "instant": true,
+                "expr": "sum((shop_errors_total{kind=\"statement_timeout\"} - shop_errors_total{kind=\"statement_timeout\"} offset 10m >= 0) or shop_errors_total{kind=\"statement_timeout\"}) or vector(0)"
+              }
+            },
+            {
+              "refId": "B",
+              "datasourceUid": "__expr__",
+              "model": { "refId": "B", "type": "threshold", "expression": "A", "conditions": [{ "evaluator": { "type": "gt", "params": [5] } }] }
+            }
+          ],
+          "for": "0s",
+          "noDataState": "OK",
+          "execErrState": "OK",
+          "annotations": {
+            "summary": "{{ printf \"%.0f\" $values.A.Value }} requests failed within 10 minutes because their statement reached the app's time limit of 30 seconds.",
+            "runbook_url": "https://github.com/stevanoskia/aws-datasite/blob/main/docs/runbooks/db-statement-timeouts.md"
+          }
+        },
+        {
+          "uid": "db-long-transaction",
+          "title": "Long transaction",
+          "condition": "B",
+          "data": [
+            {
+              "refId": "A",
+              "datasourceUid": "prometheus",
+              "relativeTimeRange": { "from": 600, "to": 0 },
+              "model": { "refId": "A", "instant": true, "expr": "max(pg_stat_activity_max_tx_duration{job=\"postgres\",backend_type=\"client backend\"}) or vector(0)" }
+            },
+            {
+              "refId": "B",
+              "datasourceUid": "__expr__",
+              "model": { "refId": "B", "type": "threshold", "expression": "A", "conditions": [{ "evaluator": { "type": "gt", "params": [300] } }] }
+            }
+          ],
+          "for": "0s",
+          "noDataState": "OK",
+          "execErrState": "OK",
+          "annotations": {
+            "summary": "A transaction has been open for {{ humanizeDuration $values.A.Value }}. It can block others, and dead rows can't be cleaned up until it ends.",
+            "runbook_url": "https://github.com/stevanoskia/aws-datasite/blob/main/docs/runbooks/db-long-transaction.md"
+          }
+        },
+        {
+          "uid": "db-connections-high",
+          "title": "Connections nearly used up",
+          "condition": "B",
+          "data": [
+            {
+              "refId": "A",
+              "datasourceUid": "prometheus",
+              "relativeTimeRange": { "from": 600, "to": 0 },
+              "model": {
+                "refId": "A",
+                "instant": true,
+                "expr": "100 * sum(pg_stat_activity_count{job=\"postgres\",backend_type=\"client backend\"}) / (max(pg_settings_max_connections{job=\"postgres\"}) - max(pg_settings_superuser_reserved_connections{job=\"postgres\"}) - max(pg_settings_reserved_connections{job=\"postgres\"}))"
+              }
+            },
+            {
+              "refId": "B",
+              "datasourceUid": "__expr__",
+              "model": { "refId": "B", "type": "threshold", "expression": "A", "conditions": [{ "evaluator": { "type": "gt", "params": [80] } }] }
+            }
+          ],
+          "for": "2m",
+          "noDataState": "OK",
+          "execErrState": "OK",
+          "annotations": {
+            "summary": "{{ printf \"%.0f\" $values.A.Value }} % of the connections that logins may open are in use. At 100 % nobody gets in any more, not even to look.",
+            "runbook_url": "https://github.com/stevanoskia/aws-datasite/blob/main/docs/runbooks/db-connections-high.md"
+          }
+        }
+      ]
+    }
+  ]
+}
