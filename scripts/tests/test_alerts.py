@@ -115,6 +115,13 @@ def test_the_emails_keep_to_the_servers_hours():
     assert f"{start:02}:07" <= span["start_time"] <= f"{start:02}:30" and span["end_time"] == f"{stop:02}:00"
 
 
+def test_nobody_gets_the_same_email_again_and_again():
+    # Grafana sends what is over again for 15 minutes, each rule every 30 to 60 s. Emails in shorter steps would each hold
+    # another part of it, so each would count as news
+    for notifications in (live.NOTIFICATIONS, live.shortened(live.RULES, live.NOTIFICATIONS)[1]):
+        assert seconds(notifications["policies"][0]["routes"][0]["group_interval"]) >= 60
+
+
 def test_no_key_and_no_account_in_the_files():
     text = json.dumps([live.RULES, live.NOTIFICATIONS])
     assert "arn:" not in text and not re.search(r"\d{12}|access_key|secret_key", text)
@@ -234,6 +241,13 @@ def test_an_email_is_read():
 )
 def test_a_bad_email_is_noticed(bad):
     assert live.read_mail(bad, TITLES, NOW)[2]
+
+
+def test_emails_that_say_the_same_are_noticed():
+    alarm, with_an_end, over = mail("ALARM: Database down.", ALARM_TEXT), mail("ALARM: Database down.", ALARM_TEXT + OK_TEXT), mail("OK: Long transaction.", OK_TEXT)
+    assert live.repeated([alarm, with_an_end, over], TITLES, NOW) == []
+    (problem,) = live.repeated([alarm, with_an_end, over, alarm], TITLES, NOW)  # not only right after each other
+    assert "db-down" in problem
 
 
 def test_the_stand_in_for_sns_keeps_what_it_gets():

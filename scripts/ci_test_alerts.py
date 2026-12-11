@@ -65,7 +65,8 @@ def shortened(rules: dict, notifications: dict) -> tuple[dict, dict]:
     always = {"orgId": 1, "name": "always", "time_intervals": [{"times": [{"start_time": "00:00", "end_time": "24:00"}]}]}
     notifications["muteTimes"].append(always)
     for route in notifications["policies"][0]["routes"]:
-        route.update(active_time_intervals=["always"], group_wait="1s", group_interval="10s")
+        # Not shorter than a minute: Grafana repeats what is over every 30 s (fixed), and each email would hold another part of it
+        route.update(active_time_intervals=["always"], group_wait="1s", group_interval="60s")
     notifications["contactPoints"][0]["receivers"][0]["settings"]["api_url"] = f"http://127.0.0.1:{TOPIC_PORT}"
     return rules, notifications
 
@@ -155,6 +156,12 @@ def read_mail(mail: dict[str, str], titles: dict[str, str], now: datetime) -> tu
     if not subject.startswith(word) or len(subject) > 100:
         problems.append(f"subject {subject!r} for {sorted(named)}")
     return firing, over, problems
+
+
+def repeated(mails: list[dict[str, str]], titles: dict[str, str], now: datetime) -> list[str]:
+    """Emails that say what an earlier one said already."""
+    said = [(frozenset(firing), frozenset(over)) for firing, over, _ in (read_mail(mail, titles, now) for mail in mails)]
+    return [f"the same email {said.count(one)} times: firing {sorted(one[0])}, over {sorted(one[1])}" for one in dict.fromkeys(said) if said.count(one) > 1]
 
 
 # --- The test --------------------------------------------------------------------------------
@@ -345,21 +352,22 @@ def scenario(stack: Stack) -> None:
     before = len(stack.topic.mails)
     traffic = Traffic()
     run("docker", "stop", "database")
-    took = wait_for("db-down fires and is mailed", lambda: stack.mails(before)[0] == {"db-down"}, 120)
+    took = wait_for("db-down fires and is mailed", lambda: stack.mails(before)[0] == {"db-down"}, 180)
     say(f"fired and mailed after {took:.0f} s without a database: db-down")
     time.sleep(75)  # longer than the app's alert would need
     if traffic.statuses.count(503) < 20:
         raise SystemExit(f"::error::the app did not fail: {traffic.statuses}")
     run("docker", "start", "database")
-    took = wait_for("db-down is over and mailed", lambda: not stack.firing() and stack.mails(before)[1] == {"db-down"}, 120)
-    time.sleep(45)  # the app's old failures are still in its alert's window
+    # The emails also name what ended in the 15 minutes before: the first part of this test
+    took = wait_for("db-down is over and mailed", lambda: not stack.firing() and "db-down" in stack.mails(before)[1], 180)
+    time.sleep(75)  # the app's old failures are still in its alert's window, and an email comes at most every minute
     traffic.stop()
-    firing, over, problems = stack.mails(before)
-    if firing != {"db-down"} or over != {"db-down"}:
-        problems.append(f"emails about more than the database: {sorted(firing | over)}")
+    firing, _, problems = stack.mails(before)
+    if firing != {"db-down"}:
+        problems.append(f"emails about more than the database: {sorted(firing)}")
     say(f"over and mailed after {took:.0f} s; no other alert, although the app failed {traffic.statuses.count(503)} requests")
 
-    problems += stack.mails()[2]
+    problems += stack.mails()[2] + repeated(stack.topic.mails, stack.titles, datetime.now(ZoneInfo("Europe/Berlin")).replace(tzinfo=None))
     print(f"- {len(stack.topic.mails)} emails, problems: {len(problems)}\n")
     for mail in (stack.topic.mails[0], stack.topic.mails[-1]):
         print("```\n" + mail["Subject"] + "\n\n" + mail["Message"].strip() + "\n```")

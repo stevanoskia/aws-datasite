@@ -83,6 +83,8 @@ Files: [`alerting/rules.json`](../../terraform/modules/observability/files/obs/a
 - **The limits fit this instance size and this disk.** A larger instance has another baseline and needs a new look.
 - **Grafana's alerts depend on the monitoring server.** When it is down, they are silent; the CloudWatch alarms are not.
 - **No email outside the working hours,** not even a recovery: if an alert ends after 19:00, the email about its end may never come.
+- **An email at most every 5 minutes,** holding everything that fires, and what ended in the last 15 minutes. An alert that begins shortly after
+  another one is therefore mailed up to 5 minutes later.
 - **Every change of the files restarts Grafana and Prometheus.** For about a minute nothing is evaluated.
 - **Not seen by these alerts:** a slow app that still answers, errors that aren't about connections or time limits, deadlocks, and CPU credits.
 - **The email comes from AWS** and names the account and the instance; it goes to one private address.
