@@ -178,6 +178,11 @@ def test_the_live_test_changes_only_times():
     assert live.NOTIFICATIONS["policies"][0]["routes"][0]["group_wait"] == "30s", "the original was changed"
 
 
+def test_the_live_test_causes_every_alert():
+    # A rule it doesn't cause would reach the servers untried: its query, its metric and its email never seen working
+    assert live.WITH_THE_DATABASE_UP | {"db-down"} == set(RULES)
+
+
 def test_the_live_test_prepares_every_file_its_containers_get(tmp_path, monkeypatch):
     # Its whole start, without Docker: the first real run is in the pipeline, minutes after a push
     commands = []

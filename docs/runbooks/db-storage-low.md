@@ -32,7 +32,7 @@ Making the disk larger takes time, and it can't be made larger twice within 6 ho
 - **A statement writes huge temporary files:** cancel it (`select pg_cancel_backend(<pid>);`); its files are removed at once.
 - **An unused replication slot keeps the log:** `select pg_drop_replication_slot('<name>');`
 - **A trial index or an old copy of a table:** drop it.
-- **Dead rows** (`n_dead_tup` high): `vacuum <table>` makes the space usable again inside the table, but doesn't give it back to the disk.
+- **Dead rows** (`n_dead_tup` high; it counts only since the last evening stop, [ADR-0005](../adr/0005-database.md)): `vacuum <table>` makes the space usable again inside the table, but doesn't give it back to the disk.
 - **The data really grew:** a larger `storage_gb` in [`modules/rds-postgres`](../../terraform/modules/rds-postgres/variables.tf), through the
   pipeline. The disk can grow without a stop, but never shrink, and every GB costs about $0.13 a month.
 

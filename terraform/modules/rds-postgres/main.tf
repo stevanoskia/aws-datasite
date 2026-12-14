@@ -49,14 +49,15 @@ locals {
     "track_io_timing" = { value = "1", apply_method = "pending-reboot" } # I/O times in plans and statistics
 
     # dynamic
-    "log_min_duration_statement"    = { value = "500" }  # log statements slower than 500 ms
-    "auto_explain.log_min_duration" = { value = "500" }  # ... together with their plan
-    "auto_explain.log_analyze"      = { value = "0" }    # off: it instruments every statement. On only during an investigation
-    "auto_explain.log_buffers"      = { value = "1" }    # ... and buffer use
-    "auto_explain.log_timing"       = { value = "0" }    # per-node timing would slow down every statement
-    "log_lock_waits"                = { value = "1" }    # waits longer than deadlock_timeout (1 s)
-    "log_temp_files"                = { value = "1024" } # sorts and hashes that spill more than 1 MB to disk
-    "log_autovacuum_min_duration"   = { value = "1000" } # autovacuum runs longer than 1 s
+    "log_min_duration_statement"         = { value = "500" }  # log statements slower than 500 ms
+    "auto_explain.log_min_duration"      = { value = "500" }  # ... together with their plan
+    "auto_explain.log_analyze"           = { value = "0" }    # off: it instruments every statement. On only during an investigation
+    "auto_explain.log_buffers"           = { value = "1" }    # ... and buffer use
+    "auto_explain.log_timing"            = { value = "0" }    # per-node timing would slow down every statement
+    "log_lock_waits"                     = { value = "1" }    # waits longer than deadlock_timeout (1 s)
+    "log_temp_files"                     = { value = "1024" } # sorts and hashes that spill more than 1 MB to disk
+    "log_autovacuum_min_duration"        = { value = "1000" } # autovacuum runs longer than 1 s ...
+    "rds.force_autovacuum_logging_level" = { value = "log" }  # ... with RDS's own switch: at its default (warning) none at all
 
     # Who, what and why: RDS offers only this prefix besides its default. It adds milliseconds, the error code (%e),
     # the session (%c) and the client's application name (%a) to every line of a session

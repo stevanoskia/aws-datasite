@@ -18,7 +18,9 @@ The project needs PostgreSQL on the smallest practical RDS instance, private, an
 | Disk | 20 GB | Can grow later, can never shrink |
 
 **Settings for the investigations:** `pg_stat_statements` and `auto_explain` are loaded; statements slower than 500 ms are logged with their plan;
-lock waits, temporary files over 1 MB and autovacuum runs over 1 s are logged; I/O timing is on. `auto_explain.log_analyze` is **off**, because it
+lock waits, temporary files over 1 MB and autovacuum runs over 1 s are logged; I/O timing is on. For autovacuum RDS has a switch of its own,
+`rds.force_autovacuum_logging_level`: at its default (`warning`) no autovacuum run is logged, whatever `log_autovacuum_min_duration` says,
+so it is set to `log`. `auto_explain.log_analyze` is **off**, because it
 instruments every statement; it is switched on only during an investigation. Performance Insights keeps 7 days (free).
 The log is exported to CloudWatch Logs (`/aws/rds/instance/aws-datasite-db/postgresql`) and kept 90 days there; RDS keeps its
 own files for 3 days ([ADR-0012](0012-central-logs.md)).
@@ -59,6 +61,15 @@ Code: [`modules/rds-postgres`](../../terraform/modules/rds-postgres/main.tf), [`
 - **Log volume:** a login is two lines and a session end one; the app keeps its connections in a pool. RDS's internal user
   `rdsadmin` logs its own logins too: about 90 lines (16 KB) an hour. The database exporter (`shop_monitor`,
   [ADR-0009](0009-metrics-prometheus-grafana.md)) logs in for every scrape, every 30 s: about 360 lines an hour.
+- **The statistics start again every evening.** RDS's stop ends PostgreSQL without a shutdown, starts it for a crash recovery and only then
+  shuts it down properly. The log shows it at every stop: "database system was interrupted", "not properly shut down; automatic recovery in
+  progress", then "received fast shutdown request". After a crash recovery PostgreSQL resets all its statistics counters: those of
+  `pg_stat_statements`, of each database and of each table (`n_dead_tup`, `n_mod_since_analyze`, `last_autovacuum`). The morning's start
+  is clean and keeps them.
+- **Autovacuum counts from zero each day:** it decides by those counters. RDS vacuums a table when a tenth of its rows are dead, and
+  analyzes it when a twentieth changed. The background traffic writes about 6,300 requests a day (4,500 events, 1,000 orders,
+  720 reviews) into tables of 0.1 to 15 million rows, so no large table reaches either limit within a day: their dead rows and their
+  planner statistics are not maintained automatically. `pg_stat_statements` holds at most one working day.
 - **Every reload of the settings,** each morning's start included, logs that RDS's own `unix_socket_permissions` needs a
   restart and that the configuration file "contains errors; unaffected changes were applied". Both come from RDS, not
   from this parameter group, and the other settings apply.
@@ -92,7 +103,11 @@ In the account:
   the password check; the app from its own server 49–60 ms. The app's sessions carry `shop-app`.
 - The master password was rotated once with these settings on: around the rotation the log holds no `ALTER ROLE`, no
   password and no verifier; RDS's internal user logged only its logins.
+- From 1 to 14 December, with `rds.force_autovacuum_logging_level` at its default, the log held no autovacuum line at all.
+- The evening reset: on 14 December `pg_stat_wal.stats_reset` and `pg_stat_statements_info.stats_reset` both read 11 December
+  18:00:54 UTC, the second of the crash recovery in that evening's stop; the weekend and Monday's clean start kept them.
 
 ## Outcome and further improvements
 The database is private, encrypted and ready for the investigations. Recommended improvements: clients verify the server's certificate
-(`sslmode=verify-full`), and longer backup retention on a paid plan.
+(`sslmode=verify-full`), longer backup retention on a paid plan, and maintenance that doesn't depend on one day's counters (a scheduled
+`VACUUM (ANALYZE)` of the large tables, or lower limits per table), chosen with measurements in the query investigations.

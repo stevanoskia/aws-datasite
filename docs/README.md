@@ -38,8 +38,10 @@ answers the same questions: what, why, how, alternatives, why this one, drawback
 | [`aws-datasite-db-reads-slow`](runbooks/db-reads-slow.md) | The database's disk answers slowly |
 | [`aws-datasite-db-storage-low`](runbooks/db-storage-low.md) | The database's disk fills up |
 | [`aws-datasite-db-memory-critical`](runbooks/db-memory-critical.md) | The database crashed and ran critically low on memory |
+| [`aws-datasite-db-logins-failed`](runbooks/db-logins-failed.md) | Logins to the database are refused: an old password, or somebody guessing |
 | [`db-down`](runbooks/db-down.md) | The database doesn't answer, or nothing is known about it |
 | [`app-no-connection`](runbooks/app-no-connection.md) | The database is up, but the app gets no connection |
 | [`db-statement-timeouts`](runbooks/db-statement-timeouts.md) | Statements reach the app's time limit of 30 seconds |
 | [`db-long-transaction`](runbooks/db-long-transaction.md) | A transaction stays open, holds its locks and stops the cleanup |
 | [`db-connections-high`](runbooks/db-connections-high.md) | The database's connections are nearly used up |
+| [`db-deadlocks`](runbooks/db-deadlocks.md) | Transactions waited for each other, and PostgreSQL ended one of them |

@@ -143,6 +143,31 @@
             "summary": "{{ printf \"%.0f\" $values.A.Value }} % of the connections that logins may open are in use. At 100 % nobody gets in any more, not even to look.",
             "runbook_url": "https://github.com/stevanoskia/aws-datasite/blob/main/docs/runbooks/db-connections-high.md"
           }
+        },
+        {
+          "uid": "db-deadlocks",
+          "title": "Deadlock",
+          "condition": "B",
+          "data": [
+            {
+              "refId": "A",
+              "datasourceUid": "prometheus",
+              "relativeTimeRange": { "from": 600, "to": 0 },
+              "model": { "refId": "A", "instant": true, "expr": "sum(increase(pg_stat_database_deadlocks{job=\"postgres\"}[10m])) or vector(0)" }
+            },
+            {
+              "refId": "B",
+              "datasourceUid": "__expr__",
+              "model": { "refId": "B", "type": "threshold", "expression": "A", "conditions": [{ "evaluator": { "type": "gt", "params": [0] } }] }
+            }
+          ],
+          "for": "0s",
+          "noDataState": "OK",
+          "execErrState": "OK",
+          "annotations": {
+            "summary": "A deadlock within the last 10 minutes: transactions waited for each other, and PostgreSQL ended one of them with an error ({{ printf \"%.0f\" $values.A.Value }} in all).",
+            "runbook_url": "https://github.com/stevanoskia/aws-datasite/blob/main/docs/runbooks/db-deadlocks.md"
+          }
         }
       ]
     }

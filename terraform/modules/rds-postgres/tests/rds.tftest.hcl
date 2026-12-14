@@ -156,6 +156,30 @@ run "the_log_says_who_what_and_why" {
   }
 }
 
+# log_autovacuum_min_duration alone logs nothing on RDS: its own switch stands at "warning" unless it is set here
+run "autovacuum_is_logged" {
+  assert {
+    condition = anytrue([
+      for p in aws_db_parameter_group.this.parameter :
+      p.name == "rds.force_autovacuum_logging_level" && p.value == "log" && p.apply_method == "immediate"
+    ])
+    error_message = "rds.force_autovacuum_logging_level must be log, or autovacuum runs never reach the log."
+  }
+
+  assert {
+    condition     = anytrue([for p in aws_db_parameter_group.this.parameter : p.name == "log_autovacuum_min_duration" && tonumber(p.value) >= 0])
+    error_message = "log_autovacuum_min_duration must be set: -1 logs no run."
+  }
+}
+
+# The alarm about refused logins counts lines in this group: the other group has no logins
+run "the_postgresql_log_group_is_handed_on" {
+  assert {
+    condition     = output.postgresql_log_group == aws_cloudwatch_log_group.exports["postgresql"].name && endswith(output.postgresql_log_group, "/postgresql")
+    error_message = "The output must name the group with the PostgreSQL log."
+  }
+}
+
 run "rejects_database_logs_kept_forever" {
   command = plan
 

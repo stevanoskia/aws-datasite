@@ -4,8 +4,8 @@
 
 Starts the database, the app, the exporter, Prometheus and Grafana as on the servers, with the files of
 terraform/modules/observability, and a stand-in for SNS that keeps what Grafana sends. Then it causes the real
-failures: no connection for the app, statements stopped by the time limit, an open transaction, connections used up,
-and at last a stopped database. Only times are shortened (shortened(), prometheus_config()), so that minutes become
+failures: no connection for the app, statements stopped by the time limit, an open transaction, a deadlock,
+connections used up, and at last a stopped database. Only times are shortened (shortened(), prometheus_config()), so that minutes become
 seconds; the limits, the queries, the texts and the routing are the servers' own.
 """
 
@@ -34,7 +34,7 @@ NOTIFICATIONS = json.loads((MODULE / "files/obs/alerting/notifications.json").re
 TOPIC_PORT = 4566
 TOPIC_ARN = "arn:aws:sns:eu-north-1:123456789012:test-alerts"
 APP, FAST_APP = "http://127.0.0.1:8000", "http://127.0.0.1:8001"  # the second app has a time limit of 300 ms
-WITH_THE_DATABASE_UP = {"app-no-connection", "db-statement-timeouts", "db-long-transaction", "db-connections-high"}
+WITH_THE_DATABASE_UP = {"app-no-connection", "db-statement-timeouts", "db-long-transaction", "db-connections-high", "db-deadlocks"}
 
 
 # --- The servers' files, with shorter times --------------------------------------------------
@@ -51,7 +51,7 @@ def replaced(text: str, pairs: dict[str, str]) -> str:
 def shortened(rules: dict, notifications: dict) -> tuple[dict, dict]:
     """The alert files for this test: the same rules and texts, with minutes turned into seconds."""
     rules, notifications = copy.deepcopy(rules), copy.deepcopy(notifications)
-    expressions = {"app-no-connection": {"[2m]": "[30s]"}, "db-statement-timeouts": {"offset 10m": "offset 1m"}}
+    expressions = {"app-no-connection": {"[2m]": "[30s]"}, "db-statement-timeouts": {"offset 10m": "offset 1m"}, "db-deadlocks": {"[10m]": "[1m]"}}
     for group in rules["groups"]:
         group["interval"] = "10s"  # Grafana's shortest
         for rule in group["rules"]:
@@ -334,6 +334,27 @@ def scenario(stack: Stack) -> None:
     held[1].execute("rollback")  # at once: the exporter's own queries wait for this lock too
     if stopped.count(504) < 6:
         raise SystemExit(f"::error::the time limit stopped too few statements: {stopped}")
+    # Two transactions that each wait for the other's lock: PostgreSQL ends one of them after deadlock_timeout. Advisory
+    # locks, so that no row is touched
+    both, ended = threading.Barrier(2), []
+
+    def take(connection: psycopg.Connection, mine: int, theirs: int) -> None:
+        connection.execute("begin")
+        connection.execute("select pg_advisory_xact_lock(%s)", (mine,))
+        both.wait()
+        try:
+            connection.execute("select pg_advisory_xact_lock(%s)", (theirs,))
+        except psycopg.errors.DeadlockDetected:
+            ended.append(mine)
+        connection.execute("rollback")
+
+    crosswise = [threading.Thread(target=take, args=(held[3 + i], 1 + i, 2 - i)) for i in range(2)]
+    for thread in crosswise:
+        thread.start()
+    for thread in crosswise:
+        thread.join()
+    if len(ended) != 1:
+        raise SystemExit(f"::error::not one deadlock, but transactions ended: {ended}")
     held[2].execute("alter role shop_app connection limit 0")
     held[2].execute("select pg_terminate_backend(pid) from pg_stat_activity where usename = 'shop_app'")
     traffic = Traffic()

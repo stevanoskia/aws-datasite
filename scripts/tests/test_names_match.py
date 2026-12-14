@@ -83,7 +83,7 @@ def test_every_database_alert_has_the_runbook_its_email_links():
     module = (ROOT / "terraform/modules/db-alerts/main.tf").read_text(encoding="utf-8")
     alarms = re.findall(r'^    "([a-z-]+)" = \{$', module, re.MULTILINE)
     written_out = re.findall(r"\$\{var\.runbooks_url\}/db-([a-z-]+)\.md", module)
-    assert len(alarms) == 3 and written_out == ["memory-critical"]
+    assert len(alarms) == 3 and sorted(written_out) == ["logins-failed", "memory-critical"]
 
     for alert in alarms + written_out:
         runbook = ROOT / f"docs/runbooks/db-{alert}.md"

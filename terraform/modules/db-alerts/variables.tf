@@ -18,6 +18,11 @@ variable "runbooks_url" {
   type        = string
 }
 
+variable "postgres_log_group" {
+  description = "CloudWatch log group with the PostgreSQL log, in which refused logins are counted"
+  type        = string
+}
+
 variable "permissions_boundary_arn" {
   description = "Permissions boundary every project IAM role must carry"
   type        = string
@@ -49,4 +54,15 @@ variable "free_storage_min_gb" {
   description = "Fires when less than this is free on the disk, in GB"
   type        = number
   default     = 4
+}
+
+variable "failed_logins_max" {
+  description = "Fires when more logins than this are refused within 5 minutes"
+  type        = number
+  default     = 5
+
+  validation {
+    condition     = var.failed_logins_max >= 1 && floor(var.failed_logins_max) == var.failed_logins_max
+    error_message = "A whole number of at least 1 (at 0 every typing mistake would be mailed)."
+  }
 }

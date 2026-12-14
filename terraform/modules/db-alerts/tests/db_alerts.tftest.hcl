@@ -17,6 +17,7 @@ variables {
   db_instance_id           = "test-db"
   topic_arn                = "arn:aws:sns:eu-north-1:123456789012:test-alerts"
   runbooks_url             = "https://example.com/runbooks"
+  postgres_log_group       = "/aws/rds/instance/test-db/postgresql"
   permissions_boundary_arn = "arn:aws:iam::123456789012:policy/test-boundary"
 }
 
@@ -181,6 +182,73 @@ run "rejects_a_burst_limit_that_is_no_percentage" {
   }
 
   expect_failures = [var.disk_burst_min_percent]
+}
+
+# --- Refused logins ---
+
+run "refused_logins_are_counted_in_the_database_log" {
+  assert {
+    condition = (
+      aws_cloudwatch_log_metric_filter.logins_failed.log_group_name == "/aws/rds/instance/test-db/postgresql"
+      && aws_cloudwatch_log_metric_filter.logins_failed.pattern == "%:28[0-9A-Z]{3}:.*:FATAL:%"
+      && aws_cloudwatch_log_metric_filter.logins_failed.metric_transformation[0].value == "1"
+    )
+    error_message = "The filter must count each FATAL line with an error code of class 28 in the PostgreSQL log, once."
+  }
+
+  # A filter and an alarm that name different metrics: the alarm waits for values that never come
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.logins_failed.namespace == aws_cloudwatch_log_metric_filter.logins_failed.metric_transformation[0].namespace
+      && aws_cloudwatch_metric_alarm.logins_failed.metric_name == aws_cloudwatch_log_metric_filter.logins_failed.metric_transformation[0].name
+      && !startswith(aws_cloudwatch_metric_alarm.logins_failed.namespace, "AWS/")
+    )
+    error_message = "The alarm must watch the filter's own metric (AWS/ namespaces are reserved)."
+  }
+}
+
+run "more_than_five_refused_logins_in_five_minutes_are_mailed" {
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.logins_failed.statistic == "Sum"
+      && aws_cloudwatch_metric_alarm.logins_failed.comparison_operator == "GreaterThanThreshold"
+      && aws_cloudwatch_metric_alarm.logins_failed.threshold == 5
+      && aws_cloudwatch_metric_alarm.logins_failed.period == 300
+      && aws_cloudwatch_metric_alarm.logins_failed.evaluation_periods == 1
+    )
+    error_message = "The alarm must fire when more than 5 logins are refused within one 5-minute period."
+  }
+
+  # Without a refused login the filter sends nothing: that is no login problem, and "ignore" would never recover
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.logins_failed.treat_missing_data == "notBreaching"
+    error_message = "No value must count as no refused login."
+  }
+
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.logins_failed.alarm_actions == toset([var.topic_arn])
+      && aws_cloudwatch_metric_alarm.logins_failed.ok_actions == toset([var.topic_arn])
+      && aws_cloudwatch_metric_alarm.logins_failed.actions_enabled
+      && strcontains(aws_cloudwatch_metric_alarm.logins_failed.alarm_description, "https://example.com/runbooks/db-logins-failed.md")
+    )
+    error_message = "The alarm and its recovery must go to the topic, with the runbook."
+  }
+
+  assert {
+    condition     = contains(output.alarm_names, aws_cloudwatch_metric_alarm.logins_failed.alarm_name)
+    error_message = "The alarm must be listed with the others."
+  }
+}
+
+run "rejects_no_limit_for_refused_logins" {
+  command = plan
+
+  variables {
+    failed_logins_max = 0
+  }
+
+  expect_failures = [var.failed_logins_max]
 }
 
 # The limit is given in milliseconds: 0.01 (seconds) would fire all day

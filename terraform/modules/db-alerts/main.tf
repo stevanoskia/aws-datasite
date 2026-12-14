@@ -1,5 +1,6 @@
-# Emails about the database instance itself: CloudWatch alarms on three of its metrics, and an EventBridge rule for the
-# event RDS writes when memory ran low. AWS evaluates both, so they work when the monitoring server doesn't.
+# Emails about the database instance itself: CloudWatch alarms on three of its metrics and on refused logins in its log,
+# and an EventBridge rule for the event RDS writes when memory ran low. AWS evaluates them, so they work when the
+# monitoring server doesn't.
 
 data "aws_caller_identity" "current" {}
 
@@ -134,4 +135,48 @@ resource "aws_iam_role_policy" "events" {
       Resource = var.topic_arn
     }]
   })
+}
+
+# --- Refused logins, counted in the database log ------------------------------------------
+# Class 28 of the error codes: a wrong password (28P01), an unknown login or a connection without TLS (28000). Only the
+# FATAL line counts; a DETAIL line with the same code follows it. The code is the field between colons that
+# log_line_prefix puts there (%e); a client's port, which may be 28000 too, is in brackets.
+
+locals {
+  logins_failed = "${local.full_name}-logins-failed"
+}
+
+resource "aws_cloudwatch_log_metric_filter" "logins_failed" {
+  name           = local.logins_failed
+  log_group_name = var.postgres_log_group
+  pattern        = "%:28[0-9A-Z]{3}:.*:FATAL:%"
+
+  metric_transformation {
+    namespace = "${var.name_prefix}/database"
+    name      = "LoginsFailed"
+    value     = "1"
+    unit      = "Count"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "logins_failed" {
+  alarm_name        = local.logins_failed
+  alarm_description = "More than ${var.failed_logins_max} logins to the database were refused within 5 minutes: a wrong password, an unknown login or a connection without TLS. Only machines inside the network reach the database. What to do: ${var.runbooks_url}/db-logins-failed.md"
+
+  namespace   = aws_cloudwatch_log_metric_filter.logins_failed.metric_transformation[0].namespace
+  metric_name = aws_cloudwatch_log_metric_filter.logins_failed.metric_transformation[0].name
+  statistic   = "Sum"
+
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = var.failed_logins_max
+  period              = 300
+  evaluation_periods  = 1
+  datapoints_to_alarm = 1
+
+  # The filter sends a value only when a line matches: no value means no refused login
+  treat_missing_data = "notBreaching"
+
+  actions_enabled = true
+  alarm_actions   = [var.topic_arn]
+  ok_actions      = [var.topic_arn]
 }

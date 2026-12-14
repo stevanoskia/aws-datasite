@@ -3,7 +3,7 @@
 #   data.network       reads the outputs of 10-network (VPC, db subnets, app security group)
 #   module.postgres    private RDS PostgreSQL, reachable from the app server only
 #   module.schedule    weekdays 07:00-19:00 only
-#   module.alerts      emails when the instance runs into its limits
+#   module.alerts      emails when the instance runs into its limits, or logins are refused
 
 data "terraform_remote_state" "network" {
   backend = "s3"
@@ -62,6 +62,7 @@ module "alerts" {
 
   name_prefix              = var.project
   db_instance_id           = module.postgres.instance_id
+  postgres_log_group       = module.postgres.postgresql_log_group
   topic_arn                = data.aws_sns_topic.alerts.arn
   runbooks_url             = "https://github.com/stevanoskia/aws-datasite/blob/main/docs/runbooks"
   permissions_boundary_arn = data.aws_iam_policy.boundary.arn

@@ -24,6 +24,7 @@ Code: module [`db-alerts`](../../terraform/modules/db-alerts/main.tf), used by [
 | `aws-datasite-db-reads-slow` | a read takes more than 10 ms on average for 10 minutes | [db-reads-slow](../runbooks/db-reads-slow.md) |
 | `aws-datasite-db-storage-low` | less than 4 GB free for 10 minutes | [db-storage-low](../runbooks/db-storage-low.md) |
 | `aws-datasite-db-memory-critical` | RDS reports "critically low on memory" (`RDS-EVENT-0404`) | [db-memory-critical](../runbooks/db-memory-critical.md) |
+| `aws-datasite-db-logins-failed` | more than 5 logins refused within 5 minutes, counted in the database log | [db-logins-failed](../runbooks/db-logins-failed.md) |
 
 - **Evaluated by AWS, not by Grafana:** these are facts about the instance that CloudWatch has anyway, and the alerts work when the
   monitoring server is stopped or broken.
@@ -36,6 +37,10 @@ Code: module [`db-alerts`](../../terraform/modules/db-alerts/main.tf), used by [
 - **The rule has its own role,** which may send to this topic only and which only this rule may use. The topic keeps AWS's default policy.
 - **A second source, `datasite.test`:** nobody but AWS can send events as `aws.rds`, so the rule also accepts this one. A test event with
   it takes the whole way to the email.
+- **Refused logins are counted in the exported log:** a metric filter counts each `FATAL` line with an error code of class 28 (`28P01`
+  wrong password, `28000` unknown login or no TLS); the `DETAIL` line that follows has the same code and isn't counted. Here no value means no
+  refused login, so this alarm counts missing values as healthy and recovers by itself. Only machines inside the network reach the
+  database: more than a person typing again is an old password in a program, or somebody guessing.
 
 ### Inside the database, and the app: Grafana
 Files: [`alerting/rules.json`](../../terraform/modules/observability/files/obs/alerting/rules.json) and
@@ -49,6 +54,7 @@ Files: [`alerting/rules.json`](../../terraform/modules/observability/files/obs/a
 | `db-statement-timeouts` | more than 5 statements stopped by the app's 30-second limit within 10 minutes | [db-statement-timeouts](../runbooks/db-statement-timeouts.md) |
 | `db-long-transaction` | a client's transaction open for more than 5 minutes | [db-long-transaction](../runbooks/db-long-transaction.md) |
 | `db-connections-high` | more than 80 % of the connections that logins may open are in use for 2 minutes | [db-connections-high](../runbooks/db-connections-high.md) |
+| `db-deadlocks` | any deadlock within 10 minutes (`pg_stat_database_deadlocks`) | [db-deadlocks](../runbooks/db-deadlocks.md) |
 
 - **One failure, one alert:** without the database every request fails, so `app-no-connection` is quiet while `db-down` can speak. Only
   `db-down` fires when there is no data at all. Alerts that start together come in one email.
@@ -72,10 +78,14 @@ Files: [`alerting/rules.json`](../../terraform/modules/observability/files/obs/a
 | Prometheus' own rules with Alertmanager | Independent of Grafana | One more container on a 2 GB server and one more configuration | Grafana runs already, has the same data and the same files in Git |
 | Alerts created in Grafana's interface | Quick | Not in Git, not reviewed, gone with the server's disk | Files are tested and come back with a new server |
 | Grafana's emails over SMTP | No AWS topic | Needs a mail server and its password | The topic exists, its address is confirmed |
+| An alarm on charged CPU credits | Says when the instance costs more than its price | 0 charged in 30 days; the most surplus credit, 40.7 on 30 November, was carried over the night stop and paid back, not charged; a charge would be cents | The heavy load that would cause it fires the burst credit and slow reads alarms first |
+| An alert on sessions blocked for 2 minutes | Names the waiting session | The app's statements end after 30 s (`db-statement-timeouts`); what blocks for long is an open transaction (`db-long-transaction`); needs a query of its own, and the exporter's own queries are deprecated | Both causes are covered; no lock wait over 1 s in the log since 1 December |
+| An alert when autovacuum hasn't run on a busy table | Shows maintenance falling behind | Its counters (`last_autovacuum`, `n_dead_tup`) start from zero every evening ([ADR-0005](0005-database.md)) | It would say nothing reliable; maintenance is a topic of the query investigations |
+| Refused logins as a Grafana rule on the log | One place with the other rules | Silent when the monitoring server is down | CloudWatch counts the log itself, at no cost |
 | One notification policy per rule, inside the rule | No separate policy file | Grafana then always groups by alert name: one email per alert | The policy groups them into one email |
 
 ## Consequences
-- **Cost:** 3 of the 10 free alarms; events of AWS services and the few emails are free.
+- **Cost:** 4 of the 10 free alarms and 1 of the 10 free metrics of their own; events of AWS services and the few emails are free.
 - **An OK can follow a crash:** a restart fills the burst credit up and makes reads fast, so both alarms report a recovery. The runbooks say
   how to tell.
 - **The slow reads alarm can be late:** it would have come 2 to 39 minutes before the crashes, before CloudWatch's own delay of a few minutes.
@@ -86,15 +96,19 @@ Files: [`alerting/rules.json`](../../terraform/modules/observability/files/obs/a
 - **An email at most every 5 minutes,** holding everything that fires, and what ended in the last 15 minutes. An alert that begins shortly after
   another one is therefore mailed up to 5 minutes later.
 - **Every change of the files restarts Grafana and Prometheus.** For about a minute nothing is evaluated.
-- **Not seen by these alerts:** a slow app that still answers, errors that aren't about connections or time limits, deadlocks, and CPU credits.
+- **Not seen by these alerts:** a slow app that still answers, errors that aren't about connections or time limits, charged CPU credits,
+  and maintenance falling behind.
+- **A refused login counts from 2 December on:** the log carries the error code only since then.
 - **The email comes from AWS** and names the account and the instance; it goes to one private address.
 
 ## Validation
 ### The instance
-- Module tests with a mocked provider, 9: every alarm watches this instance with two 5-minute values; the limits are in the units of
+- Module tests with a mocked provider, 12: every alarm watches this instance with two 5-minute values; the limits are in the units of
   the metrics (percent, seconds, bytes); alarm and recovery both go to the topic, with the right runbook; missing values change nothing;
   the rule matches this event of this instance only; the email's lines are quoted as EventBridge needs them; the role may send to the
-  topic only; limits in the wrong unit are refused.
+  topic only; limits in the wrong unit are refused. Refused logins: the filter counts each `FATAL` line of class 28 in the PostgreSQL log
+  once, the alarm watches the filter's own metric, more than 5 in one 5-minute period, no value counts as none, a limit of 0 is refused;
+  the database module hands on the PostgreSQL log group, not the other one.
 - Script tests ([`test_names_match.py`](../../scripts/tests/test_names_match.py)): the topic has the name that `00-bootstrap` gives it, and the
   runbook of every alert exists and names it.
 - 28 deliberate mistakes, each planted alone in a copy, all caught: a wrong dimension or metric name, a limit in the wrong unit or
@@ -115,6 +129,14 @@ Files: [`alerting/rules.json`](../../terraform/modules/observability/files/obs/a
   ALARM by hand and went back to OK on its own values after 9 to 72 seconds; a test event went through the rule, its role and the topic.
   Every email arrived, 7 of 7; the topic reports no failed delivery, the rule no failed call.
 - The real limits were not crossed on purpose: that would mean driving the database close to a crash. The replay stands for them.
+- The refused logins' pattern tried by CloudWatch itself (`aws logs test-metric-filter`) on one line of each kind: it counts a wrong
+  password, an unknown login and a connection without TLS, and not the `DETAIL` line, a client port 28000 or a statement's text.
+  Replayed over the log since 1 December: 7 refused logins, at most 4 within 5 minutes, so no alarm.
+- 25 deliberate mistakes in this part (refused logins, deadlocks, autovacuum logging), each planted alone and restored, all caught: the
+  `DETAIL` line counted, the other log group, two per line, another metric or an AWS namespace, average instead of sum, another limit or
+  period, missing values keeping the state, no recovery email, another runbook, a limit of 0, the alarm not listed, autovacuum switched
+  off, after a reboot or never logged, a deadlock rule with another runbook or job or speaking without data, a live test that causes no
+  deadlock or changes its limit or window, runbooks that don't name their alert.
 
 ### Inside the database, and the app
 - The limits replayed over the app's log of 1 to 11 December. After the morning starts, requests failed for want of a connection in the two
@@ -131,7 +153,8 @@ Files: [`alerting/rules.json`](../../terraform/modules/observability/files/obs/a
 - The workflow [`alerts`](../../.github/workflows/alerts.yml) runs the servers' rules, images and settings with a real database at every change,
   and causes each failure: connections used up, the app locked out, statements stopped, a transaction left open, and the database stopped.
   It reads the emails from a stand-in for the topic. Only times are shortened, never a limit (a script test checks that); the one
-  limit that is itself a time is 10 seconds instead of 5 minutes.
+  limit that is itself a time is 10 seconds instead of 5 minutes. A deadlock is caused with two transactions that each wait for the other's
+  advisory lock, so that no row is touched; a script test checks that the workflow causes every rule.
   Its first full run: the 5 rules quiet at the start; the four that need the database up fired after 119 s and came in one email, and were
   over 57 s later; `db-down` fired after 60 s and was over 45 s later, with no other alert, although the app failed 2,146 requests. 5 emails,
   none twice.
@@ -153,4 +176,5 @@ Files: [`alerting/rules.json`](../../terraform/modules/observability/files/obs/a
 
 ## Outcome and further improvements
 The database instance reports by email before it crashes, and Grafana reports when the database or the app's way to it fails, each with the
-steps to follow. Recommended next: alarms on charged CPU credits, deadlocks and refused logins, and alerts on the app's answer times.
+steps to follow; so do refused logins and deadlocks. Recommended next: alerts on the app's answer times and error rates, and on the
+maintenance of the large tables once it is scheduled.
