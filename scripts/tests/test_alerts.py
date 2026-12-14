@@ -260,6 +260,11 @@ def test_the_live_test_uses_the_servers_prometheus_and_grafana():
     assert "127.0.0.1:8000" not in config  # the first app reaches Prometheus as on the server: through Alloy
     alloy = live.alloy_config((MODULE / "files/app/config.alloy").read_text(encoding="utf-8"))
     assert "${" not in alloy and '"http://127.0.0.1:9090/api/v1/write"' in alloy and '"15s"' not in alloy
+    # Alloy refuses a scrape whose time limit (10 s unless set) is longer than its interval, and starts nothing at all
+    for block in re.findall(r'^prometheus\.scrape "[^"]+" \{\n(.*?)^\}', alloy, re.MULTILINE | re.DOTALL):
+        interval = seconds(re.search(r'scrape_interval\s*=\s*"(\d+[sm])"', block).group(1))
+        timeout = re.search(r'scrape_timeout\s*=\s*"(\d+[sm])"', block)
+        assert (seconds(timeout.group(1)) if timeout else 10) <= interval, block
     settings = live.grafana_settings((MODULE / "files/obs/compose.yaml").read_text(encoding="utf-8"))
     assert settings["GF_SERVER_HTTP_ADDR"] == "127.0.0.1" and settings["GF_SERVER_HTTP_PORT"] == "3000"
     assert {"grafana", "prometheus", "postgres_exporter", "alloy"} <= set(live.images())

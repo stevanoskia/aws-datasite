@@ -85,9 +85,10 @@ def prometheus_config(text: str) -> str:
 
 
 def alloy_config(text: str) -> str:
-    """The app server's Alloy: it scrapes the first app and the runner, every 5 s, and pushes to Prometheus."""
+    """The app server's Alloy: it scrapes the first app and the runner, every 5 s, and pushes to Prometheus. Each scrape gets a
+    time limit below that: Alloy's own, 10 s, would be longer, and Alloy then starts nothing."""
     return replaced(text, {"${app_port}": "8000", "${remote_write_url}": "http://127.0.0.1:9090/api/v1/write",
-                           'scrape_interval = "15s"': 'scrape_interval = "5s"'})  # fmt: skip
+                           'scrape_interval = "15s"': 'scrape_interval = "5s"\n  scrape_timeout  = "4s"'})  # fmt: skip
 
 
 def grafana_settings(compose: str) -> dict[str, str]:
