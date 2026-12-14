@@ -37,10 +37,12 @@ also fire
   (`aws secretsmanager rotate-secret` on the RDS-managed secret); look at the security groups of the database.
 
 ## Recovery check
-No new lines. The alarm goes back to OK at the end of the first 5 minutes without a refused login, and the OK email comes.
+No new lines. The alarm goes back to OK within about a minute after the 5-minute period with the refused logins has ended, and the OK
+email comes.
 
 ## Tested
 | Date | How it was triggered | Fired after | Recovered after | Notes |
 |---|---|---|---|---|
 | 2026-12-14 | The filter replayed over the log since 1 December | not at all | | 7 refused logins, at most 4 within 5 minutes, so no alarm is right |
 | 2026-12-14 | The filter tried by CloudWatch on one line of each kind (`aws logs test-metric-filter`) | | | Counts a wrong password, an unknown login and no TLS; not the `DETAIL` line, a client port 28000 or a statement's text |
+| 2026-12-14 | 7 logins with a wrong password through the tunnel, within 89 seconds | 66 s after the 6th | 4 min 30 s after the last | One email when it fired, one when it was over. CloudWatch didn't wait for the end of the 5 minutes: it fired while they were still running |

@@ -132,6 +132,8 @@ Files: [`alerting/rules.json`](../../terraform/modules/observability/files/obs/a
 - The refused logins' pattern tried by CloudWatch itself (`aws logs test-metric-filter`) on one line of each kind: it counts a wrong
   password, an unknown login and a connection without TLS, and not the `DETAIL` line, a client port 28000 or a statement's text.
   Replayed over the log since 1 December: 7 refused logins, at most 4 within 5 minutes, so no alarm.
+- In the account, caused on purpose: 7 logins with a wrong password through the tunnel, within 89 seconds. The alarm fired 66 s after the
+  6th, while its 5-minute period was still running, and was over 4 min 30 s after the last; the topic delivered both emails.
 - 25 deliberate mistakes in this part (refused logins, deadlocks, autovacuum logging), each planted alone and restored, all caught: the
   `DETAIL` line counted, the other log group, two per line, another metric or an AWS namespace, average instead of sum, another limit or
   period, missing values keeping the state, no recovery email, another runbook, a limit of 0, the alarm not listed, autovacuum switched
@@ -157,15 +159,17 @@ Files: [`alerting/rules.json`](../../terraform/modules/observability/files/obs/a
   advisory lock, so that no row is touched; a script test checks that the workflow causes every rule.
   Its first full run: the 5 rules quiet at the start; the four that need the database up fired after 119 s and came in one email, and were
   over 57 s later; `db-down` fired after 60 s and was over 45 s later, with no other alert, although the app failed 2,146 requests. 5 emails,
-  none twice.
+  none twice. With the deadlock added, 6 rules: the five that need the database up fired after 118 s in one email and were over 57 s
+  later; `db-down` fired after 59 s and was over 45 s later; the app failed 2,164 requests; 5 emails, none twice.
 - In the account, caused on purpose:
 
   | Cause | Alert | Fired | Over |
   |---|---|---|---|
   | One transaction of 10 minutes (`select pg_sleep(600)` from DBeaver) | `db-long-transaction` | 5 min 29 s after it began | 29 s after it ended |
   | A load test, read-heavy, 5 requests a second for 5 minutes: 200 to 270 requests a minute refused | `app-no-connection` | about 4 min after the first refusal | about 2 min after the load |
+  | Two sessions taking the advisory locks 101 and 102 in opposite order: PostgreSQL ended one (`40P01`) | `db-deadlocks` | 46 s after the deadlock | about 11 min after it (the rule looks back 10 minutes) |
 
-  Each was mailed once when it fired and once when it was over; the topic delivered 4 of 4. In the same load test
+  Each was mailed once when it fired and once when it was over; the topic delivered 6 of 6. In the same load test
   `db-statement-timeouts` stayed quiet, rightly: 5 statements were stopped, and the rule wants more than 5. `db-down` stayed quiet too: some
   of the exporter's extra connections timed out, its kept connection, which `pg_up` reports, did not.
 - On the first morning start with the rules, `db-down` fired while the database was still starting and was over when it answered, about

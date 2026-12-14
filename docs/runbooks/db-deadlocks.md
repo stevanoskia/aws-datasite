@@ -41,3 +41,5 @@ the emails ([ADR-0013](../adr/0013-database-alerts.md)).
 
 | Date | How it was triggered | Fired after | Recovered after | Notes |
 |---|---|---|---|---|
+| 2026-12-14 | Workflow `alerts`, shortened times (a window of 1 minute instead of 10): two transactions each waiting for the other's advisory lock | 118 s, one email with four other alerts | 57 s | |
+| 2026-12-14 | Two sessions on the real database took the advisory locks 101 and 102 in opposite order; PostgreSQL ended one with `40P01` | 46 s after the deadlock | about 11 minutes after it (the rule looks back 10 minutes) | One email when it fired, one when it was over |
