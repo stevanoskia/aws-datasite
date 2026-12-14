@@ -13,7 +13,7 @@
             "topic_arn": "$ALERTS_TOPIC_ARN",
             "sigv4": { "region": "eu-north-1" },
             "subject": "{{ if .Alerts.Firing }}ALARM:{{ range .Alerts.Firing }} {{ .Labels.alertname }}.{{ end }}{{ else }}OK:{{ range .Alerts.Resolved }} {{ .Labels.alertname }}.{{ end }}{{ end }}",
-            "message": "{{ range .Alerts.Firing }}ALARM: {{ .Labels.alertname }} (since {{ .StartsAt | tz \"Europe/Berlin\" | date \"2 Jan 15:04\" }})\n{{ .Annotations.summary }}\nWhat to do: {{ .Annotations.runbook_url }}\n\n{{ end }}{{ range .Alerts.Resolved }}OK again: {{ .Labels.alertname }} (from {{ .StartsAt | tz \"Europe/Berlin\" | date \"2 Jan 15:04\" }} to {{ .EndsAt | tz \"Europe/Berlin\" | date \"15:04\" }})\n\n{{ end }}"
+            "message": "{{ range .Alerts.Firing }}ALARM: {{ .Labels.alertname }}{{ with .Labels.job }}: {{ . }}{{ end }} (since {{ .StartsAt | tz \"Europe/Berlin\" | date \"2 Jan 15:04\" }})\n{{ .Annotations.summary }}\nWhat to do: {{ .Annotations.runbook_url }}\n\n{{ end }}{{ range .Alerts.Resolved }}OK again: {{ .Labels.alertname }}{{ with .Labels.job }}: {{ . }}{{ end }} (from {{ .StartsAt | tz \"Europe/Berlin\" | date \"2 Jan 15:04\" }} to {{ .EndsAt | tz \"Europe/Berlin\" | date \"15:04\" }})\n\n{{ end }}"
           }
         }
       ]

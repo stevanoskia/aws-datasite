@@ -2,11 +2,11 @@
 
     python scripts/ci_test_alerts.py        (workflow "alerts"; prints a summary for the run's page)
 
-Starts the database, the app, the exporter, Prometheus and Grafana as on the servers, with the files of
+Starts the database, the app, Alloy, the exporter, Prometheus and Grafana as on the servers, with the files of
 terraform/modules/observability, and a stand-in for SNS that keeps what Grafana sends. Then it causes the real
-failures: no connection for the app, statements stopped by the time limit, an open transaction, a deadlock,
-connections used up, and at last a stopped database. Only times are shortened (shortened(), prometheus_config()), so that minutes become
-seconds; the limits, the queries, the texts and the routing are the servers' own.
+failures: slow answers, no connection for the app, statements stopped by the time limit, an open transaction, a deadlock,
+connections used up, a stopped database, and sources that stop reporting. Only times are shortened (shortened(), prometheus_config(),
+alloy_config()), so that minutes become seconds; the limits, the queries, the texts and the routing are the servers' own.
 """
 
 import copy
@@ -34,7 +34,11 @@ NOTIFICATIONS = json.loads((MODULE / "files/obs/alerting/notifications.json").re
 TOPIC_PORT = 4566
 TOPIC_ARN = "arn:aws:sns:eu-north-1:123456789012:test-alerts"
 APP, FAST_APP = "http://127.0.0.1:8000", "http://127.0.0.1:8001"  # the second app has a time limit of 300 ms
-WITH_THE_DATABASE_UP = {"app-no-connection", "db-statement-timeouts", "db-long-transaction", "db-connections-high", "db-deadlocks"}
+WITH_THE_DATABASE_UP = {
+    "app-slow", "app-errors", "app-no-connection", "db-statement-timeouts", "db-long-transaction", "db-connections-high", "db-deadlocks",
+}  # fmt: skip
+WITHOUT_THE_DATABASE = {"db-down"}
+SOURCES = {"targets-down:shop", "targets-down:node"}  # the app stopped (Alloy reports it down), then Alloy itself
 
 
 # --- The servers' files, with shorter times --------------------------------------------------
@@ -51,7 +55,9 @@ def replaced(text: str, pairs: dict[str, str]) -> str:
 def shortened(rules: dict, notifications: dict) -> tuple[dict, dict]:
     """The alert files for this test: the same rules and texts, with minutes turned into seconds."""
     rules, notifications = copy.deepcopy(rules), copy.deepcopy(notifications)
-    expressions = {"app-no-connection": {"[2m]": "[30s]"}, "db-statement-timeouts": {"offset 10m": "offset 1m"}, "db-deadlocks": {"[10m]": "[1m]"}}
+    answers = {"[5m]": "[30s]", "[10m]": "[1m]"}  # the window of the answers, and how long the database must have been up
+    expressions = {"app-no-connection": {"[2m]": "[30s]"}, "db-statement-timeouts": {"offset 10m": "offset 1m"}, "db-deadlocks": {"[10m]": "[1m]"},
+                   "app-slow": answers, "app-errors": answers, "targets-down": {"[1m]": "[20s]"}}  # fmt: skip
     for group in rules["groups"]:
         group["interval"] = "10s"  # Grafana's shortest
         for rule in group["rules"]:
@@ -72,10 +78,16 @@ def shortened(rules: dict, notifications: dict) -> tuple[dict, dict]:
 
 
 def prometheus_config(text: str) -> str:
-    """The monitoring server's Prometheus, scraping every 5 s, and scraping the apps itself (there: Alloy does, and pushes)."""
+    """The monitoring server's Prometheus, scraping every 5 s. The second app, which the servers don't have, it scrapes itself."""
     text = replaced(text, {"scrape_interval: 15s": "scrape_interval: 5s", "scrape_interval: 30s": "scrape_interval: 5s",
                            "scrape_timeout: 15s": "scrape_timeout: 5s"})  # fmt: skip
-    return text.rstrip("\n") + '\n  - job_name: shop\n    static_configs:\n      - targets: ["127.0.0.1:8000", "127.0.0.1:8001"]\n'
+    return text.rstrip("\n") + '\n  - job_name: shop\n    static_configs:\n      - targets: ["127.0.0.1:8001"]\n'
+
+
+def alloy_config(text: str) -> str:
+    """The app server's Alloy: it scrapes the first app and the runner, every 5 s, and pushes to Prometheus."""
+    return replaced(text, {"${app_port}": "8000", "${remote_write_url}": "http://127.0.0.1:9090/api/v1/write",
+                           'scrape_interval = "15s"': 'scrape_interval = "5s"'})  # fmt: skip
 
 
 def grafana_settings(compose: str) -> dict[str, str]:
@@ -93,8 +105,9 @@ def images() -> dict[str, str]:
 
 # --- The emails ------------------------------------------------------------------------------
 
-ALARM = re.compile(r"^ALARM: (.+) \(since (\d{1,2} [A-Z][a-z]{2} \d\d:\d\d)\)$")
-OK = re.compile(r"^OK again: (.+) \(from \d{1,2} [A-Z][a-z]{2} \d\d:\d\d to \d\d:\d\d\)$")
+# An alert about one of several sources names it after the title ("Monitoring lost a source: node")
+ALARM = re.compile(r"^ALARM: (.+?)(?:: ([a-z_]+))? \(since (\d{1,2} [A-Z][a-z]{2} \d\d:\d\d)\)$")
+OK = re.compile(r"^OK again: (.+?)(?:: ([a-z_]+))? \(from \d{1,2} [A-Z][a-z]{2} \d\d:\d\d to \d\d:\d\d\)$")
 RUNBOOKS = "https://github.com/stevanoskia/aws-datasite/blob/main/docs/runbooks/"
 
 
@@ -128,7 +141,7 @@ class Topic:
 
 
 def read_mail(mail: dict[str, str], titles: dict[str, str], now: datetime) -> tuple[set[str], set[str], list[str]]:
-    """The alerts an email reports as firing and as over (uid), and what is wrong with it. `titles`: uid of each title."""
+    """The alerts an email reports as firing and as over (uid, or uid:source), and what is wrong with it. `titles`: uid of each title."""
     problems = []
     if mail.get("Action") != "Publish" or mail.get("TopicArn") != TOPIC_ARN:
         problems.append(f"not sent to the topic: {mail.get('Action')} {mail.get('TopicArn')}")
@@ -143,15 +156,17 @@ def read_mail(mail: dict[str, str], titles: dict[str, str], now: datetime) -> tu
         uid = titles.get((alarm or ok).group(1)) if alarm or ok else None
         if uid is None:
             problems.append(f"a part nobody can read: {block!r}")
-        elif ok:
-            over.add(uid)
+            continue
+        named = f"{uid}:{(alarm or ok).group(2)}" if (alarm or ok).group(2) else uid
+        if ok:
+            over.add(named)
         else:
-            firing.add(uid)
+            firing.add(named)
             if len(lines) != 3 or len(lines[1]) < 40 or lines[2] != f"What to do: {RUNBOOKS}{uid}.md":
-                problems.append(f"{uid}: no explanation, or not its runbook: {lines[1:]}")
-            since = datetime.strptime(f"{now.year} {alarm.group(2)}", "%Y %d %b %H:%M")
+                problems.append(f"{named}: no explanation, or not its runbook: {lines[1:]}")
+            since = datetime.strptime(f"{now.year} {alarm.group(3)}", "%Y %d %b %H:%M")
             if not timedelta(minutes=-1) < now - since < timedelta(minutes=30):
-                problems.append(f"{uid}: began at {since:%H:%M}, but it is {now:%H:%M}")
+                problems.append(f"{named}: began at {since:%H:%M}, but it is {now:%H:%M}")
     word, named = ("ALARM:", firing) if firing else ("OK:", over)
     if not subject.startswith(word) or len(subject) > 100:
         problems.append(f"subject {subject!r} for {sorted(named)}")
@@ -192,6 +207,15 @@ def answers(url: str) -> bool:
         return False
 
 
+def found(query: str) -> bool:
+    """Whether Prometheus has a value for the query now."""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:9090/api/v1/query?{urllib.parse.urlencode({'query': query})}", timeout=5) as answer:
+            return bool(json.load(answer)["data"]["result"])
+    except (urllib.error.URLError, OSError, KeyError, ValueError):
+        return False
+
+
 def ask(url: str) -> int:
     """Status of one request."""
     try:
@@ -229,7 +253,7 @@ class Stack:
     def __init__(self, folder: Path) -> None:
         self.folder, self.images, self.topic = folder, images(), Topic()
         self.titles = {rule["title"]: rule["uid"] for group in RULES["groups"] for rule in group["rules"]}
-        self.apps: list[subprocess.Popen] = []
+        self.apps: dict[int, subprocess.Popen] = {}
 
     def start(self) -> None:
         database = {"PGHOST": "127.0.0.1", "PGUSER": "postgres", "PGPASSWORD": "throwaway"}
@@ -243,16 +267,21 @@ class Stack:
             run("psql", "-X", "-q", "-d", "alerts", "-v", "ON_ERROR_STOP=1", "-c", f"alter role {login} password 'throwaway'")
         (self.folder / "password").write_text("throwaway")  # for both apps and the exporter
         (self.folder / "password").chmod(0o444)
-        self.start_app(8000, {})
+        self.start_app(8000)
         self.start_app(8001, {"DB_USER": "postgres", "STATEMENT_TIMEOUT_MS": "300"})
         self.start_monitoring()
 
-    def start_app(self, port: int, extra: dict[str, str]) -> None:
+    def start_app(self, port: int, extra: dict[str, str] | None = None) -> None:
         password = str(self.folder / "password")
-        env = {**os.environ, "DB_HOST": "127.0.0.1", "DB_NAME": "alerts", "DB_PASSWORD_FILE": password, "DB_SSLMODE": "prefer", **extra}
+        env = {**os.environ, "DB_HOST": "127.0.0.1", "DB_NAME": "alerts", "DB_PASSWORD_FILE": password, "DB_SSLMODE": "prefer", **(extra or {})}
         command = [sys.executable, "-m", "uvicorn", "shop.main:create_app", "--factory", "--port", str(port), "--no-access-log"]
-        self.apps.append(subprocess.Popen(command, cwd=ROOT / "app", env=env, stdout=(self.folder / f"app-{port}.log").open("w"), stderr=subprocess.STDOUT))
+        log = (self.folder / f"app-{port}.log").open("a")
+        self.apps[port] = subprocess.Popen(command, cwd=ROOT / "app", env=env, stdout=log, stderr=subprocess.STDOUT)
         wait_for(f"the app on port {port} answers", lambda: answers(f"http://127.0.0.1:{port}/health"), 30)
+
+    def stop_app(self, port: int) -> None:
+        self.apps[port].terminate()
+        self.apps[port].wait(timeout=30)
 
     def start_monitoring(self) -> None:
         (self.folder / "uri").write_text("127.0.0.1:5432/alerts?sslmode=disable&application_name=obs-exporter&connect_timeout=5")
@@ -266,8 +295,16 @@ class Stack:
         (self.folder / "prometheus.yml").write_text(prometheus_config((obs / "prometheus.yml").read_text(encoding="utf-8")))
         run("docker", "run", "-d", "--name", "prometheus", "--network", "host", "--add-host", "postgres-exporter:127.0.0.1",
             "-v", f"{self.folder}/prometheus.yml:/etc/prometheus/prometheus.yml:ro", self.images["prometheus"],
-            "--config.file=/etc/prometheus/prometheus.yml", "--web.listen-address=127.0.0.1:9090")  # fmt: skip
+            "--config.file=/etc/prometheus/prometheus.yml", "--web.listen-address=127.0.0.1:9090", "--web.enable-remote-write-receiver")  # fmt: skip
         wait_for("Prometheus is ready", lambda: answers("http://127.0.0.1:9090/-/ready"), 30)
+
+        # As on the app server (files/app/compose.yaml); before Grafana, so that no source is missing when the rules start
+        (self.folder / "config.alloy").write_text(alloy_config((MODULE / "files/app/config.alloy").read_text(encoding="utf-8")))
+        run("docker", "run", "-d", "--name", "alloy", "--network", "host", "--pid", "host",
+            "-v", f"{self.folder}/config.alloy:/etc/alloy/config.alloy:ro", "-v", "/proc:/host/proc:ro", "-v", "/sys:/host/sys:ro",
+            "-v", "/:/host/root:ro,rslave", self.images["alloy"], "run", "--server.http.listen-addr=127.0.0.1:12345",
+            "--storage.path=/var/lib/alloy/data", "/etc/alloy/config.alloy")  # fmt: skip
+        wait_for("Alloy's figures arrive", lambda: found('up{job="node"} == 1') and found('up{job="shop",instance="127.0.0.1:8000"} == 1'), 60)
 
         provisioning = self.folder / "provisioning"
         for name in ("datasources", "alerting"):
@@ -355,9 +392,20 @@ def scenario(stack: Stack) -> None:
         thread.join()
     if len(ended) != 1:
         raise SystemExit(f"::error::not one deadlock, but transactions ended: {ended}")
+    # Slow answers: a lock on the products holds every read of them for 2 s at a time, until the alert fires. Short enough for
+    # the exporter's own queries, which wait for it too (time limit 5 s)
+    traffic, start = Traffic(), time.monotonic()
+    while "app-slow" not in stack.firing():
+        if time.monotonic() - start > 150:
+            raise SystemExit(f"::error::150 s of slow answers, and app-slow did not fire: {stack.states()}")
+        held[5].execute("begin")
+        held[5].execute("lock table shop.products in access exclusive mode")
+        time.sleep(2)
+        held[5].execute("rollback")
+        time.sleep(0.2)
+    say(f"app-slow fired after {time.monotonic() - start:.0f} s of slow answers")
     held[2].execute("alter role shop_app connection limit 0")
     held[2].execute("select pg_terminate_backend(pid) from pg_stat_activity where usename = 'shop_app'")
-    traffic = Traffic()
     # Counted in the emails, not at one moment: the time-limit alert is over before the connection alert begins
     took = wait_for(f"emails about {sorted(WITH_THE_DATABASE_UP)} and nothing else", lambda: stack.mails()[0] == WITH_THE_DATABASE_UP, 240)
     say(f"fired and mailed after {took:.0f} s with the database up: {', '.join(sorted(WITH_THE_DATABASE_UP))}")
@@ -366,14 +414,14 @@ def scenario(stack: Stack) -> None:
     traffic.stop()
     for connection in held:
         connection.close()
-    took = wait_for("all four are over and mailed", lambda: not stack.firing() and stack.mails()[1] == WITH_THE_DATABASE_UP, 240)
+    took = wait_for("all are over and mailed", lambda: not stack.firing() and stack.mails()[1] == WITH_THE_DATABASE_UP, 240)
     say(f"over and mailed after {took:.0f} s")
 
     # 2. The database stops: one alert says so, and the app's failures are not reported as a second problem
     before = len(stack.topic.mails)
     traffic = Traffic()
     run("docker", "stop", "database")
-    took = wait_for("db-down fires and is mailed", lambda: stack.mails(before)[0] == {"db-down"}, 180)
+    took = wait_for("db-down fires and is mailed", lambda: stack.mails(before)[0] == WITHOUT_THE_DATABASE, 180)
     say(f"fired and mailed after {took:.0f} s without a database: db-down")
     time.sleep(75)  # longer than the app's alert would need
     if traffic.statuses.count(503) < 20:
@@ -384,9 +432,13 @@ def scenario(stack: Stack) -> None:
     time.sleep(75)  # the app's old failures are still in its alert's window, and an email comes at most every minute
     traffic.stop()
     firing, _, problems = stack.mails(before)
-    if firing != {"db-down"}:
+    if firing != WITHOUT_THE_DATABASE:
         problems.append(f"emails about more than the database: {sorted(firing)}")
     say(f"over and mailed after {took:.0f} s; no other alert, although the app failed {traffic.statuses.count(503)} requests")
+
+    # 3. Sources stop reporting: the app (Alloy reports it down), then Alloy itself (nothing arrives any more)
+    lose(stack, "targets-down:shop", lambda: stack.stop_app(8000), lambda: stack.start_app(8000))
+    lose(stack, "targets-down:node", lambda: run("docker", "stop", "alloy"), lambda: run("docker", "start", "alloy"))
 
     problems += stack.mails()[2] + repeated(stack.topic.mails, stack.titles, datetime.now(ZoneInfo("Europe/Berlin")).replace(tzinfo=None))
     print(f"- {len(stack.topic.mails)} emails, problems: {len(problems)}\n")
@@ -396,6 +448,17 @@ def scenario(stack: Stack) -> None:
         print(f"::error::{problem}")
     if problems:
         raise SystemExit(1)
+
+
+def lose(stack: Stack, source: str, stop: Callable[[], object], start: Callable[[], object]) -> None:
+    """Stops a source: the alert about it, and no other, fires and is mailed; started again, it is over and mailed."""
+    before = len(stack.topic.mails)
+    stop()
+    took = wait_for(f"{source} fires and is mailed", lambda: stack.mails(before)[0] == {source}, 180)
+    print(f"- fired and mailed after {took:.0f} s: {source}", flush=True)
+    start()
+    took = wait_for(f"{source} is over and mailed", lambda: not stack.firing() and source in stack.mails(before)[1], 180)
+    print(f"- over and mailed after {took:.0f} s", flush=True)
 
 
 def main() -> None:
@@ -408,7 +471,7 @@ def main() -> None:
         print("states:", stack.states(), "\nemails:", json.dumps(stack.topic.mails, indent=1))
         raise
     finally:
-        for app in stack.apps:
+        for app in stack.apps.values():
             app.terminate()
 
 

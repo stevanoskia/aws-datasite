@@ -170,6 +170,109 @@
           }
         }
       ]
+    },
+    {
+      "orgId": 1,
+      "name": "app",
+      "folder": "Alerts",
+      "interval": "30s",
+      "rules": [
+        {
+          "uid": "app-slow",
+          "title": "App answers slowly",
+          "condition": "B",
+          "data": [
+            {
+              "refId": "A",
+              "datasourceUid": "prometheus",
+              "relativeTimeRange": { "from": 600, "to": 0 },
+              "model": {
+                "refId": "A",
+                "instant": true,
+                "expr": "100 * (1 - sum(rate(shop_http_request_duration_seconds_bucket{job=\"shop\",route!~\"/health|/metrics\",le=\"0.5\"}[5m])) / (sum(rate(shop_http_request_duration_seconds_count{job=\"shop\",route!~\"/health|/metrics\"}[5m])) > 0)) and on() (min(min_over_time(pg_up{job=\"postgres\"}[10m])) == 1) or vector(0)"
+              }
+            },
+            {
+              "refId": "B",
+              "datasourceUid": "__expr__",
+              "model": { "refId": "B", "type": "threshold", "expression": "A", "conditions": [{ "evaluator": { "type": "gt", "params": [5] } }] }
+            }
+          ],
+          "for": "2m",
+          "noDataState": "OK",
+          "execErrState": "OK",
+          "annotations": {
+            "summary": "{{ printf \"%.0f\" $values.A.Value }} % of the app's answers in the last 5 minutes took longer than half a second. On a normal day it is at most 0.2 %.",
+            "runbook_url": "https://github.com/stevanoskia/aws-datasite/blob/main/docs/runbooks/app-slow.md"
+          }
+        },
+        {
+          "uid": "app-errors",
+          "title": "App answers with server errors",
+          "condition": "B",
+          "data": [
+            {
+              "refId": "A",
+              "datasourceUid": "prometheus",
+              "relativeTimeRange": { "from": 600, "to": 0 },
+              "model": {
+                "refId": "A",
+                "instant": true,
+                "expr": "100 * sum(rate(shop_http_requests_total{job=\"shop\",route!~\"/health|/metrics\",status=~\"5..\"}[5m])) / (sum(rate(shop_http_requests_total{job=\"shop\",route!~\"/health|/metrics\"}[5m])) > 0) and on() (min(min_over_time(pg_up{job=\"postgres\"}[10m])) == 1) or vector(0)"
+              }
+            },
+            {
+              "refId": "B",
+              "datasourceUid": "__expr__",
+              "model": { "refId": "B", "type": "threshold", "expression": "A", "conditions": [{ "evaluator": { "type": "gt", "params": [2] } }] }
+            }
+          ],
+          "for": "2m",
+          "noDataState": "OK",
+          "execErrState": "OK",
+          "annotations": {
+            "summary": "{{ printf \"%.1f\" $values.A.Value }} % of the app's answers in the last 5 minutes were server errors (5xx), although the database has answered for 10 minutes.",
+            "runbook_url": "https://github.com/stevanoskia/aws-datasite/blob/main/docs/runbooks/app-errors.md"
+          }
+        }
+      ]
+    },
+    {
+      "orgId": 1,
+      "name": "monitoring",
+      "folder": "Alerts",
+      "interval": "30s",
+      "rules": [
+        {
+          "uid": "targets-down",
+          "title": "Monitoring lost a source",
+          "condition": "B",
+          "data": [
+            {
+              "refId": "A",
+              "datasourceUid": "prometheus",
+              "relativeTimeRange": { "from": 600, "to": 0 },
+              "model": {
+                "refId": "A",
+                "instant": true,
+                "expr": "min by (job) (min_over_time(up{job=~\"shop|node|postgres\"}[1m])) or (absent_over_time(up{job=\"shop\"}[1m]) - 1) or (absent_over_time(up{job=\"node\"}[1m]) - 1) or (absent_over_time(up{job=\"postgres\"}[1m]) - 1)"
+              }
+            },
+            {
+              "refId": "B",
+              "datasourceUid": "__expr__",
+              "model": { "refId": "B", "type": "threshold", "expression": "A", "conditions": [{ "evaluator": { "type": "lt", "params": [1] } }] }
+            }
+          ],
+          "for": "2m",
+          "noDataState": "OK",
+          "execErrState": "OK",
+          "annotations": {
+            "summary": "Monitoring has had no figures from {{ $labels.job }} for 2 minutes (shop: the app, node: the app server, postgres: the database exporter). Dashboards and alerts are blind there.",
+            "runbook_url": "https://github.com/stevanoskia/aws-datasite/blob/main/docs/runbooks/targets-down.md"
+          }
+        }
+      ]
     }
   ]
 }

@@ -5,6 +5,7 @@ What would hurt: an alert that can never fire or reaches nobody, an email withou
 the servers start, or the account's number in a file that goes through a public pipeline log.
 """
 
+import fnmatch
 import json
 import re
 import subprocess
@@ -59,14 +60,37 @@ def test_every_alert_has_the_runbook_its_email_links():
         assert len(rule["annotations"]["summary"]) > 40, f"{uid}: the email wouldn't say what happened"
 
 
+APP = "".join((ROOT / f"app/shop/{name}.py").read_text(encoding="utf-8") for name in ("observe", "database"))
+
+
 def test_the_rules_ask_for_things_that_exist():
-    app = "".join((ROOT / f"app/shop/{name}.py").read_text(encoding="utf-8") for name in ("observe", "database"))
-    defined = set(re.findall(r'(?:Counter|Gauge|GaugeMetricFamily)\(\s*"([a-z_]+)"', app))
+    # A metric, a label or a job that doesn't exist gives no value, and the rule is quiet for good
+    defined = set(re.findall(r'(?:Counter|Histogram|Gauge|GaugeMetricFamily)\(\s*"([a-z_]+)"', APP))
+    labelled = {name: set(re.findall(r'"([a-z_]+)"', labels)) for name, labels in re.findall(r'(?:Counter|Histogram)\(\s*"([a-z_]+)",\s*"[^"]*",\s*\[([^\]]*)\]', APP)}
+    assert {"shop_errors", "shop_http_request_duration_seconds"} <= labelled.keys(), "the app's metrics were not found in its code"
     for uid in RULES:
-        for metric in re.findall(r"\bshop_[a-z_]+", expression(uid)):
-            assert metric.removesuffix("_total") in defined, f"{uid}: the app has no metric {metric}"
+        for metric, selector in re.findall(r"\b(shop_[a-z_]+)(?:\{([^}]*)\})?", re.sub(r'"[^"]*"', '""', expression(uid))):
+            base = re.sub(r"_(total|bucket|sum|count)$", "", metric)
+            assert base in defined, f"{uid}: the app has no metric {metric}"
+            allowed = labelled.get(base, set()) | {"job"} | ({"le"} if metric.endswith("_bucket") else set())
+            assert set(re.findall(r"(\w+)\s*[=!]", selector)) <= allowed, f"{uid}: {metric} has no such label: {selector}"
         for job in re.findall(r'job="([^"]+)"', expression(uid)):
             assert job in jobs_that_exist(), f"{uid}: no job {job}"
+
+
+def test_the_slow_answers_are_counted_at_a_bucket_edge():
+    # The limit is read from the app's histogram: without a bucket at 0.5 s, the series le="0.5" doesn't exist
+    buckets = re.search(r"^BUCKETS = \(([^)]*)\)", APP, re.MULTILINE).group(1)
+    assert "0.5" in [value.strip() for value in buckets.split(",")]
+    assert 'le="0.5"' in expression("app-slow") and RULES["app-slow"]["data"][1]["model"]["conditions"][0]["evaluator"]["params"] == [5]
+
+
+def test_every_source_is_watched():
+    # A source that sends nothing has no up series at all: each one needs its own absent_over_time(). Prometheus itself
+    # isn't one: when it is gone, no rule gets an answer, and db-down says so
+    watched = set(re.search(r'up\{job=~"([^"]+)"\}', expression("targets-down")).group(1).split("|"))
+    missing = set(re.findall(r'absent_over_time\(up\{job="([^"]+)"\}', expression("targets-down")))
+    assert watched == missing == jobs_that_exist() - {"prometheus"}
 
 
 def test_the_connection_alert_counts_every_way_to_get_no_connection():
@@ -90,6 +114,15 @@ def test_one_failure_gives_one_alert():
     assert ' and on() (min(pg_up{job="postgres"}) == 1)' in expression("app-no-connection")
     window = re.search(r"\[(\d+[sm])\]", expression("app-no-connection")).group(1)
     assert seconds(RULES["app-no-connection"]["for"]) > seconds(window) + 30
+    # The answers' alerts wait until the database has been up for longer than their window, plus a minute for the app to
+    # find it again: else every morning start would end in an email at 07:10
+    for rules in (live.RULES, live.shortened(live.RULES, live.NOTIFICATIONS)[0]):
+        for uid in ("app-slow", "app-errors"):
+            (query,) = [rule["data"][0]["model"]["expr"] for group in rules["groups"] for rule in group["rules"] if rule["uid"] == uid]
+            gate = re.search(r' and on\(\) \(min\(min_over_time\(pg_up\{job="postgres"\}\[(\d+[sm])\]\)\) == 1\) or vector\(0\)$', query)
+            assert gate, uid
+            windows = {seconds(found) for found in re.findall(r"\[(\d+[sm])\]", query[: gate.start()])}
+            assert len(windows) == 1 and seconds(gate.group(1)) >= windows.pop() + 30, uid
 
 
 # --- Where they go ---------------------------------------------------------------------------
@@ -180,7 +213,21 @@ def test_the_live_test_changes_only_times():
 
 def test_the_live_test_causes_every_alert():
     # A rule it doesn't cause would reach the servers untried: its query, its metric and its email never seen working
-    assert live.WITH_THE_DATABASE_UP | {"db-down"} == set(RULES)
+    caused = live.WITH_THE_DATABASE_UP | live.WITHOUT_THE_DATABASE | live.SOURCES
+    assert {uid.split(":")[0] for uid in caused} == set(RULES)
+    # A source that answers 0, and one that sends nothing at all, are two different parts of the query
+    assert {uid.split(":")[1] for uid in live.SOURCES} == {"shop", "node"}
+
+
+def test_the_live_test_runs_when_a_file_it_reads_changes():
+    script = (ROOT / "scripts/ci_test_alerts.py").read_text(encoding="utf-8")
+    read = [f"terraform/modules/observability/{path}" for path in re.findall(r'MODULE / "([^"]+)"', script)]
+    read += [f"terraform/modules/observability/files/obs/{path}" for path in re.findall(r'obs / "([^"]+)"', script)]
+    triggers = re.findall(r'^      - "([^"]+)"', (ROOT / ".github/workflows/alerts.yml").read_text(encoding="utf-8"), re.MULTILINE)
+    read = [path for path in read if "." in path.rsplit("/", 1)[1]]  # files, not the folder they are in
+    assert len(read) >= 7  # rules, notifications, prometheus.yml, Alloy, data sources, compose (Grafana), images
+    for path in read:
+        assert any(fnmatch.fnmatch(path, trigger.replace("**", "*")) for trigger in triggers), f"{path} changes untried"
 
 
 def test_the_live_test_prepares_every_file_its_containers_get(tmp_path, monkeypatch):
@@ -196,9 +243,12 @@ def test_the_live_test_prepares_every_file_its_containers_get(tmp_path, monkeypa
 
     assert [c[c.index("--port") + 1] for c in commands if "--port" in c] == ["8000", "8001"]
     started = [c[c.index("--name") + 1] for c in commands if c[:2] == ("docker", "run")]
-    assert started == ["database", "postgres-exporter", "prometheus", "grafana"]
+    assert started == ["database", "postgres-exporter", "prometheus", "alloy", "grafana"]
+    (prometheus,) = [c for c in commands if c[:2] == ("docker", "run") and "prometheus" in c]
+    assert "--web.enable-remote-write-receiver" in prometheus  # else nothing Alloy sends arrives, as on the server
     mounted = [c[i + 1].rsplit(":", 2)[0] for c in commands for i, part in enumerate(c) if part == "-v" and c[0] == "docker"]
-    assert len(mounted) == 4 and all(Path(path).exists() for path in mounted), mounted
+    written = [path for path in mounted if path.startswith(str(tmp_path))]  # the others are the runner's own (/proc, /sys)
+    assert len(written) == 5 and all(Path(path).exists() for path in written), mounted
     for name in ("rules", "notifications"):
         assert json.loads((tmp_path / f"provisioning/alerting/{name}.yaml").read_text())["apiVersion"] == 1
     assert "${" not in (tmp_path / "provisioning/datasources/files.yaml").read_text()
@@ -207,9 +257,12 @@ def test_the_live_test_prepares_every_file_its_containers_get(tmp_path, monkeypa
 def test_the_live_test_uses_the_servers_prometheus_and_grafana():
     config = live.prometheus_config((MODULE / "files/obs/prometheus.yml").read_text(encoding="utf-8"))
     assert "postgres-exporter:9187" in config and "job_name: shop" in config and "30s" not in config
+    assert "127.0.0.1:8000" not in config  # the first app reaches Prometheus as on the server: through Alloy
+    alloy = live.alloy_config((MODULE / "files/app/config.alloy").read_text(encoding="utf-8"))
+    assert "${" not in alloy and '"http://127.0.0.1:9090/api/v1/write"' in alloy and '"15s"' not in alloy
     settings = live.grafana_settings((MODULE / "files/obs/compose.yaml").read_text(encoding="utf-8"))
     assert settings["GF_SERVER_HTTP_ADDR"] == "127.0.0.1" and settings["GF_SERVER_HTTP_PORT"] == "3000"
-    assert {"grafana", "prometheus", "postgres_exporter"} <= set(live.images())
+    assert {"grafana", "prometheus", "postgres_exporter", "alloy"} <= set(live.images())
 
 
 def test_the_live_test_s_database_is_the_pipeline_s():
@@ -229,6 +282,9 @@ def mail(subject: str, message: str, **more: str) -> dict[str, str]:
 def test_an_email_is_read():
     assert live.read_mail(mail("ALARM: Database down.", ALARM_TEXT + OK_TEXT), TITLES, NOW) == ({"db-down"}, {"db-long-transaction"}, [])
     assert live.read_mail(mail("OK: Long transaction.", OK_TEXT), TITLES, NOW) == (set(), {"db-long-transaction"}, [])
+    source = f"ALARM: Monitoring lost a source: node (since 11 Dec 14:29)\n{'x' * 40}\nWhat to do: {live.RUNBOOKS}targets-down.md\n\n"
+    over = "OK again: Monitoring lost a source: shop (from 11 Dec 14:10 to 14:25)\n\n"
+    assert live.read_mail(mail("ALARM: Monitoring lost a source.", source + over), TITLES, NOW) == ({"targets-down:node"}, {"targets-down:shop"}, [])
 
 
 @pytest.mark.parametrize(

@@ -28,7 +28,7 @@ answers the same questions: what, why, how, alternatives, why this one, drawback
 | [0010](adr/0010-traffic-generator.md) | Reproducible traffic and background traffic |
 | [0011](adr/0011-load-tests-from-the-pipeline.md) | Load tests from the pipeline |
 | [0012](adr/0012-central-logs.md) | Central logs in CloudWatch Logs |
-| [0013](adr/0013-database-alerts.md) | Alerts about the database |
+| [0013](adr/0013-database-alerts.md) | Alerts about the database and the app |
 
 ## Runbooks
 
@@ -45,3 +45,6 @@ answers the same questions: what, why, how, alternatives, why this one, drawback
 | [`db-long-transaction`](runbooks/db-long-transaction.md) | A transaction stays open, holds its locks and stops the cleanup |
 | [`db-connections-high`](runbooks/db-connections-high.md) | The database's connections are nearly used up |
 | [`db-deadlocks`](runbooks/db-deadlocks.md) | Transactions waited for each other, and PostgreSQL ended one of them |
+| [`app-slow`](runbooks/app-slow.md) | The app answers, but slowly |
+| [`app-errors`](runbooks/app-errors.md) | The app answers with server errors (5xx) |
+| [`targets-down`](runbooks/targets-down.md) | No figures from the app, the app server or the database exporter |

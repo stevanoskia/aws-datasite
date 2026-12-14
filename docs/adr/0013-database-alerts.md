@@ -1,4 +1,4 @@
-# ADR-0013: Alerts about the database
+# ADR-0013: Alerts about the database and the app
 
 ## Context
 - The database restarted by itself 6 times between 27 November and 1 December 2026. Nobody was told; the crashes were found by
@@ -9,6 +9,8 @@
 - The dashboards ([ADR-0009](0009-metrics-prometheus-grafana.md)) show all of this, but only to somebody who is looking.
 - CloudWatch knows the instance: disk, memory, storage. It doesn't know what happens inside PostgreSQL, or whether the app gets a
   connection. Prometheus does.
+- A slow app that still answers, server errors that aren't about the database, and a collector or exporter that stopped showed only on
+  a dashboard. A stopped exporter also silences every alert that reads its figures.
 - An alert is useful only if it comes early enough, stays quiet on healthy days, and says what to do.
 
 ## Decision
@@ -42,7 +44,7 @@ Code: module [`db-alerts`](../../terraform/modules/db-alerts/main.tf), used by [
   refused login, so this alarm counts missing values as healthy and recovers by itself. Only machines inside the network reach the
   database: more than a person typing again is an old password in a program, or somebody guessing.
 
-### Inside the database, and the app: Grafana
+### Inside the database, the app, and the monitoring's sources: Grafana
 Files: [`alerting/rules.json`](../../terraform/modules/observability/files/obs/alerting/rules.json) and
 [`notifications.json`](../../terraform/modules/observability/files/obs/alerting/notifications.json), applied with Grafana's other files
 ([ADR-0009](0009-metrics-prometheus-grafana.md)).
@@ -55,6 +57,9 @@ Files: [`alerting/rules.json`](../../terraform/modules/observability/files/obs/a
 | `db-long-transaction` | a client's transaction open for more than 5 minutes | [db-long-transaction](../runbooks/db-long-transaction.md) |
 | `db-connections-high` | more than 80 % of the connections that logins may open are in use for 2 minutes | [db-connections-high](../runbooks/db-connections-high.md) |
 | `db-deadlocks` | any deadlock within 10 minutes (`pg_stat_database_deadlocks`) | [db-deadlocks](../runbooks/db-deadlocks.md) |
+| `app-slow` | more than 5 % of the app's answers in 5 minutes took longer than 0.5 s, for 2 minutes | [app-slow](../runbooks/app-slow.md) |
+| `app-errors` | more than 2 % of the app's answers in 5 minutes were server errors (5xx), for 2 minutes | [app-errors](../runbooks/app-errors.md) |
+| `targets-down` | no figures from the app, the app server or the database exporter for 2 minutes; one alert for each | [targets-down](../runbooks/targets-down.md) |
 
 - **One failure, one alert:** without the database every request fails, so `app-no-connection` is quiet while `db-down` can speak. Only
   `db-down` fires when there is no data at all. Alerts that start together come in one email.
@@ -66,6 +71,15 @@ Files: [`alerting/rules.json`](../../terraform/modules/observability/files/obs/a
   address Grafana is not started: it would evaluate, and every alert would go nowhere.
 - **The errors are counted as a difference, not with `increase()`:** the app creates a counter with its first error, and `increase()` doesn't
   see that first step. 8 timeouts in one moment would have counted as 0.
+- **The app's answers are judged by shares, measured by the app:** the share of answers over 0.5 s and the share of 5xx answers, both
+  without `/health` and `/metrics`. 0.5 s is a step of the app's histogram, so the share is counted, not estimated between steps. Without
+  answers there is no share, and no alert.
+- **The app's answers wait for 10 minutes of a database that answers.** That is longer than their 5-minute window plus the app's time to
+  find the database again: the morning start and a crash are `db-down`'s, and leave no second alert behind.
+- **A source that stops** is noticed in two ways: it doesn't answer its collector (`up` is 0), or nothing about it arrives for a minute
+  (Alloy stopped, the app server off). The second needs each source named in the rule, because a source that sends nothing has no
+  series to compare. Prometheus itself isn't one: without it no rule gets an answer, and `db-down` speaks. The email's line names the
+  source ("Monitoring lost a source: node").
 
 ## Alternatives considered
 | Option | Pros | Cons | Why not chosen |
@@ -82,6 +96,10 @@ Files: [`alerting/rules.json`](../../terraform/modules/observability/files/obs/a
 | An alert on sessions blocked for 2 minutes | Names the waiting session | The app's statements end after 30 s (`db-statement-timeouts`); what blocks for long is an open transaction (`db-long-transaction`); needs a query of its own, and the exporter's own queries are deprecated | Both causes are covered; no lock wait over 1 s in the log since 1 December |
 | An alert when autovacuum hasn't run on a busy table | Shows maintenance falling behind | Its counters (`last_autovacuum`, `n_dead_tup`) start from zero every evening ([ADR-0005](0005-database.md)) | It would say nothing reliable; maintenance is a topic of the query investigations |
 | Refused logins as a Grafana rule on the log | One place with the other rules | Silent when the monitoring server is down | CloudWatch counts the log itself, at no cost |
+| The 95th percentile of the answers' time (`histogram_quantile`) | The usual measure | Estimated between the histogram's steps (0.25, 0.5, 1 s): a limit between them moves with the estimate | The share over a step says the same, exactly |
+| A limit for each route | Fits routes with different normal times | Many limits to keep; on a normal day no route came near 0.5 s (the slowest 5 % at most 23 ms) | One limit fits all routes today |
+| A number of 5xx answers instead of a share | Simple | Depends on the traffic: a load test sends 3 times as many requests as the background | The share is the same under any traffic |
+| Only `up == 0` for the sources | One short query | A source that sends nothing at all (Alloy stopped, server off) has no `up` to compare | Each source is named once more, with `absent_over_time` |
 | One notification policy per rule, inside the rule | No separate policy file | Grafana then always groups by alert name: one email per alert | The policy groups them into one email |
 
 ## Consequences
@@ -96,8 +114,12 @@ Files: [`alerting/rules.json`](../../terraform/modules/observability/files/obs/a
 - **An email at most every 5 minutes,** holding everything that fires, and what ended in the last 15 minutes. An alert that begins shortly after
   another one is therefore mailed up to 5 minutes later.
 - **Every change of the files restarts Grafana and Prometheus.** For about a minute nothing is evaluated.
-- **Not seen by these alerts:** a slow app that still answers, errors that aren't about connections or time limits, charged CPU credits,
-  and maintenance falling behind.
+- **Not seen by these alerts:** charged CPU credits, and maintenance falling behind. Slow means slow inside the app: the way to the user is
+  not measured.
+- **The app's alerts are quiet for 10 minutes after the database is back.** A new problem in those minutes is reported up to 10 minutes later.
+- **A kind of answer the app hasn't given before counts from its second collection:** its counter starts with it, and `rate()` doesn't see
+  that first step. A burst of errors shorter than 15 seconds is missed; errors that go on, which the alert is about, are not.
+- **A stopped exporter gives two alerts:** `targets-down` names the exporter, `db-down` says that nothing is known about the database.
 - **A refused login counts from 2 December on:** the log carries the error code only since then.
 - **The email comes from AWS** and names the account and the instance; it goes to one private address.
 
@@ -140,20 +162,34 @@ Files: [`alerting/rules.json`](../../terraform/modules/observability/files/obs/a
   off, after a reboot or never logged, a deadlock rule with another runbook or job or speaking without data, a live test that causes no
   deadlock or changes its limit or window, runbooks that don't name their alert.
 
-### Inside the database, and the app
+### Inside the database, the app, and the monitoring's sources
 - The limits replayed over the app's log of 1 to 11 December. After the morning starts, requests failed for want of a connection in the two
   heavy load tests only (up to 282 a minute), and so did statements at the time limit (19 and 10). `app-no-connection` and
   `db-statement-timeouts` would each have fired twice, and never on a normal day.
+- The answers' limits replayed over the app's log of 2 to 14 December, outside the morning starts and the load tests: 533,188 answers in
+  1,193 five-minute windows, at most 0.2 % of a window over 0.5 s (4 windows had one such answer), and not one 5xx answer. In the three
+  heavy load tests 5 to 92 % of a window's answers were slow and 68 to 1,232 were server errors: `app-slow` and `app-errors` would have
+  fired in each, and on no other day. After the morning starts of 2 to 4 December up to 72 % of the answers were slow, while requests
+  waited 5 s for a connection to a database that was starting.
 - Script tests ([`test_alerts.py`](../../scripts/tests/test_alerts.py)): every rule compares its own query with its limit and asks for a metric,
-  a job and error kinds that exist; every rule reaches the topic, firing and recovered; the quiet hours fit the servers' schedule; every
+  its labels, a job and error kinds that exist; the slow answers are counted at a step of the app's histogram; every source that sends to
+  Prometheus is watched, also when it sends nothing; the answers' alerts wait for the database longer than their window, on the servers
+  and in the live test; the live test runs when a file it reads changes; every rule reaches the topic, firing and recovered; the quiet hours fit the servers' schedule; every
   runbook exists and names its alert; no account number and no key in the files; the server's script refuses an answer without an account.
 - Module tests with a mocked provider: the role may publish to this topic only; both files and the script are in the monitoring server's
   document and not in the app server's; a full address is refused as the topic's name.
 - 38 deliberate mistakes, each planted alone in a copy, all caught: a missing error kind, another metric or job, a limit on the wrong query,
   silence without data, no or wrong quiet hours, a recovery not sent, a file not shipped, a role that may do more, the address in the file,
   and a live test that would look away.
+- 24 more for the app's answers and the sources, all caught: a histogram step the app doesn't have, or the app's histogram losing it; a
+  label, a metric or a job renamed; an alert that doesn't wait for the database, or not long enough; a source not noticed when it answers
+  0 or sends nothing; a new source nobody watches; another runbook, folder or condition; speaking without data; a live test that doesn't
+  cause an alert, stops only one kind of source, changes a limit, waits too briefly for the database, collects as nobody does on the
+  servers, or doesn't run when Alloy's file changes.
 - The workflow [`alerts`](../../.github/workflows/alerts.yml) runs the servers' rules, images and settings with a real database at every change,
-  and causes each failure: connections used up, the app locked out, statements stopped, a transaction left open, and the database stopped.
+  and causes each failure: slow answers (a lock that holds the reads of a table for 2 s at a time), connections used up, the app locked
+  out, statements stopped, a transaction left open, the database stopped, and the sources stopped: the app (Alloy reports it down) and
+  Alloy itself (nothing arrives). Alloy runs with the app server's file, and sends to Prometheus as there.
   It reads the emails from a stand-in for the topic. Only times are shortened, never a limit (a script test checks that); the one
   limit that is itself a time is 10 seconds instead of 5 minutes. A deadlock is caused with two transactions that each wait for the other's
   advisory lock, so that no row is touched; a script test checks that the workflow causes every rule.
@@ -180,5 +216,6 @@ Files: [`alerting/rules.json`](../../terraform/modules/observability/files/obs/a
 
 ## Outcome and further improvements
 The database instance reports by email before it crashes, and Grafana reports when the database or the app's way to it fails, each with the
-steps to follow; so do refused logins and deadlocks. Recommended next: alerts on the app's answer times and error rates, and on the
+steps to follow; so do refused logins and deadlocks, slow answers, server errors, and a source of the monitoring that stops. Recommended
+next: an alarm in CloudWatch on the monitoring server itself, since Grafana's alerts are silent without it, and alerts on the
 maintenance of the large tables once it is scheduled.
