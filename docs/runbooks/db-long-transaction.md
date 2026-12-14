@@ -45,3 +45,5 @@ The workflow `alerts` leaves a transaction open whenever the rules change, with 
 
 | Date | How it was triggered | Fired after | Recovered after | Notes |
 |---|---|---|---|---|
+| 2026-12-11 | Workflow `alerts`, shortened times, limit 10 s instead of 5 min: a transaction left open | 119 s, one email with three other alerts | 57 s | |
+| 2026-12-11 | `select pg_sleep(600);` in DBeaver (auto-commit): one transaction of 10 minutes | 5 min 29 s after it began | 29 s after it ended | One email when it fired, one when it ended (59 s after the transaction) |

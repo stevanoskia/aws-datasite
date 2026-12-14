@@ -132,6 +132,24 @@ Files: [`alerting/rules.json`](../../terraform/modules/observability/files/obs/a
   and causes each failure: connections used up, the app locked out, statements stopped, a transaction left open, and the database stopped.
   It reads the emails from a stand-in for the topic. Only times are shortened, never a limit (a script test checks that); the one
   limit that is itself a time is 10 seconds instead of 5 minutes.
+  Its first full run: the 5 rules quiet at the start; the four that need the database up fired after 119 s and came in one email, and were
+  over 57 s later; `db-down` fired after 60 s and was over 45 s later, with no other alert, although the app failed 2,146 requests. 5 emails,
+  none twice.
+- In the account, caused on purpose:
+
+  | Cause | Alert | Fired | Over |
+  |---|---|---|---|
+  | One transaction of 10 minutes (`select pg_sleep(600)` from DBeaver) | `db-long-transaction` | 5 min 29 s after it began | 29 s after it ended |
+  | A load test, read-heavy, 5 requests a second for 5 minutes: 200 to 270 requests a minute refused | `app-no-connection` | about 4 min after the first refusal | about 2 min after the load |
+
+  Each was mailed once when it fired and once when it was over; the topic delivered 4 of 4. In the same load test
+  `db-statement-timeouts` stayed quiet, rightly: 5 statements were stopped, and the rule wants more than 5. `db-down` stayed quiet too: some
+  of the exporter's extra connections timed out, its kept connection, which `pg_up` reports, did not.
+- On the first morning start with the rules, `db-down` fired while the database was still starting and was over when it answered, about
+  2 minutes later. No email: the quiet hours held. Nothing was mailed in the days after the tests.
+- Not caused on the real database: `db-connections-high` (59 connections would strain its 1 GB of memory) and a stopped database in
+  working hours (a reboot is over in 20 to 24 seconds, too short for the rule; a stop takes the app away for longer). The workflow
+  stands for them.
 
 ## Outcome and further improvements
 The database instance reports by email before it crashes, and Grafana reports when the database or the app's way to it fails, each with the

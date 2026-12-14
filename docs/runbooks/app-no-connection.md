@@ -53,3 +53,5 @@ The workflow `alerts` takes the app's connections away whenever the rules change
 | Date | How it was triggered | Fired after | Recovered after | Notes |
 |---|---|---|---|---|
 | 2026-12-11 | The rule replayed over the app's log since 1 December | about 4 min after the first refusal | 2 min after the last | Once in each of the two heavy load tests, otherwise never |
+| 2026-12-11 | Workflow `alerts`, shortened times: the app locked out | 119 s, one email with three other alerts | 57 s | |
+| 2026-12-11 | Load test from the button `loadtest`: read-heavy, 5 requests a second for 5 minutes, seed 1 | about 4 min after the first refusal | about 2 min after the load ended | 200 to 270 requests a minute failed for want of a connection. One email when it fired, one when it ended |

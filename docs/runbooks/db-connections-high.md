@@ -44,3 +44,4 @@ The workflow `alerts` uses up the connections of a real database whenever the ru
 
 | Date | How it was triggered | Fired after | Recovered after | Notes |
 |---|---|---|---|---|
+| 2026-12-11 | Workflow `alerts`, shortened times: connections used up | 119 s, one email with three other alerts | 57 s | Not caused on the real database: 59 connections would strain its 1 GB of memory |

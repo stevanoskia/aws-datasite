@@ -38,3 +38,5 @@ The workflow `alerts` has statements stopped by a time limit whenever the rules 
 | Date | How it was triggered | Fired after | Recovered after | Notes |
 |---|---|---|---|---|
 | 2026-12-11 | The rule replayed over the app's log since 1 December | 2 and 4 min after the first 504 | about 10 min after the last ones | Once in each of the two heavy load tests, otherwise never |
+| 2026-12-11 | Workflow `alerts`, shortened times: statements stopped by the limit | 119 s, one email with three other alerts | 57 s | |
+| 2026-12-11 | The same load test as for [app-no-connection](app-no-connection.md) | not at all, rightly | | 5 statements stopped, and the rule wants more than 5 (the load tests of 4 and 7 December stopped 19 and 10) |

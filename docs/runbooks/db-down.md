@@ -51,3 +51,5 @@ The workflow `alerts` stops a real database whenever the rules change, with shor
 
 | Date | How it was triggered | Fired after | Recovered after | Notes |
 |---|---|---|---|---|
+| 2026-12-11 | Workflow `alerts`, shortened times: the database stopped | 60 s | 45 s | No other alert, although the app failed 2,146 requests |
+| 2026-12-14 | The servers' morning start | at the first evaluation after Grafana's start, while the database was still starting | about 2 min, when the database answered | No email: the quiet hours last until 07:10 |
