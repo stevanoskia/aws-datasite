@@ -45,3 +45,4 @@ The workflow `alerts` makes the app's answers wait for a table lock whenever the
 | Date | How it was triggered | Fired after | Recovered after | Notes |
 |---|---|---|---|---|
 | 2026-12-14 | The rule replayed over the app's log since 2 December | | | Fires in each of the three heavy load tests, never on a normal day or after a morning start |
+| 2026-12-14 | Workflow `alerts`, shortened times (a window of 30 s instead of 5 min): a table lock held the app's reads for 2 s at a time | 35 s after the slow answers began | 55 s | In one email with four other alerts |

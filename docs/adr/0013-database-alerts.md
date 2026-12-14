@@ -197,6 +197,12 @@ Files: [`alerting/rules.json`](../../terraform/modules/observability/files/obs/a
   over 57 s later; `db-down` fired after 60 s and was over 45 s later, with no other alert, although the app failed 2,146 requests. 5 emails,
   none twice. With the deadlock added, 6 rules: the five that need the database up fired after 118 s in one email and were over 57 s
   later; `db-down` fired after 59 s and was over 45 s later; the app failed 2,164 requests; 5 emails, none twice.
+  With the app's answers and the sources, 9 rules: all quiet at the start; `app-slow` fired after 35 s of slow answers; the seven that need
+  the database up had all been mailed 83 s after the app was locked out, and were over 55 s later; `db-down` fired after 60 s and was over
+  45 s later, with no other alert, although the app failed 2,146 requests; the app stopped: `targets-down` named `shop` after 44 s, over 59
+  s after its start; Alloy stopped: it named `node` after 60 s, over 60 s after its start. 9 emails, none twice, none with a problem. The
+  first try of this test stopped before any alert: Alloy refused a 5-second interval with its own time limit of 10 seconds and started
+  nothing. It gets 4 seconds now, and a script test checks every scrape's limit against its interval.
 - In the account, caused on purpose:
 
   | Cause | Alert | Fired | Over |
@@ -208,6 +214,8 @@ Files: [`alerting/rules.json`](../../terraform/modules/observability/files/obs/a
   Each was mailed once when it fired and once when it was over; the topic delivered 6 of 6. In the same load test
   `db-statement-timeouts` stayed quiet, rightly: 5 statements were stopped, and the rule wants more than 5. `db-down` stayed quiet too: some
   of the exporter's extra connections timed out, its kept connection, which `pg_up` reports, did not.
+- After the apply that brought the app's and the sources' rules, Grafana started with all 9 and sent nothing: the app, the app server and
+  the exporter all report.
 - On the first morning start with the rules, `db-down` fired while the database was still starting and was over when it answered, about
   2 minutes later. No email: the quiet hours held. Nothing was mailed in the days after the tests.
 - Not caused on the real database: `db-connections-high` (59 connections would strain its 1 GB of memory) and a stopped database in

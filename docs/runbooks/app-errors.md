@@ -45,3 +45,4 @@ The workflow `alerts` locks the app out of the database whenever the rules chang
 | Date | How it was triggered | Fired after | Recovered after | Notes |
 |---|---|---|---|---|
 | 2026-12-14 | The rule replayed over the app's log since 2 December | | | Fires in each of the three heavy load tests, never on a normal day or after a morning start |
+| 2026-12-14 | Workflow `alerts`, shortened times (a window of 30 s instead of 5 min): the app locked out of the database | within 83 s | 55 s | Mailed later than the alerts that began before the lockout. Quiet while the database was stopped later, although the app failed 2,146 requests |

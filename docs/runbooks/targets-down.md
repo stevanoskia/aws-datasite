@@ -48,3 +48,6 @@ The workflow `alerts` stops the app, and then Alloy, whenever the rules change, 
 
 | Date | How it was triggered | Fired after | Recovered after | Notes |
 |---|---|---|---|---|
+| 2026-12-14 | Workflow `alerts`, shortened times: the app stopped, so Alloy reports it down | 44 s | 59 s after the app's start | The email's line named `shop` |
+| 2026-12-14 | Workflow `alerts`, shortened times: Alloy stopped, so nothing arrives from the app server | 60 s | 60 s after Alloy's start | The email's line named `node`; `shop` stayed quiet, the second app still reported |
+| 2026-12-14 | The apply to the servers | | | Not fired in the minutes after Grafana's start: the app, the app server and the exporter all report |
