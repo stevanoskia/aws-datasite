@@ -18,6 +18,16 @@ variable "deploy_document_name" {
   }
 }
 
+variable "banner_document_name" {
+  description = "Name of the SSM document that switches the maintenance banner (made by the app stack), e.g. datasite-banner"
+  type        = string
+
+  validation {
+    condition     = !can(regex("^(aws|amazon|amzn)", lower(var.banner_document_name)))
+    error_message = "SSM document names that start with aws, amazon or amzn are reserved by AWS."
+  }
+}
+
 variable "loadtest_document_name" {
   description = "The SSM document of load tests, which the deploy user may run too (made by the observability module in 40-observability)"
   type        = string

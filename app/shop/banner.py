@@ -1,13 +1,18 @@
-"""The bar at the top of the pages while the shop has a problem.
+"""The bar at the top of the pages while the shop has a problem, or while somebody works on it.
 
 Grafana's alerts decide it: Prometheus makes one number of them, shop:banner_level (banner.yaml of the monitoring server).
 A thread asks for that number every 30 seconds, so no page ever waits for the monitoring. Without a usable answer there is
 no bar: a monitoring server that is away says nothing about the shop.
+
+Above the alerts stands a switch for planned maintenance: a file with the time until which it is on. It is looked up for every
+page, so that it works at once, and it ends by itself.
 """
 
 import json
 import threading
+import time
 from http.client import HTTPConnection
+from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import urlencode
 
@@ -26,29 +31,41 @@ class Bar(NamedTuple):
 
 
 # Only text: at every level the pages keep working as they can
+MAINTENANCE = 2
 BARS = {
     0: None,
     1: Bar("degraded", "The shop may be slow, and some requests may fail. The team has been told."),
-    2: Bar("maintenance", "The shop is under maintenance. Please try again later."),
+    MAINTENANCE: Bar("maintenance", "The shop is under maintenance. Please try again later."),
 }
 
 
 class Banner:
-    def __init__(self, address: str, metrics: Metrics) -> None:
-        self.address = address  # of Prometheus, host:port; empty = never a bar
-        self.level = 0
+    def __init__(self, address: str, switch: Path | None, metrics: Metrics) -> None:
+        self.address = address  # of Prometheus, host:port; empty = no bar from the alerts
+        self.switch = switch
+        self.level = 0  # what the alerts say
         self.problem = ""  # why the last question got no usable answer
         self.stopped = threading.Event()
         self.thread = threading.Thread(target=self._watch, name="banner", daemon=True)
+        shown = Gauge("shop_banner_level", "The pages' bar: 0 none, 1 degraded, 2 maintenance", registry=metrics.registry)
+        shown.set_function(lambda: self.shown)
         if address:
-            shown = Gauge("shop_banner_level", "The pages' bar: 0 none, 1 degraded, 2 maintenance", registry=metrics.registry)
-            shown.set_function(lambda: self.level)
             up = Gauge("shop_banner_source_up", "1 if the last question for the level was answered", registry=metrics.registry)
             up.set_function(lambda: 0 if self.problem else 1)
 
     @property
+    def shown(self) -> int:
+        return MAINTENANCE if self._switched_on() else self.level
+
+    @property
     def bar(self) -> Bar | None:
-        return BARS[self.level]
+        return BARS[self.shown]
+
+    def _switched_on(self) -> bool:
+        try:
+            return self.switch is not None and time.time() < int(self.switch.read_text())
+        except OSError, ValueError:
+            return False  # no file, the usual case; or nothing that is a time
 
     def start(self) -> None:
         log.info("banner on" if self.address else "banner off: no address of Prometheus")

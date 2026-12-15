@@ -45,7 +45,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     setup_logging(settings.version)
     metrics = Metrics()
     database = Database(settings, metrics)
-    banner = Banner(settings.prometheus_address, metrics)
+    banner = Banner(settings.prometheus_address, settings.banner_switch, metrics)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):

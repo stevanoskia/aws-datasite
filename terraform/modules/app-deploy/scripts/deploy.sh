@@ -37,6 +37,9 @@ db_host="$(aws ssm get-parameter --region "$REGION" --name "$DB_ADDRESS_PARAMETE
 prometheus="$(aws ssm get-parameter --region "$REGION" --name "$PROMETHEUS_ADDRESS_PARAMETER" --query Parameter.Value --output text 2> /dev/null || true)"
 echo "banner: $(if [ -n "$prometheus" ]; then echo on; else echo "off, no address of Prometheus"; fi)"
 
+# Where the maintenance banner is switched on (banner.sh). It stays on when a new version starts
+install -d -m 0755 "$STATE/banner"
+
 # Arguments for every container of the app: no rights, no writable disk, the server's credentials out of reach
 container_args=(
   --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges --memory 512m --pids-limit 200
@@ -77,7 +80,8 @@ start() {
   docker run -d --name "$CONTAINER" --restart unless-stopped "${container_args[@]}" \
     "${log_args[@]}" --log-opt mode=non-blocking --log-opt max-buffer-size=4m \
     --log-opt "awslogs-stream=$2/$(date -u +%Y%m%dT%H%M%SZ)" \
-    -e "APP_VERSION=$2" -e "PROMETHEUS_ADDRESS=$prometheus" -p "127.0.0.1:$PORT:8000" "$1" > /dev/null
+    -e "APP_VERSION=$2" -e "PROMETHEUS_ADDRESS=$prometheus" \
+    -v "$STATE/banner:/run/banner:ro" -e BANNER_SWITCH=/run/banner/maintenance-until -p "127.0.0.1:$PORT:8000" "$1" > /dev/null
 }
 
 healthy() {

@@ -1,5 +1,6 @@
 """The steps of the deploy and app workflows that turn a server's exit code into a message, run as GitHub runs them."""
 
+import json
 import os
 import re
 import subprocess
@@ -87,6 +88,35 @@ def test_a_good_deploy_is_reported(tmp_path):
         and "deployed and healthy" in output
         and f"{TAG}: deployed and healthy" in summary
     )
+
+
+BANNER = step("banner.yml", "Switch it on the app server")
+
+
+@pytest.mark.parametrize(
+    "mode, server_code, expected, message",
+    [
+        ("maintenance", 0, 0, "the pages show the maintenance banner, for 12 hours at most"),
+        ("automatic", 0, 0, "the alerts decide about the banner again"),
+        ("maintenance", 3, 1, "the app server is not running"),
+        ("maintenance", 15, 1, "the running app doesn't show it, nothing changed"),
+        ("automatic", 5, 1, "failed (exit code 5)"),
+    ],
+)
+def test_the_banner_s_switch_says_what_happened(tmp_path, monkeypatch, mode, server_code, expected, message):
+    monkeypatch.setenv("MODE", mode)
+    monkeypatch.setenv("RUNNER_TEMP", tmp_path.as_posix())
+    code, output, summary = run(tmp_path, BANNER, server_code)
+    assert code == expected and message in output and message in summary
+    assert ("::error::" in output) == bool(expected)
+    assert json.loads((tmp_path / "parameters.json").read_text()) == {"Mode": [mode]}
+
+
+def test_the_banner_s_switch_refuses_any_other_text(tmp_path, monkeypatch):
+    monkeypatch.setenv("MODE", 'automatic"]}; reboot')
+    monkeypatch.setenv("RUNNER_TEMP", tmp_path.as_posix())
+    code, output, _ = run(tmp_path, BANNER, 0)
+    assert code == 1 and "refused" in output and "status" not in output  # nothing was sent
 
 
 def git_repository(folder: Path) -> dict[str, str]:

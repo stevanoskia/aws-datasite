@@ -1,6 +1,6 @@
 # Deploy access: the third CI user, for automatic app deploys WITHOUT an approval (its key is a repository secret).
-# So it can do very little: push images to the app's registry, run the fixed deploy and load-test scripts on the app
-# server, and read CloudWatch figures (a load test checks the database's CPU credits).
+# So it can do very little: push images to the app's registry, run the fixed deploy, load-test and banner scripts on the
+# app server, and read CloudWatch figures (a load test checks the database's CPU credits).
 # It can't run the migrate script (that needs the apply role, after an approval), open a shell, or read secrets.
 
 data "aws_region" "current" {}
@@ -72,11 +72,13 @@ resource "aws_iam_role_policy" "deploy" {
         Resource = "arn:aws:ecr:${local.arn_end}:repository/${var.name_prefix}/app"
       },
       {
-        # SSM checks the document and the server separately: the document must be the deploy or load-test script ...
-        Sid      = "RunOnlyTheFixedScripts"
-        Effect   = "Allow"
-        Action   = "ssm:SendCommand"
-        Resource = [for name in [var.deploy_document_name, var.loadtest_document_name] : "arn:aws:ssm:${local.arn_end}:document/${name}"]
+        # SSM checks the document and the server separately: the document must be one of the fixed scripts ...
+        Sid    = "RunOnlyTheFixedScripts"
+        Effect = "Allow"
+        Action = "ssm:SendCommand"
+        Resource = [
+          for name in [var.deploy_document_name, var.loadtest_document_name, var.banner_document_name] : "arn:aws:ssm:${local.arn_end}:document/${name}"
+        ]
       },
       {
         # ... and the server must be the app server

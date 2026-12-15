@@ -11,6 +11,7 @@ How changes reach AWS, and how to go back. The reasons are in [ADR-0002](adr/000
 | `app/**`, `db/**` | [app](../.github/workflows/app.yml) | Only if `db/migrations` changed | Test, build, (snapshot and migrate), deploy |
 | `terraform/live/00-bootstrap` | None: applied by hand from the laptop | – | CI access itself |
 | Any older version of the app | [deploy](../.github/workflows/deploy.yml), by hand | None | That version runs |
+| The maintenance banner | [banner](../.github/workflows/banner.yml), by hand | None | Every page shows it, or the alerts decide again |
 
 Nothing is deployed when a test fails: each job runs only if the one before it passed.
 
@@ -45,6 +46,20 @@ and step that runs, and when a job waits for an approval. The percentage compare
 
 **After the monitoring server was replaced:** deploy the running version again (below, with its own commit). The app gets the address of Prometheus
 only when a version starts, and shows no banner until then ([ADR-0014](adr/0014-banner.md)).
+
+### Announcing maintenance
+```
+gh workflow run banner.yml -f mode=maintenance
+gh workflow run banner.yml -f mode=automatic
+```
+The first puts "The shop is under maintenance" on every page, for 12 hours at most; the second ends it, and the alerts decide again about
+the banner ([ADR-0014](adr/0014-banner.md)). It is only a text: pages and orders go on working. Also in GitHub → Actions → **banner** → Run workflow.
+
+| Exit code | Meaning | What to do |
+|---|---|---|
+| 0 | Done; for `maintenance`: the bar was seen on a page | – |
+| 3 | The server is not running | No visitor can load a page either |
+| 15 | The running app doesn't show the bar; nothing changed | If it is up, its version is older than the switch, or was started before the switch existed: deploy it again |
 
 ### Going back to an older version
 1. Find the commit of a version that worked (the app workflow's history, or `git log`).

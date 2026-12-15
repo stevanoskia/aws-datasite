@@ -6,6 +6,7 @@ import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -66,13 +67,14 @@ def prometheus():
 
 @pytest.fixture
 def start(run_app, tmp_path, monkeypatch):
-    """Starts an app without a database, with the given address of Prometheus."""
+    """Starts an app without a database, with the given address of Prometheus and file of the switch."""
     monkeypatch.setattr(banner, "EVERY", ASKED_EVERY)
     monkeypatch.setattr(banner, "PATIENCE", PATIENCE)
     (tmp_path / "password").write_text("unused")
 
-    def start(address: str):
-        return run_app(Settings("127.0.0.1", tmp_path / "password", db_port=1, pool_timeout=0.5, prometheus_address=address))
+    def start(address: str, switch=None):
+        settings = {"db_port": 1, "pool_timeout": 0.5, "prometheus_address": address, "banner_switch": switch}
+        return run_app(Settings("127.0.0.1", tmp_path / "password", **settings))
 
     return start
 
@@ -84,12 +86,16 @@ def bar(client, address: str = "/shop/order") -> tuple[str, str] | None:
     return found[0] if found else None
 
 
-def becomes(client, kind: str | None, seconds: float = 10) -> None:
-    """Waits until the pages show this kind of bar (None: no bar)."""
-    deadline = time.monotonic() + seconds
-    while (shown := (bar(client) or (None,))[0]) != kind:
-        assert time.monotonic() < deadline, f"the pages show {shown}, not {kind}"
+def wait_for(check, what: str) -> None:
+    deadline = time.monotonic() + 10
+    while not check():
+        assert time.monotonic() < deadline, f"after 10 s still not: {what}"
         time.sleep(0.02)
+
+
+def becomes(client, kind: str | None) -> None:
+    """Waits until the pages show this kind of bar (None: no bar)."""
+    wait_for(lambda: (bar(client) or (None,))[0] == kind, f"the bar is {kind}")
 
 
 def test_the_level_decides_the_bar(start, prometheus):
@@ -168,7 +174,8 @@ def test_without_prometheus_the_shop_runs_without_a_bar(start, prometheus):
 def test_without_an_address_there_is_never_a_bar(start, address):
     client = start(address)
     assert bar(client) is None and client.get("/shop/order").status_code == 200
-    assert ("shop_banner_level" in client.get("/metrics").text) == bool(address)
+    metrics = client.get("/metrics").text
+    assert "shop_banner_level 0.0" in metrics and ("shop_banner_source_up" in metrics) == bool(address)
 
 
 def test_the_log_says_once_what_changed_and_never_the_address(start, prometheus, capfd):
@@ -178,11 +185,9 @@ def test_the_log_says_once_what_changed_and_never_the_address(start, prometheus,
     prometheus.answer = "nonsense"
     becomes(client, None)
     asked = len(prometheus.questions)
-    while len(prometheus.questions) < asked + 5:  # it goes on failing, and that is no news
-        time.sleep(0.02)
+    wait_for(lambda: len(prometheus.questions) >= asked + 5, "asked again")  # it goes on failing, and that is no news
     prometheus.answer = level(0)
-    while "shop_banner_source_up 1.0" not in client.get("/metrics").text:
-        time.sleep(0.02)
+    wait_for(lambda: "shop_banner_source_up 1.0" in client.get("/metrics").text, "readable again")
     output = capfd.readouterr().out
     said = [json.loads(line) for line in output.splitlines() if '"banner' in line]
     assert [(line["message"], line.get("banner_level"), line.get("error_class")) for line in said] == [
@@ -195,8 +200,35 @@ def test_the_log_says_once_what_changed_and_never_the_address(start, prometheus,
     assert prometheus.address not in output
 
 
-def test_the_address_comes_from_the_environment():
+def test_the_switch_stands_above_the_alerts_works_at_once_and_ends_by_itself(start, prometheus, tmp_path):
+    prometheus.answer = level(1)
+    switch = tmp_path / "maintenance-until"
+    client = start(prometheus.address, switch)
+    becomes(client, "degraded")
+    switch.write_text(f"{int(time.time()) + 3600}\n")
+    assert bar(client)[0] == bar(client, "/shop")[0] == "maintenance"  # the very next page, and the one without a database
+    assert "shop_banner_level 2.0" in client.get("/metrics").text
+    switch.write_text(f"{int(time.time()) - 1}\n")  # its time is over
+    assert bar(client)[0] == "degraded"
+    for text in ("", "soon", "9" * 5000):
+        switch.write_text(text)
+        assert bar(client)[0] == "degraded", f"a file with {text[:10]!r}"
+    switch.unlink()
+    assert bar(client)[0] == "degraded"
+
+
+def test_the_switch_works_without_the_monitoring(start, tmp_path):
+    switch = tmp_path / "maintenance-until"
+    client = start("", switch)
+    assert bar(client) is None
+    switch.write_text(str(int(time.time()) + 3600))
+    assert bar(client)[0] == "maintenance"
+
+
+def test_the_settings_come_from_the_environment():
     env = {"DB_HOST": "db", "DB_PASSWORD_FILE": "x"}
     assert Settings.from_env(env).prometheus_address == ""
     assert Settings.from_env({**env, "PROMETHEUS_ADDRESS": "10.0.0.1:9090"}).prometheus_address == "10.0.0.1:9090"
+    assert Settings.from_env(env).banner_switch is None
+    assert Settings.from_env({**env, "BANNER_SWITCH": "/run/banner/x"}).banner_switch == Path("/run/banner/x")
     assert (banner.EVERY, banner.PATIENCE) == (30, 2)

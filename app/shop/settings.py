@@ -21,7 +21,8 @@ class Settings:
     statement_timeout_ms: int = 30_000
     # A statement is prepared on the server after this many executions; None = never (PREPARE_THRESHOLD=off)
     prepare_threshold: int | None = 5
-    prometheus_address: str = ""  # host:port, asked for the level of the banner; empty = no banner
+    prometheus_address: str = ""  # host:port, asked for the level of the banner; empty = no banner from the alerts
+    banner_switch: Path | None = None  # file with the time until which the pages say "maintenance" (seconds since 1970)
     version: str = "dev"
 
     @classmethod
@@ -41,6 +42,7 @@ class Settings:
             statement_timeout_ms=int(env.get("STATEMENT_TIMEOUT_MS", "30000")),
             prepare_threshold=None if threshold == "off" else int(threshold),
             prometheus_address=env.get("PROMETHEUS_ADDRESS", ""),
+            banner_switch=Path(env["BANNER_SWITCH"]) if env.get("BANNER_SWITCH") else None,
             version=env.get("APP_VERSION", "dev"),
         )
 

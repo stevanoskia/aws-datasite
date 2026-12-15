@@ -3,8 +3,9 @@
 #   pipeline ──push──> image registry (ECR) <──pull── app server
 #   pipeline ──SSM Run Command "deploy" (one input: the commit)──> app server: check database, start, test, else roll back
 #   pipeline ──SSM Run Command "migrate" (apply role only, after an approval)──> app server: run the migrations
+#   pipeline ──SSM Run Command "banner" (one input: maintenance or automatic)──> app server: switch the maintenance banner
 #
-# The scripts are fixed here; the pipeline can only choose the version. The server's rights to pull images and
+# The scripts are fixed here; the pipeline can only choose the version, and one of two words for the banner. The server's rights to pull images and
 # read the addresses of the database and of Prometheus are added to its role.
 
 data "aws_caller_identity" "current" {}
@@ -34,6 +35,11 @@ locals {
       PROMETHEUS_ADDRESS_PARAMETER = var.prometheus_address_parameter
     })
     migrate = merge(local.settings, { MIGRATE_SECRET = var.migrate_secret_name })
+  }
+
+  banner_settings = {
+    STATE = local.settings.STATE
+    PORT  = local.settings.PORT
   }
 }
 
@@ -124,6 +130,37 @@ resource "aws_ssm_document" "this" {
           ["#!/bin/bash"],
           [for name, value in each.value : "${name}='${value}'"],
           split("\n", trimspace(file("${path.module}/scripts/${each.key}.sh"))),
+        )
+      }
+    }]
+  })
+}
+
+# The maintenance banner: its own document, because it takes a word and not a version
+resource "aws_ssm_document" "banner" {
+  name            = "${var.document_prefix}-banner"
+  document_type   = "Command"
+  document_format = "JSON"
+
+  content = jsonencode({
+    schemaVersion = "2.2"
+    description   = "Switches the maintenance banner of the shop's pages (fixed script, see terraform/modules/app-deploy/scripts)"
+    parameters = {
+      Mode = {
+        type          = "String"
+        description   = "maintenance: on, for 12 hours at most; automatic: the alerts decide"
+        allowedValues = ["maintenance", "automatic"]
+      }
+    }
+    mainSteps = [{
+      action = "aws:runShellScript"
+      name   = "banner"
+      inputs = {
+        timeoutSeconds = "120"
+        runCommand = concat(
+          ["#!/bin/bash"],
+          [for name, value in local.banner_settings : "${name}='${value}'"],
+          split("\n", trimspace(file("${path.module}/scripts/banner.sh"))),
         )
       }
     }]

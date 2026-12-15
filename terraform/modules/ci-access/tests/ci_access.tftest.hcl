@@ -19,6 +19,7 @@ variables {
   state_bucket_arn         = "arn:aws:s3:::test-state"
   deploy_document_name     = "test-deploy"
   loadtest_document_name   = "test-loadtest"
+  banner_document_name     = "test-banner"
   protected_role_names     = ["test-operator"]
   protected_document_names = ["SSM-SessionManagerRunShell"]
   bootstrap_state_prefix   = "00-bootstrap/"

@@ -1,0 +1,70 @@
+# Switches the maintenance banner of the shop's pages, by hand ("Run workflow"):
+#   maintenance   every page says so from its next load on, whatever the alerts say; for 12 hours at most
+#   automatic     the alerts decide again (ADR-0014)
+#
+# AWS access: the deploy user, which may only run the fixed scripts. This one takes nothing but the chosen word
+# (terraform/modules/app-deploy/scripts/banner.sh). Only fixed fields reach this public log.
+
+name: banner
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "What the shop's pages show"
+        type: choice
+        options: [maintenance, automatic]
+        default: maintenance
+
+permissions:
+  contents: read
+
+env:
+  AWS_REGION: eu-north-1
+
+jobs:
+  banner:
+    name: banner (switch it on the app server)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: banner # not the deploy group: maintenance must be announced also while a deployment or a load test runs
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: AWS credentials (ci-deploy role)
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          aws-access-key-id: ${{ secrets.AWS_DEPLOY_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_DEPLOY_SECRET_ACCESS_KEY }}
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: gha-banner-${{ github.run_id }}
+          role-duration-seconds: 900
+          mask-aws-account-id: true
+
+      - name: Switch it on the app server
+        env:
+          MODE: ${{ inputs.mode }} # never inline in the script: a run started through the API can send any text
+        run: |
+          set +e # GitHub runs steps with -e: the exit code must be read, not end the step
+          case "$MODE" in
+            maintenance) done="the pages show the maintenance banner, for 12 hours at most" ;;
+            automatic) done="the alerts decide about the banner again" ;;
+            *) echo "::error::not a mode: refused"; exit 1 ;;
+          esac
+          printf '{"Mode":["%s"]}' "$MODE" > "$RUNNER_TEMP/parameters.json"
+          bash scripts/ci_send_command.sh datasite-banner --parameters-file "$RUNNER_TEMP/parameters.json"
+          code=$?
+          case "$code" in
+            0) message="$done" ;;
+            3) message="the app server is not running (weekdays 07:00-19:00 Berlin)" ;;
+            15) message="the running app doesn't show it, nothing changed: it is down, or was started before the switch existed (deploy it again)" ;;
+            *) message="failed (exit code $code)" ;;
+          esac
+          echo "### Banner: $message" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$code" -ne 0 ]; then echo "::error::$message"; exit 1; fi
+          echo "$message"

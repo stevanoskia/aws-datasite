@@ -63,6 +63,27 @@ run "the_only_input_is_a_commit" {
   }
 }
 
+run "the_banner_s_only_input_is_one_of_two_words" {
+  assert {
+    condition = (
+      jsondecode(aws_ssm_document.banner.content).parameters.Mode.allowedValues == ["maintenance", "automatic"]
+      && keys(jsondecode(aws_ssm_document.banner.content).parameters) == ["Mode"]
+    )
+    error_message = "The banner's document must take the two words only: its input ends up in a shell script."
+  }
+
+  assert {
+    condition = (
+      aws_ssm_document.banner.name == "testshop-banner"
+      && jsondecode(aws_ssm_document.banner.content).mainSteps[0].inputs.runCommand[0] == "#!/bin/bash"
+      && contains(jsondecode(aws_ssm_document.banner.content).mainSteps[0].inputs.runCommand, "set -euo pipefail")
+      && length(setintersection(jsondecode(aws_ssm_document.banner.content).mainSteps[0].inputs.runCommand, ["STATE='/etc/shop'", "PORT='8000'"])) == 2
+      && !strcontains(aws_ssm_document.banner.content, "secret")
+    )
+    error_message = "The banner's document must carry the name the deploy user may run, run in bash, stop at the first error, know the folder and the port, and no secret."
+  }
+}
+
 run "each_script_gets_only_its_own_secret" {
   assert {
     condition = (

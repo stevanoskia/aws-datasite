@@ -185,6 +185,7 @@ module "ci_access" {
   state_bucket_arn       = aws_s3_bucket.state.arn
   deploy_document_name   = "datasite-deploy"   # made by 30-app (module app-deploy)
   loadtest_document_name = "datasite-loadtest" # made by 40-observability (module observability)
+  banner_document_name   = "datasite-banner"   # made by 30-app (module app-deploy)
 
   # Applied only here, by hand: the CI apply role may not change them
   protected_role_names     = [module.operator.role_name]

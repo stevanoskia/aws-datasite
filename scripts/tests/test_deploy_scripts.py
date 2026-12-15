@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -54,6 +55,8 @@ if [ -e "$FAKE/stale" ]; then answering="$(cat "$FAKE/stale")"; fi
 case "$*" in
   *"/health"*) echo "{\"status\":\"ok\",\"version\":\"$answering\"}" ;;
   *"/customers/1"*) [ -e "$FAKE/no_data" ] && exit 22; exit 0 ;;
+  # A version that knows the switch shows the banner while the file is there
+  *"/shop/order"*) [ -e "$FAKE/no_switch" ] || [ ! -s "$FAKE/../etc/shop/banner/maintenance-until" ] || echo '<p class="banner maintenance" role="status">'; exit 0 ;;
 esac
 """
 AWS = f"""
@@ -75,7 +78,7 @@ def shell_path(path: Path) -> str:
 
 def settings() -> dict[str, str]:
     """The setting names as Terraform defines them, with values for the test."""
-    locals_ = re.search(r"settings = \{.*?\n  scripts = \{.*?\n  \}", (MODULE / "main.tf").read_text(), re.DOTALL).group(0)
+    locals_ = re.search(r"settings = \{.*?\n  scripts = \{.*?\n  banner_settings = \{.*?\n  \}", (MODULE / "main.tf").read_text(), re.DOTALL).group(0)
     names = re.findall(r"\b([A-Z_]{4,})\s+= ", locals_)
     return {name: "" for name in names}
 
@@ -88,14 +91,14 @@ class Server:
             path.mkdir(parents=True)
         python = sys.executable  # "python3" on Windows can be a shortcut to the Microsoft Store
         programs = {"docker": DOCKER, "curl": CURL, "aws": AWS, "sleep": "", "flock": "", "chown": "",
-                    "install": 'mkdir -p "${@: -1}"', "python3": f'"{Path(python).as_posix()}" "$@"'}  # fmt: skip
+                    "install": 'mkdir -p "${@: -1}"', "python3": f'"{Path(python).as_posix()}" "$@"'}
         for name, body in programs.items():
             (self.bin / name).write_text(f"#!/usr/bin/env bash\n{body}\n", newline="\n")
             (self.bin / name).chmod(0o755)  # Linux runs only executable files (Windows doesn't check)
         self.values = {**settings(), "REPOSITORY": REPOSITORY, "REGION": "eu-north-1", "DB_ADDRESS_PARAMETER": "/test/db/address",
                        "STATE": self.state.as_posix(), "RUN_DIR": self.run_dir.as_posix(), "APP_UID": "10001", "CONTAINER": "test-app",
                        "PROMETHEUS_ADDRESS_PARAMETER": "/test/obs/prometheus", "PORT": "8000", "APP_SECRET": "test/app-db", "MIGRATE_SECRET": "test/migrate-db",
-                       "LOG_GROUP": "/test/app"}  # fmt: skip
+                       "LOG_GROUP": "/test/app"}
         self.set(schema_code="0", migrate_code="0", healthy=TAG, images=f"{TAG} {OLD} {'c' * 40}")
 
     def set(self, **files: str) -> None:
@@ -107,7 +110,7 @@ class Server:
         (self.state / "current").write_text(tag + "\n")
         self.set(running=tag)
 
-    def run(self, script: str, tag: str = TAG) -> tuple[int, str]:
+    def run(self, script: str, tag: str = TAG, mode: str = "") -> tuple[int, str]:
         text = "\n".join(
             [
                 "#!/bin/bash",
@@ -115,7 +118,7 @@ class Server:
                 *[f"{name}='{value}'" for name, value in self.values.items()],
                 (MODULE / f"scripts/{script}.sh").read_text(),
             ]
-        ).replace("{{ ImageTag }}", tag)
+        ).replace("{{ ImageTag }}", tag).replace("{{ Mode }}", mode)
         (self.fake / "script.sh").write_text(text, newline="\n")
         env = {**os.environ, "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", "FAKE": self.fake.as_posix()}
         done = subprocess.run([BASH, (self.fake / "script.sh").as_posix()], env=env, capture_output=True, text=True, check=False)
@@ -138,7 +141,7 @@ def server(tmp_path):
 
 def test_every_setting_the_scripts_use_is_defined_by_terraform():
     defined = set(settings())
-    for script in ("deploy", "migrate"):
+    for script in ("deploy", "migrate", "banner"):
         used = set(re.findall(r"\$\{?([A-Z][A-Z_]+)", (MODULE / f"scripts/{script}.sh").read_text()))
         assert used <= defined, f"{script}.sh uses undefined settings: {used - defined}"
 
@@ -169,6 +172,52 @@ def test_without_an_address_of_prometheus_the_app_is_deployed_without_a_banner(s
     started = [line for line in server.read("docker.log").splitlines() if line.startswith("run -d")][-1]
     assert code == 0 and "-e PROMETHEUS_ADDRESS= " in started
     assert "banner: off" in output
+
+
+def test_the_app_sees_the_switch_of_the_banner_and_cannot_change_it(server):
+    code, _ = server.run("deploy")
+    started = [line for line in server.read("docker.log").splitlines() if line.startswith("run -d")][-1]
+    folder = f"{server.state.as_posix()}/banner"
+    assert code == 0 and f"-v {folder}:/run/banner:ro " in started and "-e BANNER_SWITCH=/run/banner/maintenance-until " in started
+    assert Path(folder).is_dir()  # made before the start: docker would make it too, but only by accident with the right owner
+
+
+def test_the_maintenance_banner_is_switched_on_for_half_a_day_and_off_again(server):
+    server.deployed_before(TAG)
+    switch = server.state / "banner/maintenance-until"
+    code, output = server.run("banner", mode="maintenance")
+    assert code == 0 and "maintenance until" in output
+    assert 11.9 < (int(switch.read_text()) - time.time()) / 3600 < 12.1
+    assert [path.name for path in switch.parent.iterdir()] == ["maintenance-until"]  # written at once, not bit by bit
+    assert server.run("deploy")[0] == 0 and switch.exists()  # a new version doesn't end it
+    code, _ = server.run("banner", mode="automatic")
+    assert code == 0 and not switch.exists()
+    assert server.run("banner", mode="automatic")[0] == 0  # already off
+
+
+@pytest.mark.parametrize("problem", ["no_switch", "down"])
+def test_a_banner_that_no_page_shows_is_reported_and_taken_back(server, problem):
+    server.deployed_before(TAG)
+    server.set(**({"no_switch": "yes"} if problem == "no_switch" else {"healthy": "nothing"}))
+    code, output = server.run("banner", mode="maintenance")
+    assert code == 15 and "doesn't show it" in output
+    assert not (server.state / "banner/maintenance-until").exists()
+
+
+def test_a_maintenance_banner_that_is_on_survives_a_failed_second_try(server):
+    server.deployed_before(TAG)
+    assert server.run("banner", mode="maintenance")[0] == 0
+    switch = server.state / "banner/maintenance-until"
+    switch.write_text("4102444800\n")  # another end than a new one would have
+    server.set(healthy="nothing")
+    assert server.run("banner", mode="maintenance")[0] == 15
+    assert switch.read_text() == "4102444800\n"
+
+
+def test_the_banner_takes_no_other_word(server):
+    server.deployed_before(TAG)
+    assert server.run("banner", mode="forever")[0] == 14
+    assert not (server.state / "banner").exists()
 
 
 @pytest.mark.parametrize("healthy, expected", [(TAG, 0), (OLD, 20), ("nothing", 21)])

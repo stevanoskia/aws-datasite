@@ -17,6 +17,7 @@ variables {
   state_bucket_arn         = "arn:aws:s3:::test-state"
   deploy_document_name     = "test-deploy"
   loadtest_document_name   = "test-loadtest"
+  banner_document_name     = "test-banner"
   protected_role_names     = ["test-operator"]
   protected_document_names = ["SSM-SessionManagerRunShell"]
   bootstrap_state_prefix   = "00-bootstrap/"
@@ -35,16 +36,17 @@ run "the_user_can_only_assume_its_role" {
   }
 }
 
-run "it_runs_only_the_deploy_and_load_test_scripts_and_only_on_the_app_server" {
+run "it_runs_only_the_fixed_scripts_and_only_on_the_app_server" {
   assert {
     condition = toset(flatten([
       for s in jsondecode(aws_iam_role_policy.deploy.policy).Statement : s.Resource if s.Action == "ssm:SendCommand"
       ])) == toset([
       "arn:aws:ssm:eu-north-1:123456789012:document/test-deploy",
+      "arn:aws:ssm:eu-north-1:123456789012:document/test-banner",
       "arn:aws:ssm:eu-north-1:123456789012:document/test-loadtest",
       "arn:aws:ec2:eu-north-1:123456789012:instance/*",
     ])
-    error_message = "The deploy role may run the deploy and load-test documents only: not the migrate document, not a shell."
+    error_message = "The deploy role may run the deploy, load-test and banner documents only: not the migrate document, not a shell."
   }
 
   assert {
@@ -103,6 +105,16 @@ run "rejects_a_reserved_load_test_document_name" {
   }
 
   expect_failures = [var.loadtest_document_name]
+}
+
+run "rejects_a_reserved_banner_document_name" {
+  command = plan
+
+  variables {
+    banner_document_name = "aws-shop-banner"
+  }
+
+  expect_failures = [var.banner_document_name]
 }
 
 run "the_deploy_user_and_role_are_protected_from_the_apply_role" {
