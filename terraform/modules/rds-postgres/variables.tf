@@ -31,7 +31,7 @@ variable "client_security_group_id" {
 variable "engine_version" {
   description = "PostgreSQL version"
   type        = string
-  default     = "18.6"
+  default     = "18.7"
 }
 
 variable "instance_class" {
