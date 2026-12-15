@@ -212,6 +212,11 @@ Files: [`alerting/rules.json`](../../terraform/modules/observability/files/obs/a
   s after its start; Alloy stopped: it named `node` after 60 s, over 60 s after its start. 9 emails, none twice, none with a problem. The
   first try of this test stopped before any alert: Alloy refused a 5-second interval with its own time limit of 10 seconds and started
   nothing. It gets 4 seconds now, and a script test checks every scrape's limit against its interval.
+- The banner's level: its rules are tried unchanged on 8 made-up courses of alerts, among them one failure that fires all four alerts (one
+  incident), the same alert again and again within 5 minutes (one incident), three incidents within an hour (level 2) and three in more than
+  an hour (level 1). 34 deliberate mistakes in the rules, the labels and the files that connect Grafana and Prometheus, all caught.
+  In the live test the level was 1 while the alerts fired and 0 again with the last email; `db-down` reached Prometheus and gave no banner;
+  the whole run counted as one incident, although all four alerts had fired; Grafana's own history showed `app-slow` too. 10 emails, none twice.
 - In the account, caused on purpose:
 
   | Cause | Alert | Fired | Over |
@@ -225,6 +230,8 @@ Files: [`alerting/rules.json`](../../terraform/modules/observability/files/obs/a
   of the exporter's extra connections timed out, its kept connection, which `pg_up` reports, did not.
 - After the apply that brought the app's and the sources' rules, Grafana started with all 9 and sent nothing: the app, the app server and
   the exporter all report.
+- After the apply that brought the banner's level, Grafana started with both places for its states (`multi-backend mode`) and all 9 rules;
+  Prometheus worked out the three figures without an error, and the level was 0. No email was sent.
 - On the first morning start with the rules, `db-down` fired while the database was still starting and was over when it answered, about
   2 minutes later. No email: the quiet hours held. Nothing was mailed in the days after the tests.
 - Not caused on the real database: `db-connections-high` (59 connections would strain its 1 GB of memory) and a stopped database in
