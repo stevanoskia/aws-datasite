@@ -9,8 +9,9 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-M, S, D, OBS, SET, MOD, SV, PG, E = (
-    f"shop/{name}.py" for name in ("main", "sql", "database", "observe", "settings", "models", "service", "pages", "errors")
+M, S, D, OBS, SET, MOD, SV, PG, E, B = (
+    f"shop/{name}.py"
+    for name in ("main", "sql", "database", "observe", "settings", "models", "service", "pages", "errors", "banner")
 )
 BASE = "shop/templates/base.html"
 AWAY = "shop/templates/unavailable.html"
@@ -102,6 +103,19 @@ MISTAKES = [
     (SET, "prepare setting ignored", '"prepare_threshold": self.prepare_threshold,', '"prepare_threshold": 5,'),
     (SET, "password kept", 'self.db_password_file.read_text(encoding="utf-8").strip()', '_once(self.db_password_file)'),
     (SET, "pool larger than the memory allows", 'env.get("POOL_MAX", "4")', 'env.get("POOL_MAX", "10")'),
+    (B, "banner: a strange answer ends the reader", "except Exception as error:", "except OSError as error:"),
+    (B, "banner: the last bar stays without an answer", "level, problem = 0, type(error).__name__", "level, problem = self.level, type(error).__name__"),
+    (B, "banner: waits long for an answer", "timeout=PATIENCE)", "timeout=60)"),
+    (B, "banner: every page asks Prometheus itself", "        return BARS[self.level]", "        self._update()\n        return BARS[self.level]"),
+    (B, "banner: any number is a level", "if level not in BARS:", "if False:"),
+    (B, "banner: maintenance looks like degraded", '2: Bar("maintenance"', '2: Bar("degraded"'),
+    (B, "banner: asks for another figure", '"shop:banner_level"})', '"shop:banner_firing"})'),
+    (B, "banner: the same problem logged every time", "if problem and not self.problem:", "if problem:"),
+    (B, "banner: the level not measured", "shown.set_function(lambda: self.level)", "pass"),
+    (B, "banner: no sign that nothing answers", "lambda: 0 if self.problem else 1", "lambda: 1"),
+    (M, "banner: never started", "        banner.start()\n", ""),
+    (SET, "banner: address not read", 'prometheus_address=env.get("PROMETHEUS_ADDRESS", "")', 'prometheus_address=""'),
+    (BASE, "banner: not on the pages", "{% if bar %}", "{% if false %}"),
     (MOD, "a product twice", "if len({line.product_id for line in self.lines}) != len(self.lines):", "if False:"),
     (MOD, "negative quantities", "quantity: int = Field(ge=1, le=100)", "quantity: int = Field(le=100)"),
     (MOD, "unknown fields accepted", 'extra="forbid"', 'extra="ignore"'),

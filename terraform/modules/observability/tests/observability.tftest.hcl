@@ -273,6 +273,11 @@ run "the_collector_sends_to_the_monitoring_server" {
     condition     = strcontains(local.app_files["config.alloy"], "url = \"http://10.30.11.20:9090/api/v1/write\"")
     error_message = "Alloy must send to Prometheus on the monitoring server's private address."
   }
+
+  assert {
+    condition     = output.prometheus_address == "10.30.11.20:9090"
+    error_message = "The app must get the address that Alloy sends to: host and port, without http://."
+  }
 }
 
 run "each_server_gets_its_own_configuration" {

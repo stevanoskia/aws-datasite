@@ -21,6 +21,7 @@ class Settings:
     statement_timeout_ms: int = 30_000
     # A statement is prepared on the server after this many executions; None = never (PREPARE_THRESHOLD=off)
     prepare_threshold: int | None = 5
+    prometheus_address: str = ""  # host:port, asked for the level of the banner; empty = no banner
     version: str = "dev"
 
     @classmethod
@@ -39,6 +40,7 @@ class Settings:
             pool_timeout=float(env.get("POOL_TIMEOUT", "5")),
             statement_timeout_ms=int(env.get("STATEMENT_TIMEOUT_MS", "30000")),
             prepare_threshold=None if threshold == "off" else int(threshold),
+            prometheus_address=env.get("PROMETHEUS_ADDRESS", ""),
             version=env.get("APP_VERSION", "dev"),
         )
 

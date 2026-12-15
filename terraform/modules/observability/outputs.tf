@@ -8,6 +8,11 @@ output "security_group_id" {
   value       = aws_security_group.obs.id
 }
 
+output "prometheus_address" {
+  description = "Private address and port of Prometheus; only the app server gets through to it"
+  value       = local.prometheus_address
+}
+
 output "document_names" {
   description = "SSM documents that configure the two servers"
   value       = { for key, document in aws_ssm_document.stack : key => document.name }

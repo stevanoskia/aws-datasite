@@ -7,6 +7,7 @@
 #                   mails its alerts through the topic of 00-bootstrap) and,
 #                   on the app server, the collector (Alloy) and the background traffic (k6 with loadgen/: a change there
 #                   is applied through this stack)
+#   aws_ssm_parameter.prometheus_address  where the app finds Prometheus (its banner, ADR-0014)
 #   module.schedule weekdays 07:00-19:00 only, like the app server
 
 data "terraform_remote_state" "network" {
@@ -62,6 +63,14 @@ module "obs" {
 
   background_rate = var.background_rate
   loadgen_files   = { for name in fileset("${path.module}/../../../loadgen", "*.{js,json}") : name => file("${path.module}/../../../loadgen/${name}") }
+}
+
+# For the app, which asks Prometheus for the level of its banner. The app server reads it when it starts a version
+resource "aws_ssm_parameter" "prometheus_address" {
+  name        = "/datasite/obs/prometheus" # names that start with "aws" are reserved by AWS
+  description = "Private address and port of Prometheus"
+  type        = "String"
+  value       = module.obs.prometheus_address
 }
 
 module "schedule" {

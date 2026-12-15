@@ -33,6 +33,16 @@ variable "db_address_parameter" {
   }
 }
 
+variable "prometheus_address_parameter" {
+  description = "Name of the SSM parameter with the address of Prometheus (host:port), which the app asks for the level of its banner. While it doesn't exist, the app runs without a banner"
+  type        = string
+
+  validation {
+    condition     = startswith(var.prometheus_address_parameter, "/") && !can(regex("^/(aws|ssm)", lower(var.prometheus_address_parameter)))
+    error_message = "Must be a parameter path starting with /, and not with /aws or /ssm, which are reserved by AWS."
+  }
+}
+
 variable "app_secret_name" {
   description = "Secret with the app's database login"
   type        = string

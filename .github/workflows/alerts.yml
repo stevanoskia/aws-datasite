@@ -16,6 +16,8 @@ on:
       - "terraform/modules/observability/variables.tf" # the images
       - "app/shop/errors.py" # the kinds of errors the alerts count
       - "app/shop/observe.py"
+      - "app/shop/banner.py" # the app asks Prometheus for the level of its banner
+      - "app/shop/templates/base.html"
       - "scripts/ci_test_alerts.py"
       - ".github/workflows/alerts.yml"
   workflow_dispatch:

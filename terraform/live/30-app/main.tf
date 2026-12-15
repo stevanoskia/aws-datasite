@@ -58,13 +58,14 @@ module "migrate_secret" {
 module "deploy" {
   source = "../../modules/app-deploy"
 
-  name_prefix          = var.project
-  document_prefix      = "datasite" # SSM document names that start with "aws" are reserved
-  host_role_name       = module.app_host.role_name
-  db_address_parameter = "/datasite/db/address" # made by 20-data
-  app_secret_name      = module.db_secret.name
-  migrate_secret_name  = module.migrate_secret.name
-  log_group_name       = module.app_logs.name
+  name_prefix                  = var.project
+  document_prefix              = "datasite" # SSM document names that start with "aws" are reserved
+  host_role_name               = module.app_host.role_name
+  db_address_parameter         = "/datasite/db/address"     # made by 20-data
+  prometheus_address_parameter = "/datasite/obs/prometheus" # made by 40-observability, which may not exist yet
+  app_secret_name              = module.db_secret.name
+  migrate_secret_name          = module.migrate_secret.name
+  log_group_name               = module.app_logs.name
 }
 
 # The app's own output: kept as long as the project runs

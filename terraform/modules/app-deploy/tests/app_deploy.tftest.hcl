@@ -22,8 +22,10 @@ variables {
   host_role_name       = "test-app"
   db_address_parameter = "/test/db/address"
   app_secret_name      = "test/app-db"
-  migrate_secret_name  = "test/migrate-db"
-  log_group_name       = "/test/app"
+
+  prometheus_address_parameter = "/test/obs/prometheus"
+  migrate_secret_name          = "test/migrate-db"
+  log_group_name               = "/test/app"
 }
 
 run "the_app_s_output_goes_to_its_log_group" {
@@ -99,10 +101,13 @@ run "the_server_may_pull_from_this_registry_only" {
   }
 
   assert {
-    condition = contains([
-      for statement in jsondecode(aws_iam_role_policy.host.policy).Statement : statement.Resource
-    ], "arn:aws:ssm:eu-north-1:123456789012:parameter/test/db/address")
-    error_message = "The server may read the database address parameter, and only that one."
+    condition = toset(flatten([
+      for statement in jsondecode(aws_iam_role_policy.host.policy).Statement : statement.Resource if statement.Action == "ssm:GetParameter"
+      ])) == toset([
+      "arn:aws:ssm:eu-north-1:123456789012:parameter/test/db/address",
+      "arn:aws:ssm:eu-north-1:123456789012:parameter/test/obs/prometheus",
+    ])
+    error_message = "The server may read the addresses of the database and of Prometheus, and no other parameter."
   }
 }
 
@@ -131,6 +136,16 @@ run "rejects_a_reserved_parameter_name" {
   }
 
   expect_failures = [var.db_address_parameter]
+}
+
+run "rejects_a_reserved_parameter_name_for_prometheus" {
+  command = plan
+
+  variables {
+    prometheus_address_parameter = "/SSM/obs/prometheus"
+  }
+
+  expect_failures = [var.prometheus_address_parameter]
 }
 
 run "rejects_a_relative_parameter_name" {

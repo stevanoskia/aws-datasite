@@ -5,7 +5,7 @@
 #   pipeline ──SSM Run Command "migrate" (apply role only, after an approval)──> app server: run the migrations
 #
 # The scripts are fixed here; the pipeline can only choose the version. The server's rights to pull images and
-# read the database address are added to its role.
+# read the addresses of the database and of Prometheus are added to its role.
 
 data "aws_caller_identity" "current" {}
 data "aws_region" "current" {}
@@ -29,7 +29,10 @@ locals {
   }
 
   scripts = {
-    deploy  = merge(local.settings, { APP_SECRET = var.app_secret_name })
+    deploy = merge(local.settings, {
+      APP_SECRET                   = var.app_secret_name
+      PROMETHEUS_ADDRESS_PARAMETER = var.prometheus_address_parameter
+    })
     migrate = merge(local.settings, { MIGRATE_SECRET = var.migrate_secret_name })
   }
 }
@@ -82,10 +85,12 @@ resource "aws_iam_role_policy" "host" {
         Resource = aws_ecr_repository.app.arn
       },
       {
-        Sid      = "ReadTheDatabaseAddress"
-        Effect   = "Allow"
-        Action   = "ssm:GetParameter"
-        Resource = "arn:aws:ssm:${local.arn_end}:parameter${var.db_address_parameter}"
+        Sid    = "ReadTheAddresses"
+        Effect = "Allow"
+        Action = "ssm:GetParameter"
+        Resource = [
+          for name in [var.db_address_parameter, var.prometheus_address_parameter] : "arn:aws:ssm:${local.arn_end}:parameter${name}"
+        ]
       },
     ]
   })

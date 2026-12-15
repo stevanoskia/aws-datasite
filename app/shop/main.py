@@ -11,6 +11,7 @@ from psycopg.types.json import Jsonb
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import pages, service, sql
+from .banner import Banner
 from .database import Database
 from .errors import kind_for_status
 from .models import (
@@ -44,15 +45,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     setup_logging(settings.version)
     metrics = Metrics()
     database = Database(settings, metrics)
+    banner = Banner(settings.prometheus_address, metrics)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         database.open()
+        banner.start()
         yield
+        banner.stop()
         database.close()
 
     app = FastAPI(title="Shop", version=settings.version, lifespan=lifespan)
     app.state.database = database
+    app.state.banner = banner  # base.html shows its bar
     app.add_middleware(ObserveMiddleware, metrics=metrics)
     add_error_handlers(app, database)
     add_routes(app, database, metrics, settings)

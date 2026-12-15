@@ -29,6 +29,7 @@ answers the same questions: what, why, how, alternatives, why this one, drawback
 | [0011](adr/0011-load-tests-from-the-pipeline.md) | Load tests from the pipeline |
 | [0012](adr/0012-central-logs.md) | Central logs in CloudWatch Logs |
 | [0013](adr/0013-database-alerts.md) | Alerts about the database and the app |
+| [0014](adr/0014-banner.md) | A banner on the shop's pages while it has a problem |
 
 ## Runbooks
 

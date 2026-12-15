@@ -60,7 +60,9 @@ AWS = f"""
 case "$*" in
   *get-login-password*) echo token ;;
   *get-secret-value*) [ -e "$FAKE/secret_down" ] && exit 255; echo '{{"username":"x","password":"{PASSWORD}"}}' ;;
-  *get-parameter*) echo db.internal.example ;;
+  *"get-parameter "*"--name /test/db/address "*) echo db.internal.example ;;
+  *"get-parameter "*"--name /test/obs/prometheus "*)
+    [ -e "$FAKE/no_prometheus" ] && {{ echo "ParameterNotFound" >&2; exit 254; }}; echo 10.0.0.9:9090 ;;
   *) exit 99 ;;
 esac
 """
@@ -73,9 +75,8 @@ def shell_path(path: Path) -> str:
 
 def settings() -> dict[str, str]:
     """The setting names as Terraform defines them, with values for the test."""
-    block = re.search(r"settings = \{(.*?)\n  \}", (MODULE / "main.tf").read_text(), re.DOTALL).group(1)
-    names = re.findall(r"^\s+([A-Z_]+)\s+=", block, re.MULTILINE)
-    names += re.findall(r"\{ ([A-Z_]+_SECRET) = var", (MODULE / "main.tf").read_text())
+    locals_ = re.search(r"settings = \{.*?\n  scripts = \{.*?\n  \}", (MODULE / "main.tf").read_text(), re.DOTALL).group(0)
+    names = re.findall(r"\b([A-Z_]{4,})\s+= ", locals_)
     return {name: "" for name in names}
 
 
@@ -93,7 +94,7 @@ class Server:
             (self.bin / name).chmod(0o755)  # Linux runs only executable files (Windows doesn't check)
         self.values = {**settings(), "REPOSITORY": REPOSITORY, "REGION": "eu-north-1", "DB_ADDRESS_PARAMETER": "/test/db/address",
                        "STATE": self.state.as_posix(), "RUN_DIR": self.run_dir.as_posix(), "APP_UID": "10001", "CONTAINER": "test-app",
-                       "PORT": "8000", "APP_SECRET": "test/app-db", "MIGRATE_SECRET": "test/migrate-db",
+                       "PROMETHEUS_ADDRESS_PARAMETER": "/test/obs/prometheus", "PORT": "8000", "APP_SECRET": "test/app-db", "MIGRATE_SECRET": "test/migrate-db",
                        "LOG_GROUP": "/test/app"}  # fmt: skip
         self.set(schema_code="0", migrate_code="0", healthy=TAG, images=f"{TAG} {OLD} {'c' * 40}")
 
@@ -153,6 +154,21 @@ def test_a_healthy_version_is_deployed(server):
         assert safe in started
     assert "--network host" not in server.read("docker.log")  # the container must not reach the server's credentials
     assert server.read("removed") == "id-" + "c" * 40  # only images that are neither current nor previous
+
+
+def test_the_app_gets_the_address_of_prometheus_for_its_banner(server):
+    code, output = server.run("deploy")
+    started = [line for line in server.read("docker.log").splitlines() if line.startswith("run -d")][-1]
+    assert code == 0 and "-e PROMETHEUS_ADDRESS=10.0.0.9:9090 " in started and "-e DB_HOST=db.internal.example " in started
+    assert "banner: on" in output
+
+
+def test_without_an_address_of_prometheus_the_app_is_deployed_without_a_banner(server):
+    server.set(no_prometheus="yes")
+    code, output = server.run("deploy")
+    started = [line for line in server.read("docker.log").splitlines() if line.startswith("run -d")][-1]
+    assert code == 0 and "-e PROMETHEUS_ADDRESS= " in started
+    assert "banner: off" in output
 
 
 @pytest.mark.parametrize("healthy, expected", [(TAG, 0), (OLD, 20), ("nothing", 21)])

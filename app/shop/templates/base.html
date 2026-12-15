@@ -16,6 +16,8 @@
       {% endfor %}
     </nav>
   </header>
+  {% set bar = request.app.state.banner.bar %}
+  {% if bar %}<p class="banner {{ bar.name }}" role="status">{{ bar.text }}</p>{% endif %}
   <main>
     {% block content %}{% endblock %}
   </main>

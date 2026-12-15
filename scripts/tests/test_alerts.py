@@ -12,6 +12,7 @@ import subprocess
 import sys
 import urllib.parse
 import urllib.request
+from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -273,6 +274,7 @@ def test_the_live_test_runs_when_a_file_it_reads_changes():
     triggers = re.findall(r'^      - "([^"]+)"', (ROOT / ".github/workflows/alerts.yml").read_text(encoding="utf-8"), re.MULTILINE)
     read = [path for path in read if "." in path.rsplit("/", 1)[1]]  # files, not the folder they are in
     assert len(read) >= 7  # rules, notifications, prometheus.yml, Alloy, data sources, compose (Grafana), images
+    read += ["app/shop/errors.py", "app/shop/observe.py", "app/shop/banner.py", "app/shop/templates/base.html"]  # the app as it runs there
     for path in read:
         assert any(fnmatch.fnmatch(path, trigger.replace("**", "*")) for trigger in triggers), f"{path} changes untried"
 
@@ -306,6 +308,24 @@ def test_the_live_test_prepares_every_file_its_containers_get(tmp_path, monkeypa
     cases = json.loads((tmp_path / "cases/cases.yaml").read_text())
     assert [(tmp_path / "cases" / name).read_text() for name in cases["rule_files"]] == [live.BANNER]
     assert len(cases["tests"]) == len(live.BANNER_CASES)
+
+
+def test_the_live_test_reads_the_bar_as_the_page_draws_it(tmp_path, monkeypatch):
+    # Drawn and read in two places: a change of one would be noticed only in the pipeline
+    template = (ROOT / "app/shop/templates/base.html").read_text(encoding="utf-8")
+    drawn = re.search(r"{% if bar %}(<p .*?</p>){% endif %}", template).group(1)
+    page = {"text": drawn.replace("{{ bar.name }}", "degraded").replace("{{ bar.text }}", "slow")}
+    monkeypatch.setattr(live.urllib.request, "urlopen", lambda *_, **__: nullcontext(SimpleNamespace(read=lambda: page["text"].encode())))
+    assert live.bar() == "degraded"
+    page["text"] = "<main></main>"
+    assert live.bar() == ""
+    # ... and both apps get the address of Prometheus, under the name that the app reads
+    started = []
+    monkeypatch.setattr(live.subprocess, "Popen", lambda command, env, **_: started.append(env))
+    monkeypatch.setattr(live, "wait_for", lambda *_: 0.0)
+    live.Stack.start_app(SimpleNamespace(folder=tmp_path, apps={}), 8000)
+    assert started[0]["PROMETHEUS_ADDRESS"] == "127.0.0.1:9090"
+    assert 'env.get("PROMETHEUS_ADDRESS", "")' in (ROOT / "app/shop/settings.py").read_text(encoding="utf-8")
 
 
 def test_the_live_test_uses_the_servers_prometheus_and_grafana():

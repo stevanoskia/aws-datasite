@@ -11,10 +11,15 @@ def value(file: str, name: str) -> str:
     return re.search(rf'^\s*{name}\s*=\s*"([^"]+)"', (ROOT / file).read_text(encoding="utf-8"), re.MULTILINE).group(1)
 
 
+def parameter(file: str, resource: str) -> str:
+    """Name of the SSM parameter that a stack makes."""
+    text = (ROOT / file).read_text(encoding="utf-8")
+    return re.search(rf'resource "aws_ssm_parameter" "{resource}" \{{.*?\n\s*name\s*=\s*"([^"]+)"', text, re.DOTALL).group(1)
+
+
 PREFIX = value("terraform/live/30-app/main.tf", "document_prefix")
-PARAMETER = re.search(
-    r'resource "aws_ssm_parameter" "db_address" \{.*?\n\s*name\s*=\s*"([^"]+)"', (ROOT / "terraform/live/20-data/main.tf").read_text(), re.DOTALL
-).group(1)
+PARAMETER = parameter("terraform/live/20-data/main.tf", "db_address")
+PROMETHEUS = parameter("terraform/live/40-observability/main.tf", "prometheus_address")
 
 
 def test_the_deploy_user_may_run_the_document_that_30_app_makes():
@@ -34,6 +39,11 @@ def test_the_pipelines_run_the_documents_that_the_stacks_make():
 def test_the_servers_read_the_parameter_that_20_data_makes():
     assert value("terraform/live/30-app/main.tf", "db_address_parameter") == PARAMETER
     assert value("terraform/live/40-observability/main.tf", "db_address_parameter") == PARAMETER
+
+
+def test_the_app_server_reads_the_address_of_prometheus_that_40_observability_makes():
+    # A wrong name fails nowhere: the app would just run without its banner
+    assert value("terraform/live/30-app/main.tf", "prometheus_address_parameter") == PROMETHEUS
 
 
 def log_groups_of(file: str) -> set[str]:
@@ -94,5 +104,5 @@ def test_every_database_alert_has_the_runbook_its_email_links():
 
 
 def test_no_ssm_name_is_reserved_by_aws():
-    for name in (PREFIX, PARAMETER.lstrip("/")):
+    for name in (PREFIX, PARAMETER.lstrip("/"), PROMETHEUS.lstrip("/")):
         assert not re.match(r"(aws|amazon|amzn|ssm)", name, re.IGNORECASE), name

@@ -9,7 +9,8 @@ connections used up, a stopped database, and sources that stop reporting. Only t
 alloy_config(), banner_rules()), so that minutes become seconds; the limits, the queries, the texts and the routing are the servers' own.
 
 The same alerts decide the shop's banner. Its rules are tried twice: unchanged, on made-up alerts (BANNER_CASES: an hour of them in a
-second), and on the real ones above, whose states Grafana writes to Prometheus.
+second), and on the real ones above, whose states Grafana writes to Prometheus. The app asks for the level there as on its server
+(every 30 s, not shortened), and the test reads the bar on its page.
 """
 
 import copy
@@ -296,6 +297,16 @@ def ask(url: str) -> int:
         return 0
 
 
+def bar() -> str:
+    """The kind of bar on a page of the app, "" without one. The order form: the only page with no statement, so it always answers."""
+    try:
+        with urllib.request.urlopen(f"{APP}/shop/order", timeout=10) as answer:
+            page = answer.read().decode()
+    except (urllib.error.URLError, OSError) as error:
+        return f"no answer: {error}"
+    return "".join(re.findall(r'<p class="banner ([a-z]+)"', page))
+
+
 def history(uid: str) -> list[str]:
     """The states an alert went through, as its page in Grafana shows them."""
     asked = urllib.parse.urlencode({"ruleUID": uid, "from": int(time.time()) - 3600, "to": int(time.time()) + 60})
@@ -352,7 +363,8 @@ class Stack:
 
     def start_app(self, port: int, extra: dict[str, str] | None = None) -> None:
         password = str(self.folder / "password")
-        env = {**os.environ, "DB_HOST": "127.0.0.1", "DB_NAME": "alerts", "DB_PASSWORD_FILE": password, "DB_SSLMODE": "prefer", **(extra or {})}
+        env = {**os.environ, "DB_HOST": "127.0.0.1", "DB_NAME": "alerts", "DB_PASSWORD_FILE": password, "DB_SSLMODE": "prefer",
+               "PROMETHEUS_ADDRESS": "127.0.0.1:9090", **(extra or {})}  # fmt: skip
         command = [sys.executable, "-m", "uvicorn", "shop.main:create_app", "--factory", "--port", str(port), "--no-access-log"]
         log = (self.folder / f"app-{port}.log").open("a")
         self.apps[port] = subprocess.Popen(command, cwd=ROOT / "app", env=env, stdout=log, stderr=subprocess.STDOUT)
@@ -492,6 +504,7 @@ def scenario(stack: Stack) -> None:
     took = wait_for(f"emails about {sorted(WITH_THE_DATABASE_UP)} and nothing else", lambda: stack.mails()[0] == WITH_THE_DATABASE_UP, 240)
     say(f"fired and mailed after {took:.0f} s with the database up: {', '.join(sorted(WITH_THE_DATABASE_UP))}")
     wait_for("the banner's level is 1 (degraded)", lambda: found("shop:banner_level == 1"), 30)
+    wait_for("the pages show the bar", lambda: bar() == "degraded", 40)  # the app asks every 30 s
     wrong = {uid: label for uid, label in fired("15m").items() if label != LABELS[uid].get("banner", "")}
     if wrong or set(fired("15m")) != WITH_THE_DATABASE_UP:
         raise SystemExit(f"::error::Prometheus knows other alerts than Grafana fired, or other labels: {fired('15m')}")
@@ -504,7 +517,8 @@ def scenario(stack: Stack) -> None:
     say(f"over and mailed after {took:.0f} s")
     # Within a minute: without Grafana's mark that an alert is over, Prometheus would show it for 5 minutes more
     took = wait_for("the banner is gone", lambda: found("shop:banner_level == 0"), 60)
-    say(f"the banner's level was 1 (degraded) and is 0 again, {took:.0f} s after the last email")
+    shown = wait_for("the pages show no bar", lambda: bar() == "", 40)
+    say(f"the banner's level was 1 (degraded) and is 0 again, {took:.0f} s after the last email; the pages showed the bar, and {shown:.0f} s later no more")
     if not any(state.startswith("Alerting") for state in history("app-slow")):
         raise SystemExit(f"::error::Grafana's own history doesn't show that app-slow fired: {history('app-slow')}")
 
@@ -515,8 +529,8 @@ def scenario(stack: Stack) -> None:
     took = wait_for("db-down fires and is mailed", lambda: stack.mails(before)[0] == WITHOUT_THE_DATABASE, 180)
     say(f"fired and mailed after {took:.0f} s without a database: db-down")
     time.sleep(75)  # longer than the app's alert would need
-    if "db-down" not in fired("2m") or not found("shop:banner_level == 0"):
-        raise SystemExit(f"::error::the stopped database must be known to Prometheus, and is no banner: {fired('2m')}")
+    if "db-down" not in fired("2m") or not found("shop:banner_level == 0") or bar():
+        raise SystemExit(f"::error::the stopped database must be known to Prometheus, and is no banner: {fired('2m')}, {bar()}")
     if traffic.statuses.count(503) < 20:
         raise SystemExit(f"::error::the app did not fail: {traffic.statuses}")
     run("docker", "start", "database")
