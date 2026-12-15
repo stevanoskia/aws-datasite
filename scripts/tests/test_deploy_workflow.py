@@ -119,6 +119,12 @@ def test_the_banner_s_switch_refuses_any_other_text(tmp_path, monkeypatch):
     assert code == 1 and "refused" in output and "status" not in output  # nothing was sent
 
 
+def test_the_banner_s_button_never_announces_maintenance_by_accident():
+    workflow = (ROOT / ".github/workflows/banner.yml").read_text(encoding="utf-8")
+    assert re.findall(r"default: (\w+)", workflow) == ["automatic"]
+    assert re.search(r"^run-name: .*\$\{\{ inputs\.mode \}\}", workflow, re.MULTILINE)  # the list of runs says what each one did
+
+
 def git_repository(folder: Path) -> dict[str, str]:
     """Three commits: the first one with a migration, then an app change, then a new migration."""
 

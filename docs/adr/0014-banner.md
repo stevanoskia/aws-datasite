@@ -38,8 +38,9 @@ planned is known before anything fails, so no alert announces it: the operator m
   restores what was there before. A new version of the app starts with the same switch.
 - **The end after 12 hours** is there for a switch that is forgotten: the servers stop at 19:00 and start at 07:00, so no day begins with
   the bar of the day before.
-- **What can be seen of it:** the metrics `shop_banner_level` (the bar that is shown, the switch included) and `shop_banner_source_up` (1 while the questions are answered), and one log line
-  when the bar changes, when the answers stop and when they are back.
+- **What can be seen of it:** the metrics `shop_banner_level` (the bar that is shown, the switch included) and `shop_banner_source_up` (1 while the questions are
+  answered), and one log line when the level of the alerts changes, when the answers stop and when they are back. The switch is recorded by the
+  workflow, whose runs are named after the word, and by SSM.
 
 ## Alternatives considered
 | Option | Pros | Cons | Why not chosen |
@@ -100,6 +101,19 @@ planned is known before anything fails, so no alert announces it: the operator m
 
 One incident for the three alerts, so the level stayed at 1. The order form was opened 25 times meanwhile and took 13 ms at most. The operator's
 emails named the same alerts.
+
+The switch on the servers, run by hand four times:
+
+| Check | Result |
+|---|---|
+| `maintenance` | The bar was on the page the script loaded, at once; 11 to 23 seconds after the click, the time GitHub needs to start a run |
+| `maintenance` again, while it is on | Again 12 hours from then |
+| `automatic` | The bar is gone, `shop_banner_level` is 0 |
+| The app meanwhile | No restart, no server error |
+| IAM policy simulator, deploy role | `datasite-banner` allowed, `datasite-migrate` still denied |
+
+One click meant as "off" announced maintenance again, because the form had `maintenance` preselected. Now it is `automatic`, so a click without a
+choice does no harm.
 
 ## Outcome and further improvements
 Visitors are told about a problem by the same alerts that tell the operator, and about planned maintenance by the operator, without the shop

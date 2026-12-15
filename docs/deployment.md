@@ -53,7 +53,8 @@ gh workflow run banner.yml -f mode=maintenance
 gh workflow run banner.yml -f mode=automatic
 ```
 The first puts "The shop is under maintenance" on every page, for 12 hours at most; the second ends it, and the alerts decide again about
-the banner ([ADR-0014](adr/0014-banner.md)). It is only a text: pages and orders go on working. Also in GitHub → Actions → **banner** → Run workflow.
+the banner ([ADR-0014](adr/0014-banner.md)). It is only a text: pages and orders go on working. Also in GitHub → Actions → **banner** → Run workflow,
+where `automatic` is preselected. The name of each run says which of the two it was.
 
 | Exit code | Meaning | What to do |
 |---|---|---|

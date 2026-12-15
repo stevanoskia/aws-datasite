@@ -91,14 +91,14 @@ class Server:
             path.mkdir(parents=True)
         python = sys.executable  # "python3" on Windows can be a shortcut to the Microsoft Store
         programs = {"docker": DOCKER, "curl": CURL, "aws": AWS, "sleep": "", "flock": "", "chown": "",
-                    "install": 'mkdir -p "${@: -1}"', "python3": f'"{Path(python).as_posix()}" "$@"'}
+                    "install": 'mkdir -p "${@: -1}"', "python3": f'"{Path(python).as_posix()}" "$@"'}  # fmt: skip
         for name, body in programs.items():
             (self.bin / name).write_text(f"#!/usr/bin/env bash\n{body}\n", newline="\n")
             (self.bin / name).chmod(0o755)  # Linux runs only executable files (Windows doesn't check)
         self.values = {**settings(), "REPOSITORY": REPOSITORY, "REGION": "eu-north-1", "DB_ADDRESS_PARAMETER": "/test/db/address",
                        "STATE": self.state.as_posix(), "RUN_DIR": self.run_dir.as_posix(), "APP_UID": "10001", "CONTAINER": "test-app",
                        "PROMETHEUS_ADDRESS_PARAMETER": "/test/obs/prometheus", "PORT": "8000", "APP_SECRET": "test/app-db", "MIGRATE_SECRET": "test/migrate-db",
-                       "LOG_GROUP": "/test/app"}
+                       "LOG_GROUP": "/test/app"}  # fmt: skip
         self.set(schema_code="0", migrate_code="0", healthy=TAG, images=f"{TAG} {OLD} {'c' * 40}")
 
     def set(self, **files: str) -> None:

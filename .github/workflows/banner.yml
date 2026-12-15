@@ -6,6 +6,7 @@
 # (terraform/modules/app-deploy/scripts/banner.sh). Only fixed fields reach this public log.
 
 name: banner
+run-name: "banner: ${{ inputs.mode }}"
 
 on:
   workflow_dispatch:
@@ -13,8 +14,8 @@ on:
       mode:
         description: "What the shop's pages show"
         type: choice
-        options: [maintenance, automatic]
-        default: maintenance
+        options: [automatic, maintenance]
+        default: automatic # a click without a choice must not tell visitors that the shop is under maintenance
 
 permissions:
   contents: read
