@@ -32,7 +32,9 @@ network or VPN. The servers still need outbound access for updates, container im
   database and the local port. A database taking its daily backup (15:00-15:30 UTC) is let through, since it accepts connections
   meanwhile; a stopped one is refused with the running hours, any other state by its name. It reads the profile names from environment
   variables, so they stay out of the repository. It writes a line to `logs/tunnels.log` when a tunnel opens and when it ends, with the
-  time and the error message, newest first. The file stays on the laptop (git-ignored), because the messages hold internal addresses.
+  time and the reason, newest first. For the end it asks AWS when the session ended there, so a timeout is logged as one, with its own
+  time, even if the tunnel's window is closed much later. The file stays on the laptop (git-ignored), because the messages hold
+  internal addresses.
 
 The operator role and the Session Manager preferences are managed in `00-bootstrap`, which is applied only by hand, not in
 `10-network`, which the pipeline applies: so the pipeline doesn't manage the access path into the servers. They were created in
@@ -74,6 +76,10 @@ Prices are estimates for eu-north-1.
 - **A tunnel doesn't survive the laptop's sleep, and it shows the error only when something uses it.** The time of the error alone
   therefore misleads, so the log also notes the laptop's standby times while the tunnel was open (Windows System log). A tunnel whose
   window was closed has no end line.
+- **A tunnel's window can still look open after the 60 minutes.** The timeout gets into the log only when the tunnel is used or
+  closed. AWS stores when a session ended but not why, so the script calls it a timeout if AWS ended the session first and it had
+  been open for at least 60 minutes. Checking every minute instead would show it at once, at the price of a background task and
+  constant calls; it was left out.
 - **The account's admin role is not bound by the address rule.** It stays as the emergency path.
 - **Only people with an AWS identity get in.** A colleague can't simply open the dashboards in a browser.
 
@@ -94,6 +100,8 @@ Offline module tests run in the pipeline before every plan. Checked against AWS 
 | An open tunnel while the laptop changes to another network | The tunnel ended ("connection was forcibly closed by the remote host") and was not resumed; DBeaver lost its connection |
 | Three tunnels open while the laptop slept for 5 minutes | Each failed on its next use, up to 21 minutes after the laptop woke up, with the same message; the program's exit code was 0. AWS still listed the sessions as connected |
 | The tunnel log, with a stand-in for the AWS CLI | A lost connection, a refused start, a normal end and Ctrl+C are each logged as such; Ctrl+C still lets the program end its session. Three tunnels writing at the same time lose no line. 24 of 24 planted mistakes caught. The standby times read from the real Windows log match the sleep above |
+| The end of a tunnel compared with AWS, with a stand-in for the AWS CLI | A timeout noticed later by Ctrl+C or by an error, an end before 60 minutes, the evening stop, a session AWS still shows as open and a missing answer are each logged as such. 19 of 19 planted mistakes caught |
+| The same with the real session times of one day | Of five ends logged before as Ctrl+C or lost connection, two were timeouts, noticed 40 and 20 minutes later; the other three kept their reason. The question to AWS takes about 2 seconds, 6 if the session is still open there |
 | Ctrl+C on a real tunnel | Logged as closed; AWS ended the session in the same second |
 | Resuming an own open session by hand (`aws ssm resume-session`), same role session | From the company address: allowed. From a phone hotspot (company VPN off), 33 s later: `AccessDeniedException`, "no identity-based policy allows the ssm:ResumeSession action". Ending the same session from the hotspot: allowed. CloudTrail records all three with the operator role and the same role session |
 | Resuming a session opened under an earlier role session | Refused from the company address too: the owner check, not the address, decides |

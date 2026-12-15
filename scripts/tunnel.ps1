@@ -9,11 +9,14 @@ Opens an SSM tunnel to the app, the database or Grafana, and keeps it open until
 logs\tunnels.log (stays on this computer) gets a line when a tunnel opens and when it ends, with the time and the reason,
 newest first:
     OPENED   the tunnel is ready
-    BROKEN   the connection was lost; the text is the error. It shows only when something uses the tunnel, so the NOTE
-             under it says if this computer was in standby meanwhile
     CLOSED   Ctrl+C
-    ENDED    ended without an error, such as after 60 minutes without traffic
+    TIMEOUT  AWS ended it after 60 minutes without traffic. The window doesn't show that, so it is noticed later
+    BROKEN   the connection was lost; the text is the error. It shows only when something uses the tunnel
+    ENDED    ended for another reason, such as the evening stop of the servers
     FAILED   it didn't open, such as from outside the company network
+    NOTE     under one of these: this computer was in standby while the tunnel was open
+When a tunnel ends, the script asks AWS when the session ended there. AWS gives the time but no reason: TIMEOUT means that
+AWS ended it first, and that it had been open for at least 60 minutes.
 A tunnel without an end line: its window was closed, or the computer was switched off.
 
 Needs two environment variables with AWS profile names (they are private, so they are not in this file):
@@ -42,6 +45,8 @@ $remotePort = @{ app = 8000; db = 5432; grafana = 3000 }[$Target]
 if ($LocalPort -eq 0) { $LocalPort = @{ app = 8000; db = 15432; grafana = 3000 }[$Target] }
 $serverName = if ($Target -eq 'grafana') { 'aws-datasite-obs' } else { 'aws-datasite-app' }
 $serverText = if ($Target -eq 'grafana') { 'monitoring server' } else { 'app server' }
+# After this time without traffic AWS ends a session (idle_session_minutes in terraform/modules/operator-access)
+$idleMinutes = 60
 
 # Runs the AWS CLI with the admin profile and returns its text output, or stops with a message
 function Get-AwsText {
@@ -113,9 +118,9 @@ $logFile = Join-Path (Join-Path (Split-Path $PSScriptRoot) 'logs') 'tunnels.log'
 # Adds a line at the top of the log, so the file is rewritten. Several tunnels write to it: one at a time, and a busy file is tried
 # again, or they would overwrite each other's lines. A log that can't be written stops nothing
 function Write-TunnelLog {
-    param([string]$What, [string]$Text)
-    $time = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss zzz', [cultureinfo]::InvariantCulture)
-    $line = '{0}  {1,-7}  {2,-6}  {3}' -f $time, $Target, $What, $Text
+    param([string]$What, [string]$Text, [datetime]$When = (Get-Date))
+    $time = $When.ToString('yyyy-MM-dd HH:mm:ss zzz', [cultureinfo]::InvariantCulture)
+    $line = '{0}  {1,-7}  {2,-7}  {3}' -f $time, $Target, $What, $Text
     foreach ($try in 1..10) {
         try {
             [System.IO.Directory]::CreateDirectory((Split-Path $logFile)) | Out-Null
@@ -151,6 +156,61 @@ function Get-StandbyTimes {
     if ($begin) { 'since {0:HH\:mm\:ss}' -f $begin }
 }
 
+# When a session started and ended in AWS. Open = AWS still shows it as open. Returns nothing if AWS doesn't answer, such as
+# after the login has expired
+function Get-AwsSession {
+    param([string]$Id, [int]$Tries)
+    foreach ($try in 1..$Tries) {
+        if ($try -gt 1) { [System.Threading.Thread]::Sleep(1000) }
+        $output = & aws ssm describe-sessions --state History --filters "key=SessionId,value=$Id" `
+            --query 'Sessions[0].[StartDate,EndDate]' --output text --cli-connect-timeout 5 --cli-read-timeout 10 `
+            --profile $adminProfile --region $region 2>$null
+        if ($LASTEXITCODE -ne 0) { return }
+        $start, $end = -split "$output"
+        if ($end -and $end -ne 'None') {
+            $invariant = [cultureinfo]::InvariantCulture
+            return @{ Open = $false; Start = [datetimeoffset]::Parse($start, $invariant); End = [datetimeoffset]::Parse($end, $invariant) }
+        }
+    }
+    return @{ Open = $true }
+}
+
+# Logs how the tunnel ended. $What and $Text say what this computer saw; AWS's times can show that the session was over before
+function Write-TunnelEnd {
+    param([string]$What, [string]$Text, [datetime]$When)
+    # After Ctrl+C AWS needs a moment to end the session; a broken tunnel stays open there, so asking once is enough
+    $aws = Get-AwsSession -Id $sessionId -Tries $(if ($What -eq 'BROKEN') { 1 } else { 3 })
+    if (-not $aws) { $Text += '; when AWS ended it is not known (no answer, has the login expired?)' }
+    elseif ($aws.Open) {
+        if ($What -eq 'CLOSED') { $Text += ', but AWS still shows it as open: the connection was probably lost before' }
+    }
+    else {
+        $late = $When - $aws.End.LocalDateTime
+        $awsFirst = $late.TotalSeconds -gt 30
+        # Without an error or Ctrl+C it was also AWS that ended it, only this time the program noticed
+        if ($awsFirst -or $What -eq 'ENDED') {
+            $day = if ($aws.End.LocalDateTime.Date -ne $When.Date) { 'yyyy-MM-dd ' } else { '' }
+            $ended = 'AWS ended it ' + $aws.End.LocalDateTime.ToString($day + 'HH:mm:ss', [cultureinfo]::InvariantCulture)
+            $noticed = if ($awsFirst) { 'noticed {0} min later' -f [math]::Floor($late.TotalMinutes) } else { 'noticed at once' }
+            $berlin = [System.TimeZoneInfo]::ConvertTimeBySystemTimeZoneId($aws.End, 'W. Europe Standard Time').TimeOfDay
+            if ($berlin -ge [timespan]'19:00' -and $berlin -lt [timespan]'19:15') {
+                $What = 'ENDED'
+                $Text = "$ended, when the servers stop (19:00 Berlin time), ${noticed}: $Text"
+            }
+            elseif (($aws.End - $aws.Start).TotalMinutes -ge $idleMinutes) {
+                $What = 'TIMEOUT'
+                $Text = "$ended after $idleMinutes min without traffic, ${noticed}: $Text"
+            }
+            else { $Text = "$ended, ${noticed}: $Text" }
+        }
+    }
+    # The note is written first: newest first puts it under its line
+    $standby = @(Get-StandbyTimes -Since $openedAt) -join ', '
+    if ($standby) { Write-TunnelLog 'NOTE' "this computer was in standby $standby while the tunnel was open" $When }
+    Write-TunnelLog $What $Text $When
+    Write-Host "$What  $Text"
+}
+
 if ($DryRun) {
     Write-Host "Checks passed. It would open $where"
     Write-Host "through the $serverText, with the profile in DATASITE_TUNNEL_PROFILE."
@@ -163,6 +223,7 @@ Write-Host 'Keep this window open; Ctrl+C closes the tunnel. It also closes afte
 $usual = '^\s*$|^Starting session with SessionId|opened for sessionId|^Waiting for connections|^Connection accepted'
 $ErrorActionPreference = 'Continue' # 'Stop' would end the script at the program's first error line, before it is logged
 $openedAt = $null
+$sessionId = $null
 $reasons = @()
 $finished = $false
 try {
@@ -172,16 +233,25 @@ try {
         Write-Host $line
         if ($line -match 'opened for sessionId (\S+?)\.?$') {
             $openedAt = Get-Date
-            Write-TunnelLog 'OPENED' "localhost:$LocalPort, session $($Matches[1])"
+            $sessionId = $Matches[1]
+            Write-TunnelLog 'OPENED' "localhost:$LocalPort, session $sessionId"
         }
         elseif ($line -notmatch $usual) { $reasons = @($reasons + $line.Trim() | Select-Object -Last 3) }
     }
     $code = $LASTEXITCODE
     $finished = $true
+    $endedAt = Get-Date
 }
 finally {
     # Ctrl+C skips the rest of the script, but not this block
-    if (-not $finished) { Write-TunnelLog 'CLOSED' 'Ctrl+C' }
+    if (-not $finished) {
+        $now = Get-Date
+        if ($openedAt) {
+            Write-Host 'Closing; asking AWS when the session ended ...'
+            Write-TunnelEnd 'CLOSED' ('Ctrl+C, open for {0} min' -f [math]::Floor(($now - $openedAt).TotalMinutes)) $now
+        }
+        else { Write-TunnelLog 'CLOSED' 'Ctrl+C before it opened' $now }
+    }
 }
 
 $reason = if ($reasons) { $reasons -join ' / ' } else { "no message, exit code $code" }
@@ -191,12 +261,8 @@ if (-not $openedAt) {
 }
 # The program answers 0 even when the connection was lost, so its message decides too
 $broken = $code -ne 0 -or $reason -match 'Cannot perform start session'
-# The note is written first: newest first puts it under its error
-$standby = @(Get-StandbyTimes -Since $openedAt) -join ', '
-if ($standby) { Write-TunnelLog 'NOTE' "this computer was in standby $standby while the tunnel was open" }
-Write-TunnelLog $(if ($broken) { 'BROKEN' } else { 'ENDED' }) $reason
+Write-TunnelEnd $(if ($broken) { 'BROKEN' } else { 'ENDED' }) $reason $endedAt
 if ($broken) {
-    Write-Host "The tunnel broke; the error is in $logFile"
     exit $(if ($code) { $code } else { 5 })
 }
 exit 0

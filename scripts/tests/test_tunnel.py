@@ -13,6 +13,7 @@ import socket
 import subprocess
 import sys
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -27,9 +28,11 @@ BREAK = (
 )
 REFUSAL = "An error occurred (AccessDeniedException) when calling the StartSession operation: not authorized"
 
-# Answers like the AWS CLI for the three look-ups, and plays a session the way FAKE_SESSION says
+# Answers like the AWS CLI for the three look-ups, plays a session the way FAKE_SESSION says, and tells its start and end
+# in AWS the way FAKE_AWS_SAYS says
 STAND_IN = f"""
 import os, signal, sys, time
+from datetime import datetime, timedelta
 BREAK, REFUSAL = {BREAK!r}, {REFUSAL!r}
 """ + """
 with open(os.path.join(os.environ["FAKE"], "aws.log"), "a") as log:
@@ -41,6 +44,21 @@ elif service == "ec2":
     print("i-0123456789abcdef0")
 elif service == "rds":
     print(os.environ["FAKE_DB_STATUS"] + "\\tdb.example.internal")
+elif sys.argv[1:3] == ["ssm", "describe-sessions"]:
+    assert "key=SessionId,value=test-session-1" in sys.argv and "test-admin" in sys.argv, sys.argv
+    says = os.environ["FAKE_AWS_SAYS"]
+    asked = os.path.join(os.environ["FAKE"], "asked")
+    if says == "no answer":
+        print("Your session has expired", file=sys.stderr)
+        sys.exit(255)
+    if says == "open" or (says == "open at first" and not os.path.exists(asked)):
+        open(asked, "w").close()
+        print("None")
+    elif says in ("ended now", "open at first"):
+        now = datetime.now().astimezone()
+        print((now - timedelta(minutes=90)).isoformat(), now.isoformat(), sep="\\t")
+    else:
+        print(*says.split(), sep="\\t")
 elif service == "ssm":
     kind = os.environ["FAKE_SESSION"]
     if kind == "refused":
@@ -82,13 +100,14 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
-def environment(fake: Path, status: str = "available", session: str = "") -> dict[str, str]:
+def environment(fake: Path, status: str = "available", session: str = "", aws_says: str = "") -> dict[str, str]:
     return {
         **os.environ,
         "PATH": str(fake) + os.pathsep + os.environ["PATH"],
         "FAKE": str(fake),
         "FAKE_DB_STATUS": status,
         "FAKE_SESSION": session,
+        "FAKE_AWS_SAYS": aws_says,
         "DATASITE_ADMIN_PROFILE": "test-admin",
         "DATASITE_TUNNEL_PROFILE": "test-operator",
         "AWS_REGION": "eu-north-1",
@@ -124,15 +143,20 @@ function Get-WinEvent {
 """
 
 
-def tunnel(fake: Path, session: str, events: str = "") -> tuple[int, str, list[str]]:
+def tunnel(fake: Path, session: str, events: str = "", aws_says: str = "") -> tuple[int, str, list[str]]:
     """Opens a tunnel with the stand-in; returns the exit code, what the terminal shows and the lines of the log, newest first."""
+    aws_says = aws_says or ("open" if session == "broken" else "ended now")  # as seen in AWS
     script = str(fake / "scripts" / "tunnel.ps1").replace("'", "''")
     command = f"{WINDOWS_EVENTS % events}\n& '{script}' db -LocalPort {free_port()}\nexit $LASTEXITCODE"
     result = subprocess.run(
-        powershell("-Command", command), env=environment(fake, session=session), capture_output=True, text=True, timeout=120
+        powershell("-Command", command), env=environment(fake, session=session, aws_says=aws_says), capture_output=True, text=True, timeout=120
     )
     log = fake / "logs" / "tunnels.log"
     return result.returncode, result.stdout + result.stderr, log.read_text("utf-8").splitlines() if log.is_file() else []
+
+
+def ago(minutes: float) -> datetime:
+    return datetime.now().astimezone() - timedelta(minutes=minutes)
 
 
 def entry(line: str) -> tuple[str, str, str]:
@@ -191,11 +215,50 @@ def test_a_refused_tunnel_is_logged_with_its_error(fake):
     assert REFUSAL in out
 
 
-def test_a_normal_end_is_not_logged_as_broken(fake):
+def test_an_end_the_program_notices_is_not_logged_as_broken(fake):
     code, _, log = tunnel(fake, "ended")
-    assert [entry(line)[1] for line in log] == ["ENDED", "OPENED"]
-    assert "Exiting session" in log[0]
+    # After more than 60 minutes it is a timeout: the program noticed it this time
+    assert [entry(line)[1] for line in log] == ["TIMEOUT", "OPENED"]
+    assert "noticed at once" in log[0] and "Exiting session" in log[0]
     assert code == 0
+
+
+def test_a_tunnel_that_aws_ended_first_is_logged_as_a_timeout(fake):
+    # As on 2026-12-15: the laptop was in standby, AWS ended the session, and the error came 20 minutes after that
+    end = ago(20.5)
+    code, out, log = tunnel(fake, "broken", aws_says=f"{ago(91).isoformat()} {end.isoformat()}")
+    word, text = entry(log[0])[1:]
+    assert word == "TIMEOUT"
+    assert re.match(rf"AWS ended it (\d{{4}}-\d\d-\d\d )?{end:%H:%M:%S} after 60 min without traffic, noticed 20 min later: ", text), text
+    assert text.endswith(BREAK), "the error must stay in the log"
+    assert code != 0 and "TIMEOUT" in out
+
+
+def test_an_end_before_60_minutes_is_not_called_a_timeout(fake):
+    _, _, log = tunnel(fake, "broken", aws_says=f"{ago(64).isoformat()} {ago(5).isoformat()}")
+    word, text = entry(log[0])[1:]
+    assert word == "BROKEN"
+    assert "AWS ended it" in text and "without traffic" not in text and text.endswith(BREAK), text
+
+
+def test_the_evening_stop_of_the_servers_is_not_called_a_timeout(fake):
+    # In summer, 17:00 UTC is 19:00 in Berlin
+    _, _, log = tunnel(fake, "broken", aws_says="2026-07-15T14:00:00+00:00 2026-07-15T17:00:30+00:00")
+    word, text = entry(log[0])[1:]
+    assert word == "ENDED"
+    assert "2026-07-15" in text and "the servers stop" in text, text
+
+
+def test_without_an_answer_from_aws_the_end_is_still_logged(fake):
+    _, _, log = tunnel(fake, "broken", aws_says="no answer")
+    word, text = entry(log[0])[1:]
+    assert word == "BROKEN" and text.startswith(BREAK) and "not known" in text, text
+
+
+def test_the_script_knows_the_idle_limit_that_terraform_sets():
+    terraform = SCRIPT.parents[1] / "terraform" / "modules" / "operator-access" / "variables.tf"
+    limit = re.search(r'"idle_session_minutes" \{.*?default\s*=\s*(\d+)', terraform.read_text("utf-8"), re.S)
+    assert f"$idleMinutes = {limit[1]}\n" in SCRIPT.read_text("utf-8")
 
 
 def test_a_standby_while_the_tunnel_was_open_is_noted(fake):
@@ -215,7 +278,7 @@ def test_the_newest_line_comes_first_and_the_older_ones_stay(fake):
     (fake / "logs").mkdir()
     (fake / "logs" / "tunnels.log").write_text("older line 2\nolder line 1\n", "utf-8")
     _, _, log = tunnel(fake, "ended")
-    assert [entry(line)[1] for line in log[:2]] == ["ENDED", "OPENED"]
+    assert [entry(line)[1] for line in log[:2]] == ["TIMEOUT", "OPENED"]
     assert log[2:] == ["older line 2", "older line 1"]
 
 
@@ -250,15 +313,14 @@ def test_a_log_that_cannot_be_written_does_not_stop_the_tunnel(fake):
     assert "could not be written" in out
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="presses Ctrl+C in a Windows console, where the tunnels run")
-def test_ctrl_c_ends_the_session_and_is_logged_as_closed(fake):
-    # The session must also end in AWS: the program that opened it needs the time to say so
+def press_ctrl_c(fake: Path, aws_says: str) -> list[tuple[str, str, str]]:
+    """Opens a tunnel in its own console, presses Ctrl+C there and returns the log, newest first."""
     kernel = ctypes.windll.kernel32
     kernel.SetConsoleCtrlHandler(None, False)  # or the new console inherits "ignore Ctrl+C" from some shells
     hidden = subprocess.STARTUPINFO(dwFlags=subprocess.STARTF_USESHOWWINDOW, wShowWindow=0)
     process = subprocess.Popen(
         powershell("-File", str(fake / "scripts" / "tunnel.ps1"), "db", "-LocalPort", str(free_port())),
-        env=environment(fake, session="open"), creationflags=subprocess.CREATE_NEW_CONSOLE, startupinfo=hidden,
+        env=environment(fake, session="open", aws_says=aws_says), creationflags=subprocess.CREATE_NEW_CONSOLE, startupinfo=hidden,
     )
     log = fake / "logs" / "tunnels.log"
     try:
@@ -273,12 +335,41 @@ def test_ctrl_c_ends_the_session_and_is_logged_as_closed(fake):
             "assert k.GenerateConsoleCtrlEvent(0, 0); time.sleep(0.5)"
         )
         subprocess.run([sys.executable, "-c", press], check=True, timeout=20)
-        process.wait(20)
+        process.wait(30)
         time.sleep(2)
     finally:
         process.kill()
+    # The session must also end in AWS: the program that opened it needs the time to say so
     assert (fake / "session_ended").exists(), "the session was cut off instead of ended"
-    assert [entry(line)[1] for line in log.read_text("utf-8").splitlines()] == ["CLOSED", "OPENED"]
+    return [entry(line) for line in log.read_text("utf-8").splitlines()]
+
+
+windows_console = pytest.mark.skipif(sys.platform != "win32", reason="presses Ctrl+C in a Windows console, where the tunnels run")
+
+
+@windows_console
+def test_ctrl_c_ends_the_session_and_is_logged_as_closed(fake):
+    # AWS needs a moment after Ctrl+C: the first answer still shows the session as open
+    closed, opened = press_ctrl_c(fake, "open at first")
+    assert opened[1] == "OPENED"
+    assert closed == ("db", "CLOSED", "Ctrl+C, open for 0 min")
+
+
+@windows_console
+def test_ctrl_c_after_a_timeout_is_logged_as_the_timeout(fake):
+    # As on 2026-12-15: the window looked open, AWS had ended the session 40 minutes before
+    end = ago(40.5)
+    timeout, _ = press_ctrl_c(fake, f"{ago(111.4).isoformat()} {end.isoformat()}")
+    assert timeout[1] == "TIMEOUT"
+    assert f"{end:%H:%M:%S} after 60 min without traffic, noticed 40 min later: Ctrl+C" in timeout[2], timeout
+
+
+@windows_console
+@pytest.mark.parametrize("aws_says, expected", [("open", "AWS still shows it as open"), ("no answer", "not known")])
+def test_ctrl_c_says_what_aws_could_not_confirm(fake, aws_says, expected):
+    closed, _ = press_ctrl_c(fake, aws_says)
+    assert closed[1] == "CLOSED"
+    assert closed[2].startswith("Ctrl+C, open for 0 min") and expected in closed[2], closed
 
 
 def test_git_ignores_the_tunnel_log():
