@@ -1,0 +1,317 @@
+"""The morning check of the account: servers, database, alarms, errors since the start, resources, credits (read-only).
+
+    app/.venv/Scripts/python scripts/morning_check.py          needs an AWS login (AWS_PROFILE) and AWS_REGION
+
+(Python on Windows knows no time zones by itself; the app's environment has them. On Linux any Python 3.14 works.)
+
+For weekdays after 07:10 Berlin time: the servers and the database start at 07:00, and what happens in the first minutes
+(503 answers, database restarts) is part of every start, so it is counted but is no finding.
+
+Prints a verdict and one line per check. Exits with 0 = PASS, 1 = FINDING, 2 = NOT CHECKED (something gave no answer).
+A check without an answer is never shown as ok. Times are Berlin time. Account IDs are not printed.
+"""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time as clock
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from datetime import UTC, datetime, time, timedelta
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+PROJECT = "aws-datasite"
+try:
+    BERLIN = ZoneInfo("Europe/Berlin")
+except ZoneInfoNotFoundError:
+    print("NOT CHECKED: this Python has no time zones, use the one in app/.venv")
+    sys.exit(2)
+START, START_OVER, READY, STOP = time(7, 0), time(7, 6), time(7, 10), time(19, 0)  # weekdays
+
+SERVERS = [f"{PROJECT}-{name}" for name in ("nat", "app", "obs")]
+DATABASE = f"{PROJECT}-db"
+ALARMS = [f"{DATABASE}-{name}" for name in ("disk-burst-low", "logins-failed", "reads-slow", "storage-low")]
+INSTALLS = ["datasite-app-stack", "datasite-obs-stack"]
+APP_LOG, DATABASE_LOG = "/datasite/app", f"/aws/rds/instance/{DATABASE}/postgresql"
+
+DISK_BURST_MIN = 30  # percent, like the alarm
+CREDITS_MIN = 45  # USD: the 15 that must stay + about one month of running
+TRAFFIC_SILENT = timedelta(minutes=5)  # the background traffic sends more than one request per second
+LOG_SILENT = timedelta(minutes=10)  # the exporter's logins write to the database log every 30 seconds
+PERSONAL_LOGIN = "dbadmin"  # a typing error in a SQL tool is not a fault of the system
+
+# Database events that belong to a start at 07:00, and to nothing else
+START_EVENTS = re.compile(r"recovery|restarted|shutdown", re.IGNORECASE)
+BAD_EVENTS = re.compile(r"critically low|failover|failed|failure|storage.*(full|exhausted|run out)|incompatible", re.IGNORECASE)
+
+REQUESTS = 'filter message = "request" | stats count(*) as n, max(@timestamp) as last by status, error | sort n desc'
+LATE_ERRORS = (
+    'filter message = "request" and status >= 500'
+    " | stats count(*) as n, min(@timestamp) as first, max(@timestamp) as last by status, error | sort n desc"
+)
+# Every line is counted, not only the errors: an empty log must not look like a log without errors
+DATABASE_LINES = (
+    r"parse @message /UTC:[^:]*:(?<login>[^@:]*)@/ | parse @message /:(?<level>ERROR|FATAL|PANIC): +(?<text>.{0,80})/"
+    " | stats count(*) as n, min(@timestamp) as first, max(@timestamp) as last by level, login, text | sort n desc | limit 1000"
+)
+
+AWS = [shutil.which("aws") or "aws"]  # the command that runs the AWS CLI
+OK, NOTE, FINDING, NOT_CHECKED = "ok", "note", "FINDING", "NOT CHECKED"
+
+
+class NoAnswer(Exception):
+    """AWS gave no usable answer: the check that needed it was not done."""
+
+
+@dataclass(frozen=True)
+class Row:
+    check: str
+    result: str
+    evidence: str
+
+
+def aws(*args: str):
+    result = subprocess.run([*AWS, *args, "--output", "json"], capture_output=True, text=True, encoding="utf-8")
+    if result.returncode != 0:
+        reason = re.search(r"\((\w+)\)", result.stderr)
+        raise NoAnswer(f"aws {' '.join(args[:2])} failed: {reason.group(1) if reason else f'exit {result.returncode}'}")
+    return json.loads(result.stdout or "null")
+
+
+def search(group: str, start: datetime, end: datetime, query: str) -> list[dict]:
+    """The rows of one CloudWatch Logs Insights query."""
+    when = ["--start-time", str(int(start.timestamp())), "--end-time", str(int(end.timestamp()))]
+    query_id = aws("logs", "start-query", "--log-group-name", group, *when, "--query-string", query)["queryId"]
+    for _ in range(60):
+        answer = aws("logs", "get-query-results", "--query-id", query_id)
+        if answer["status"] == "Complete":
+            return [{cell["field"]: cell["value"] for cell in row} for row in answer["results"]]
+        if answer["status"] not in ("Scheduled", "Running"):
+            raise NoAnswer(f"the search in {group} ended as {answer['status']}")
+        clock.sleep(1)
+    raise NoAnswer(f"the search in {group} took longer than a minute")
+
+
+def berlin(moment: str | datetime) -> datetime:
+    """AWS writes its times in three ways; a log search gives UTC without saying so."""
+    moment = datetime.fromisoformat(moment) if isinstance(moment, str) else moment
+    return (moment if moment.tzinfo else moment.replace(tzinfo=UTC)).astimezone(BERLIN)
+
+
+def span(row: dict) -> str:
+    return f"{berlin(row['first']):%H:%M:%S}-{berlin(row['last']):%H:%M:%S}"
+
+
+def today_at(now: datetime, at: time) -> datetime:
+    return datetime.combine(now.date(), at, tzinfo=BERLIN)
+
+
+def in_a_start(moment: datetime) -> bool:
+    return moment.weekday() < 5 and START <= moment.time() < START_OVER
+
+
+# --- The checks: each one asks AWS and judges the answer ---------------------------------------------------------
+
+
+def servers(now: datetime) -> Row:
+    found = aws(
+        "ec2", "describe-instances", "--filters", f"Name=tag:project,Values={PROJECT}", "Name=instance-state-name,Values=running"
+    )
+    names = {
+        tag["Value"]: i["InstanceId"]
+        for r in found["Reservations"]
+        for i in r["Instances"]
+        for tag in i["Tags"]
+        if tag["Key"] == "Name"
+    }
+    online = {
+        i["InstanceId"]
+        for i in aws("ssm", "describe-instance-information")["InstanceInformationList"]
+        if i["PingStatus"] == "Online"
+    }
+    bad = [f"{s} not running" for s in SERVERS if s not in names]
+    bad += [f"{s} not online in SSM" for s in SERVERS if s in names and names[s] not in online]
+    return Row("Servers", FINDING if bad else OK, ", ".join(bad) or f"{len(SERVERS)} running and online in SSM")
+
+
+def database(now: datetime) -> Row:
+    db = aws("rds", "describe-db-instances", "--db-instance-identifier", DATABASE)["DBInstances"][0]
+    bad = []
+    if db["DBInstanceStatus"] not in ("available", "backing-up"):
+        bad.append("not available")
+    if db["PubliclyAccessible"]:
+        bad.append("PUBLICLY ACCESSIBLE")
+    waiting = sorted(db.get("PendingModifiedValues") or {})
+    evidence = f"{db['DBInstanceStatus']}, PostgreSQL {db['EngineVersion']}" + "".join(f", {b}" for b in bad)
+    if waiting:
+        evidence += f", changes waiting: {', '.join(waiting)}"
+    return Row("Database", FINDING if bad else NOTE if waiting else OK, evidence)
+
+
+def alarms(now: datetime) -> Row:
+    states = {
+        a["AlarmName"]: a["StateValue"]
+        for a in aws("cloudwatch", "describe-alarms")["MetricAlarms"]
+        if a["AlarmName"].startswith(PROJECT)
+    }
+    bad = [f"{name} missing" for name in ALARMS if name not in states]
+    bad += [f"{name} {state}" for name, state in sorted(states.items()) if state != "OK"]
+    return Row("CloudWatch alarms", FINDING if bad else OK, ", ".join(bad) or f"all {len(states)} OK")
+
+
+def installs(now: datetime) -> Row:
+    found = {
+        a.get("AssociationName"): a.get("Overview", {}).get("Status") for a in aws("ssm", "list-associations")["Associations"]
+    }
+    bad = [f"{name} {found.get(name) or 'missing'}" for name in INSTALLS if found.get(name) != "Success"]
+    return Row("SSM associations", FINDING if bad else OK, ", ".join(bad) or f"all {len(INSTALLS)} Success")
+
+
+def events(now: datetime) -> Row:
+    hours = 72 if now.weekday() == 0 else 24  # on Monday back to Friday morning
+    source = ["--source-type", "db-instance", "--source-identifier", DATABASE]
+    found = aws("rds", "describe-events", *source, "--duration", str(hours * 60))["Events"]
+    bad, normal = [], 0
+    for event in found:
+        when, message = berlin(event["Date"]), event["Message"]
+        if BAD_EVENTS.search(message) or (START_EVENTS.search(message) and not in_a_start(when)):
+            bad.append(f"{when:%a %H:%M:%S} {message[:70]}")
+        else:
+            normal += 1
+    if not found:
+        return Row("Database events", NOT_CHECKED, f"no events in {hours} h, not even the start at 07:00")
+    return Row(
+        "Database events",
+        FINDING if bad else OK,
+        "; ".join(bad) or f"{normal} in {hours} h; no low memory, failure or restart outside a normal start",
+    )
+
+
+def requests(now: datetime) -> Row:
+    rows = search(APP_LOG, today_at(now, START), now, REQUESTS)
+    if not rows:
+        return Row("App requests", FINDING, "none since 07:00: the app, the background traffic or the log is down")
+    last = max(berlin(r["last"]) for r in rows)
+    counts = ", ".join(f"{r['n']} x {r['status']}" + (f" {r['error']}" if r.get("error") else "") for r in rows)
+    if now - last > TRAFFIC_SILENT:
+        return Row("App requests", FINDING, f"none since {last:%H:%M:%S}; before: {counts}")
+    return Row("App requests", OK, f"{counts}; last {last:%H:%M:%S}")
+
+
+def server_errors(now: datetime) -> Row:
+    rows = search(APP_LOG, today_at(now, START_OVER), now, LATE_ERRORS)
+    bad = [f"{r['n']} x {r['status']} {r.get('error', '')} {span(r)}" for r in rows]
+    return Row("App 5xx after the start", FINDING if bad else OK, "; ".join(bad) or "none since 07:06")
+
+
+def database_errors(now: datetime) -> Row:
+    rows = search(DATABASE_LOG, today_at(now, START_OVER), now, DATABASE_LINES)
+    if not rows:
+        return Row("Database errors", NOT_CHECKED, "no line at all in the database log since 07:06")
+    last = max(berlin(r["last"]) for r in rows)
+    if now - last > LOG_SILENT:
+        return Row("Database errors", NOT_CHECKED, f"no line in the database log since {last:%H:%M:%S}")
+    errors = [r for r in rows if r.get("level")]
+    own = [r for r in errors if r.get("login") == PERSONAL_LOGIN and r["level"] != "PANIC"]
+    bad = [r for r in errors if r not in own]
+    shown = [f"{r['n']} x {r['level']} {r.get('login') or '(no login)'}: {r['text']} {span(r)}" for r in (bad or own)[:5]]
+    more = f"; and {len(bad or own) - 5} other kinds" if len(bad or own) > 5 else ""
+    lines = sum(int(r["n"]) for r in rows)
+    result = FINDING if bad else NOTE if own else OK
+    return Row("Database errors", result, "; ".join(shown) + more if shown else f"none in {lines} log lines since 07:06")
+
+
+def metric(now: datetime, name: str, statistic: str) -> float:
+    """The lowest or highest value since the start."""
+    found = aws(
+        *("cloudwatch", "get-metric-statistics", "--namespace", "AWS/RDS", "--metric-name", name),
+        *("--dimensions", f"Name=DBInstanceIdentifier,Value={DATABASE}", "--period", "300", "--statistics", statistic),
+        *("--start-time", today_at(now, START).isoformat(), "--end-time", now.isoformat()),
+    )["Datapoints"]
+    if not found:
+        raise NoAnswer(f"no values of {name} since 07:00")
+    return (min if statistic == "Minimum" else max)(point[statistic] for point in found)
+
+
+def disk_burst(now: datetime) -> Row:
+    lowest = metric(now, "EBSByteBalance%", "Minimum")
+    return Row(
+        "Disk burst balance", OK if lowest >= DISK_BURST_MIN else FINDING, f"lowest {lowest:.0f} % (limit {DISK_BURST_MIN} %)"
+    )
+
+
+def memory_and_cpu(now: datetime) -> Row:
+    # No limits: swap was as high on healthy days as before the crashes, and surplus credits are normally paid back
+    swap, surplus = metric(now, "SwapUsage", "Maximum") / 1024**2, metric(now, "CPUSurplusCreditBalance", "Maximum")
+    return Row(
+        "Swap, CPU credits", OK, f"swap up to {swap:.0f} MB, surplus CPU credits up to {surplus:.1f} (for information, no limit)"
+    )
+
+
+def credits_left(now: datetime) -> Row:
+    plan = aws("freetier", "get-account-plan-state", "--region", "us-east-1")
+    left = float(plan["accountPlanRemainingCredits"]["amount"])
+    ok = left >= CREDITS_MIN and plan["accountPlanStatus"] == "ACTIVE"
+    return Row("AWS credits", OK if ok else FINDING, f"${left:.2f} left (limit ${CREDITS_MIN}), plan {plan['accountPlanStatus']}")
+
+
+CHECKS = {
+    "Servers": servers,
+    "Database": database,
+    "CloudWatch alarms": alarms,
+    "SSM associations": installs,
+    "Database events": events,
+    "App requests": requests,
+    "App 5xx after the start": server_errors,
+    "Database errors": database_errors,
+    "Disk burst balance": disk_burst,
+    "Swap, CPU credits": memory_and_cpu,
+    "AWS credits": credits_left,
+}
+
+
+def run(name: str, now: datetime) -> Row:
+    try:
+        return CHECKS[name](now)
+    except NoAnswer as problem:
+        return Row(name, NOT_CHECKED, str(problem))
+    except (KeyError, IndexError, TypeError, ValueError) as problem:
+        return Row(name, NOT_CHECKED, f"unexpected answer from AWS ({type(problem).__name__})")
+
+
+def verdict(rows: list[Row]) -> tuple[str, int]:
+    results = [row.result for row in rows]
+    if FINDING in results:
+        return FINDING, 1
+    return (NOT_CHECKED, 2) if NOT_CHECKED in results else ("PASS", 0)
+
+
+def main(now: datetime | None = None) -> int:
+    now = (now or datetime.now(UTC)).astimezone(BERLIN)
+    if now.weekday() >= 5 or not READY <= now.time() < STOP:
+        print(
+            f"NOT CHECKED: it is {now:%a %H:%M} in Berlin. The servers run on weekdays 07:00-19:00, the check works from 07:10."
+        )
+        return 2
+    if not (os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION")):
+        print("NOT CHECKED: set AWS_REGION")
+        return 2
+    try:
+        aws("sts", "get-caller-identity")  # first and alone: without a login every check would fail the same way
+    except NoAnswer:
+        print("NOT CHECKED: no AWS login (set AWS_PROFILE, then sign in with aws login)")
+        return 2
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        rows = list(pool.map(lambda name: run(name, now), CHECKS))
+    word, code = verdict(rows)
+    print(f"{word}  morning check {now:%a %Y-%m-%d %H:%M} (Berlin time)\n")
+    for row in rows:
+        print(re.sub(r"\b\d{12}\b", "<account>", f"{row.result:<12} {row.check:<24} {row.evidence}"))
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
