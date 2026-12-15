@@ -21,6 +21,7 @@
 #
 # Grafana also checks the alert rules (files/obs/alerting) and sends them to the alerts topic with this server's role.
 # The topic's address holds the account's number, so it is not in the files: scripts/alerts_topic.sh finds it out.
+# It also writes the alerts' states to Prometheus, whose rules (files/obs/alerting/banner.yaml) make the banner's level of them.
 #
 # The configuration files live in files/. Terraform puts them into two SSM documents, and an association runs each
 # document on its server whenever the files change: config change -> plan -> approval -> apply -> servers updated.
@@ -52,6 +53,7 @@ locals {
       monitor_login = var.monitor_login
     }))
     "prometheus.yml"                              = file("${path.module}/files/obs/prometheus.yml")
+    "banner.yaml"                                 = file("${path.module}/files/obs/alerting/banner.yaml")
     "grafana/provisioning/datasources/files.yaml" = templatefile("${path.module}/files/obs/grafana/datasources.yaml", local.values)
     "grafana/provisioning/dashboards/files.yaml"  = file("${path.module}/files/obs/grafana/dashboards.yaml")
     "grafana/dashboards/service.json"             = file("${path.module}/files/obs/grafana/service.json")

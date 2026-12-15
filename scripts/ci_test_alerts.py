@@ -6,7 +6,10 @@ Starts the database, the app, Alloy, the exporter, Prometheus and Grafana as on 
 terraform/modules/observability, and a stand-in for SNS that keeps what Grafana sends. Then it causes the real
 failures: slow answers, no connection for the app, statements stopped by the time limit, an open transaction, a deadlock,
 connections used up, a stopped database, and sources that stop reporting. Only times are shortened (shortened(), prometheus_config(),
-alloy_config()), so that minutes become seconds; the limits, the queries, the texts and the routing are the servers' own.
+alloy_config(), banner_rules()), so that minutes become seconds; the limits, the queries, the texts and the routing are the servers' own.
+
+The same alerts decide the shop's banner. Its rules are tried twice: unchanged, on made-up alerts (BANNER_CASES: an hour of them in a
+second), and on the real ones above, whose states Grafana writes to Prometheus.
 """
 
 import copy
@@ -30,6 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MODULE = ROOT / "terraform/modules/observability"
 RULES = json.loads((MODULE / "files/obs/alerting/rules.json").read_text(encoding="utf-8"))
 NOTIFICATIONS = json.loads((MODULE / "files/obs/alerting/notifications.json").read_text(encoding="utf-8"))
+BANNER = (MODULE / "files/obs/alerting/banner.yaml").read_text(encoding="utf-8")
 
 TOPIC_PORT = 4566
 TOPIC_ARN = "arn:aws:sns:eu-north-1:123456789012:test-alerts"
@@ -39,6 +43,8 @@ WITH_THE_DATABASE_UP = {
 }  # fmt: skip
 WITHOUT_THE_DATABASE = {"db-down"}
 SOURCES = {"targets-down:shop", "targets-down:node"}  # the app stopped (Alloy reports it down), then Alloy itself
+LABELS = {rule["uid"]: rule.get("labels", {}) for group in RULES["groups"] for rule in group["rules"]}
+BANNER_ALERTS = {uid for uid, labels in LABELS.items() if labels.get("banner") == "degraded"}
 
 
 # --- The servers' files, with shorter times --------------------------------------------------
@@ -84,6 +90,11 @@ def prometheus_config(text: str) -> str:
     return text.rstrip("\n") + '\n  - job_name: shop\n    static_configs:\n      - targets: ["127.0.0.1:8001"]\n'
 
 
+def banner_rules(text: str) -> str:
+    """The banner's rules, worked out as often as this test's Grafana needs it."""
+    return replaced(text, {"interval: 30s": "interval: 5s", "offset 30s": "offset 5s"})
+
+
 def alloy_config(text: str) -> str:
     """The app server's Alloy: it scrapes the first app and the runner, every 5 s, and pushes to Prometheus. Each scrape gets a
     time limit below that: Alloy's own, 10 s, would be longer, and Alloy then starts nothing."""
@@ -102,6 +113,52 @@ def images() -> dict[str, str]:
     """The servers' images, pinned in the module."""
     text = (MODULE / "variables.tf").read_text(encoding="utf-8")
     return dict(re.findall(r'^    ([a-z_]+)\s+= "([^"]+@sha256:[0-9a-f]{64})"$', text, re.MULTILINE))
+
+
+# --- The banner's level, on made-up alerts ----------------------------------------------------
+
+# What happens | alerts that fire, each from one minute to another | the level at some minutes
+BANNER_CASES: list[tuple[str, list[tuple[str, float, float]], dict[float, int]]] = [
+    ("no alert", [], {1: 0, 30: 0}),
+    ("one alert", [("app-slow", 5, 10)], {4: 0, 6: 1, 9: 1, 11: 0, 30: 0}),
+    (
+        "one failure fires every banner alert, one after the other",
+        [("app-no-connection", 5, 9), ("app-errors", 6, 12), ("app-slow", 14, 18), ("db-statement-timeouts", 22, 27)],
+        {6: 1, 13: 0, 15: 1, 23: 1, 26: 1, 28: 0},
+    ),
+    ("the same alert, again and again within 5 minutes", [("app-slow", at, at + 2) for at in range(5, 40, 5)], {6: 1, 16: 1, 26: 1, 36: 1, 38: 0}),
+    ("3 incidents within an hour", [("app-slow", 5, 8), ("app-errors", 20, 23), ("app-slow", 40, 43)], {21: 1, 39: 0, 41: 2, 44: 2, 64: 2, 67: 0}),
+    ("3 incidents in more than an hour", [("app-slow", 5, 8), ("app-slow", 40, 43), ("app-slow", 70, 73)], {41: 1, 71: 1, 74: 0}),
+    ("one long incident", [("app-slow", 5, 100)], {6: 1, 60: 1, 99: 1, 101: 0}),
+    ("alerts a visitor doesn't notice", [(uid, 5, 10) for uid in sorted(set(LABELS) - BANNER_ALERTS)], {6: 0, 9: 0}),
+]
+
+
+def states_of(uid: str, state: str, spans: list[tuple[float, float]], until: float) -> dict[str, str]:
+    """The states of one alert as Grafana writes them, every 30 s: 1 while it lasts, and at its end the mark that it is over."""
+    values = ["_"] * int(until * 2 + 1)
+    for start, end in spans:
+        values[int(start * 2) : int(end * 2)] = ["1"] * int((end - start) * 2)
+        if end <= until:
+            values[int(end * 2)] = "stale"
+    labels = {"alertname": uid, "alertstate": state, "grafana_folder": "Alerts", "grafana_rule_uid": uid, **LABELS[uid]}
+    return {"series": "GRAFANA_ALERTS{" + ", ".join(f'{name}="{value}"' for name, value in labels.items()) + "}", "values": " ".join(values)}
+
+
+def banner_tests(rules_file: str) -> dict:
+    """BANNER_CASES as promtool reads them. Every case also has an alert that is only pending: it doesn't count yet."""
+    tests = []
+    for name, alerts, levels in BANNER_CASES:
+        until = max(levels)
+        spans = {uid: [(start, end) for other, start, end in alerts if other == uid] for uid, _, _ in alerts}
+        series = [states_of(uid, "firing", found, until) for uid, found in spans.items()]
+        series.append(states_of("app-errors", "pending", [(0, until)], until))
+        asked = [
+            {"expr": "shop:banner_level", "eval_time": f"{int(minute * 60)}s", "exp_samples": [{"labels": "shop:banner_level", "value": level}]}
+            for minute, level in levels.items()
+        ]
+        tests.append({"name": name, "interval": "30s", "input_series": series, "promql_expr_test": asked})
+    return {"rule_files": [rules_file], "evaluation_interval": "30s", "tests": tests}
 
 
 # --- The emails ------------------------------------------------------------------------------
@@ -208,13 +265,24 @@ def answers(url: str) -> bool:
         return False
 
 
-def found(query: str) -> bool:
-    """Whether Prometheus has a value for the query now."""
+def ask_prometheus(query: str) -> list[dict]:
+    """What Prometheus answers now; nothing if it doesn't answer."""
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:9090/api/v1/query?{urllib.parse.urlencode({'query': query})}", timeout=5) as answer:
-            return bool(json.load(answer)["data"]["result"])
+            return json.load(answer)["data"]["result"]
     except (urllib.error.URLError, OSError, KeyError, ValueError):
-        return False
+        return []
+
+
+def found(query: str) -> bool:
+    """Whether Prometheus has a value for the query now."""
+    return bool(ask_prometheus(query))
+
+
+def fired(since: str) -> dict[str, str]:
+    """The alerts that fired in this time, as Prometheus knows them from Grafana: uid, and the banner's label ("" without one)."""
+    series = ask_prometheus(f'count by (grafana_rule_uid, banner) (max_over_time(GRAFANA_ALERTS{{alertstate="firing"}}[{since}]))')
+    return {one["metric"]["grafana_rule_uid"]: one["metric"].get("banner", "") for one in series}
 
 
 def ask(url: str) -> int:
@@ -226,6 +294,16 @@ def ask(url: str) -> int:
         return error.code
     except (urllib.error.URLError, OSError):
         return 0
+
+
+def history(uid: str) -> list[str]:
+    """The states an alert went through, as its page in Grafana shows them."""
+    asked = urllib.parse.urlencode({"ruleUID": uid, "from": int(time.time()) - 3600, "to": int(time.time()) + 60})
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:3000/api/v1/rules/history?{asked}", timeout=10) as answer:
+            return json.load(answer)["data"]["values"][3]  # time, text, state before, state after, values
+    except (urllib.error.URLError, OSError, LookupError, ValueError) as error:
+        return [f"no answer: {error}"]
 
 
 class Traffic:
@@ -294,8 +372,10 @@ class Stack:
 
         obs = MODULE / "files/obs"
         (self.folder / "prometheus.yml").write_text(prometheus_config((obs / "prometheus.yml").read_text(encoding="utf-8")))
+        (self.folder / "banner.yaml").write_text(banner_rules(BANNER))
         run("docker", "run", "-d", "--name", "prometheus", "--network", "host", "--add-host", "postgres-exporter:127.0.0.1",
-            "-v", f"{self.folder}/prometheus.yml:/etc/prometheus/prometheus.yml:ro", self.images["prometheus"],
+            "-v", f"{self.folder}/prometheus.yml:/etc/prometheus/prometheus.yml:ro",
+            "-v", f"{self.folder}/banner.yaml:/etc/prometheus/banner.yaml:ro", self.images["prometheus"],
             "--config.file=/etc/prometheus/prometheus.yml", "--web.listen-address=127.0.0.1:9090", "--web.enable-remote-write-receiver")  # fmt: skip
         wait_for("Prometheus is ready", lambda: answers("http://127.0.0.1:9090/-/ready"), 30)
 
@@ -353,6 +433,7 @@ def scenario(stack: Stack) -> None:
 
     everything = set(stack.titles.values())
     print("### The alerts fire, recover and are mailed", flush=True)
+    try_banner_cases(stack)
     stack.start()
     took = wait_for("every rule evaluated and quiet", lambda: stack.states() == dict.fromkeys(everything, "inactive"), 120)
     say(f"{len(everything)} rules loaded, evaluated without error and quiet after {took:.0f} s")
@@ -410,6 +491,10 @@ def scenario(stack: Stack) -> None:
     # Counted in the emails, not at one moment: the time-limit alert is over before the connection alert begins
     took = wait_for(f"emails about {sorted(WITH_THE_DATABASE_UP)} and nothing else", lambda: stack.mails()[0] == WITH_THE_DATABASE_UP, 240)
     say(f"fired and mailed after {took:.0f} s with the database up: {', '.join(sorted(WITH_THE_DATABASE_UP))}")
+    wait_for("the banner's level is 1 (degraded)", lambda: found("shop:banner_level == 1"), 30)
+    wrong = {uid: label for uid, label in fired("15m").items() if label != LABELS[uid].get("banner", "")}
+    if wrong or set(fired("15m")) != WITH_THE_DATABASE_UP:
+        raise SystemExit(f"::error::Prometheus knows other alerts than Grafana fired, or other labels: {fired('15m')}")
 
     held[2].execute("alter role shop_app connection limit 60")
     traffic.stop()
@@ -417,6 +502,11 @@ def scenario(stack: Stack) -> None:
         connection.close()
     took = wait_for("all are over and mailed", lambda: not stack.firing() and stack.mails()[1] == WITH_THE_DATABASE_UP, 240)
     say(f"over and mailed after {took:.0f} s")
+    # Within a minute: without Grafana's mark that an alert is over, Prometheus would show it for 5 minutes more
+    took = wait_for("the banner is gone", lambda: found("shop:banner_level == 0"), 60)
+    say(f"the banner's level was 1 (degraded) and is 0 again, {took:.0f} s after the last email")
+    if not any(state.startswith("Alerting") for state in history("app-slow")):
+        raise SystemExit(f"::error::Grafana's own history doesn't show that app-slow fired: {history('app-slow')}")
 
     # 2. The database stops: one alert says so, and the app's failures are not reported as a second problem
     before = len(stack.topic.mails)
@@ -425,6 +515,8 @@ def scenario(stack: Stack) -> None:
     took = wait_for("db-down fires and is mailed", lambda: stack.mails(before)[0] == WITHOUT_THE_DATABASE, 180)
     say(f"fired and mailed after {took:.0f} s without a database: db-down")
     time.sleep(75)  # longer than the app's alert would need
+    if "db-down" not in fired("2m") or not found("shop:banner_level == 0"):
+        raise SystemExit(f"::error::the stopped database must be known to Prometheus, and is no banner: {fired('2m')}")
     if traffic.statuses.count(503) < 20:
         raise SystemExit(f"::error::the app did not fail: {traffic.statuses}")
     run("docker", "start", "database")
@@ -441,6 +533,11 @@ def scenario(stack: Stack) -> None:
     lose(stack, "targets-down:shop", lambda: stack.stop_app(8000), lambda: stack.start_app(8000))
     lose(stack, "targets-down:node", lambda: run("docker", "stop", "alloy"), lambda: run("docker", "start", "alloy"))
 
+    # All of it was one incident for the banner, although every banner alert fired
+    for what, query in (("level was above 1", "max_over_time(shop:banner_level[1h]) > 1"), ("counted no single incident", "(sum(count_over_time(shop:banner_incident_start[1h])) or vector(0)) != 1")):
+        if found(query) or not found("shop:banner_level"):
+            problems.append(f"the banner's {what}: {ask_prometheus(query)}")
+
     problems += stack.mails()[2] + repeated(stack.topic.mails, stack.titles, datetime.now(ZoneInfo("Europe/Berlin")).replace(tzinfo=None))
     print(f"- {len(stack.topic.mails)} emails, problems: {len(problems)}\n")
     for mail in (stack.topic.mails[0], stack.topic.mails[-1]):
@@ -449,6 +546,16 @@ def scenario(stack: Stack) -> None:
         print(f"::error::{problem}")
     if problems:
         raise SystemExit(1)
+
+
+def try_banner_cases(stack: Stack) -> None:
+    """The servers' banner rules, unchanged, on made-up alerts."""
+    folder = stack.folder / "cases"
+    folder.mkdir()
+    (folder / "banner.yaml").write_text(BANNER)
+    (folder / "cases.yaml").write_text(json.dumps(banner_tests("banner.yaml"), indent=1))  # JSON is YAML
+    run("docker", "run", "--rm", "--entrypoint", "promtool", "-v", f"{folder}:/cases:ro", stack.images["prometheus"], "test", "rules", "/cases/cases.yaml")
+    print(f"- the banner's level is right in {len(BANNER_CASES)} made-up cases: {'; '.join(name for name, _, _ in BANNER_CASES)}", flush=True)
 
 
 def lose(stack: Stack, source: str, stop: Callable[[], object], start: Callable[[], object]) -> None:

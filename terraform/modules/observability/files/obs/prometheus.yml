@@ -4,6 +4,9 @@ global:
   scrape_interval: 15s
   evaluation_interval: 15s
 
+# The banner's level, from the states of Grafana's alerts (a file that isn't there is no error: a test compares the names)
+rule_files: [/etc/prometheus/banner.yaml]
+
 # OpenTelemetry (k6): service.name becomes the job label ("k6"); target_info keeps it too
 otlp:
   keep_identifying_resource_attributes: true

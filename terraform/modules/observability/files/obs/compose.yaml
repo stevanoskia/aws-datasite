@@ -16,12 +16,13 @@ services:
       - --storage.tsdb.path=/prometheus
       - --storage.tsdb.retention.time=30d
       - --storage.tsdb.retention.size=12GB
-      - --web.enable-remote-write-receiver # Alloy
+      - --web.enable-remote-write-receiver # Alloy, and Grafana (the states of its alerts)
       - --web.enable-otlp-receiver # k6 (OpenTelemetry metrics)
     ports:
       - "${prometheus_port}:9090" # the only open port; the security group allows the app server only
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./banner.yaml:/etc/prometheus/banner.yaml:ro
       - prometheus-data:/prometheus
     mem_limit: 700m
     restart: unless-stopped
@@ -51,6 +52,12 @@ services:
       GF_NEWS_NEWS_FEED_ENABLED: "false"
       # Else Grafana replaces its data source plugins with newer ones from the internet at any start, despite the pinned image
       GF_PLUGINS_PREINSTALL_AUTO_UPDATE: "false"
+      # The states of the alerts go to two places: Grafana's own history (an alert's page), and Prometheus (metric GRAFANA_ALERTS),
+      # where banner.yaml reads them
+      GF_UNIFIED_ALERTING_STATE_HISTORY_BACKEND: multiple
+      GF_UNIFIED_ALERTING_STATE_HISTORY_PRIMARY: annotations
+      GF_UNIFIED_ALERTING_STATE_HISTORY_SECONDARIES: prometheus
+      GF_UNIFIED_ALERTING_STATE_HISTORY_PROMETHEUS_TARGET_DATASOURCE_UID: prometheus
       # Where the alerts go (provisioning/alerting/notifications.yaml). From .env, which scripts/alerts_topic.sh writes
       ALERTS_TOPIC_ARN: "$${ALERTS_TOPIC_ARN:?not set: scripts/alerts_topic.sh writes it into .env}"
     volumes:

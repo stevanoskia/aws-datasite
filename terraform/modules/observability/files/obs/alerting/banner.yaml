@@ -1,0 +1,22 @@
+# Prometheus' rules for the shop's banner. They turn the states of Grafana's alerts into one number, which the app reads:
+#
+#   shop:banner_level   0 = no banner, 1 = degraded (an alert fires), 2 = maintenance (3 incidents within an hour)
+#
+# Grafana writes the state of every alert that isn't normal as GRAFANA_ALERTS, at each evaluation (every 30 s), with the
+# alert's labels. Only alerts that rules.json gives the label banner="degraded" count here: what a visitor notices.
+# The pipeline tries these rules on made-up alerts and on real ones (scripts/ci_test_alerts.py).
+groups:
+  - name: banner
+    interval: 30s
+    rules:
+      # 1 while at least one of these alerts fires, otherwise 0
+      - record: shop:banner_firing
+        expr: max(GRAFANA_ALERTS{alertstate="firing", banner="degraded"}) or vector(0)
+
+      # 1 once, when an incident starts: an alert fires, and none did in the 5 minutes before. One failure often fires
+      # several alerts, one after the other: counted one by one, they would be "3 incidents" at the first failure
+      - record: shop:banner_incident_start
+        expr: shop:banner_firing == 1 unless max_over_time(shop:banner_firing[5m] offset 30s) == 1
+
+      - record: shop:banner_level
+        expr: clamp_max(shop:banner_firing + 2 * ((count_over_time(shop:banner_incident_start[1h]) or vector(0)) >= bool 3), 2)

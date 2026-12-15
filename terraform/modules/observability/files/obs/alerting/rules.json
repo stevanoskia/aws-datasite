@@ -56,6 +56,7 @@
           "for": "3m",
           "noDataState": "OK",
           "execErrState": "OK",
+          "labels": { "banner": "degraded" },
           "annotations": {
             "summary": "The app fails {{ printf \"%.0f\" $values.A.Value }} requests a minute because it gets no database connection, although the database answers.",
             "runbook_url": "https://github.com/stevanoskia/aws-datasite/blob/main/docs/runbooks/app-no-connection.md"
@@ -85,6 +86,7 @@
           "for": "0s",
           "noDataState": "OK",
           "execErrState": "OK",
+          "labels": { "banner": "degraded" },
           "annotations": {
             "summary": "{{ printf \"%.0f\" $values.A.Value }} requests failed within 10 minutes because their statement reached the app's time limit of 30 seconds.",
             "runbook_url": "https://github.com/stevanoskia/aws-datasite/blob/main/docs/runbooks/db-statement-timeouts.md"
@@ -201,6 +203,7 @@
           "for": "2m",
           "noDataState": "OK",
           "execErrState": "OK",
+          "labels": { "banner": "degraded" },
           "annotations": {
             "summary": "{{ printf \"%.0f\" $values.A.Value }} % of the app's answers in the last 5 minutes took longer than half a second. On a normal day it is at most 0.2 %.",
             "runbook_url": "https://github.com/stevanoskia/aws-datasite/blob/main/docs/runbooks/app-slow.md"
@@ -230,6 +233,7 @@
           "for": "2m",
           "noDataState": "OK",
           "execErrState": "OK",
+          "labels": { "banner": "degraded" },
           "annotations": {
             "summary": "{{ printf \"%.1f\" $values.A.Value }} % of the app's answers in the last 5 minutes were server errors (5xx), although the database has answered for 10 minutes.",
             "runbook_url": "https://github.com/stevanoskia/aws-datasite/blob/main/docs/runbooks/app-errors.md"

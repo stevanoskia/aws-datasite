@@ -80,6 +80,12 @@ Files: [`alerting/rules.json`](../../terraform/modules/observability/files/obs/a
   (Alloy stopped, the app server off). The second needs each source named in the rule, because a source that sends nothing has no
   series to compare. Prometheus itself isn't one: without it no rule gets an answer, and `db-down` speaks. The email's line names the
   source ("Monitoring lost a source: node").
+- **The alerts' states go to two places:** Grafana's own history, which an alert's page shows, and Prometheus. There every alert that isn't
+  normal is written as `GRAFANA_ALERTS` at each evaluation and kept for 30 days like every other figure, so other programs can read it.
+- **Four alerts also describe what a visitor notices** (`app-no-connection`, `db-statement-timeouts`, `app-slow`, `app-errors`); they carry
+  the label `banner`. Prometheus makes one number of them with [`banner.yaml`](../../terraform/modules/observability/files/obs/alerting/banner.yaml):
+  `shop:banner_level` is 1 while one of them fires, 2 after three incidents within an hour, otherwise 0. Incidents are counted, not alerts:
+  one failure often fires several of them, so what fires again within 5 minutes belongs to the same incident.
 
 ## Alternatives considered
 | Option | Pros | Cons | Why not chosen |
@@ -100,6 +106,9 @@ Files: [`alerting/rules.json`](../../terraform/modules/observability/files/obs/a
 | A limit for each route | Fits routes with different normal times | Many limits to keep; on a normal day no route came near 0.5 s (the slowest 5 % at most 23 ms) | One limit fits all routes today |
 | A number of 5xx answers instead of a share | Simple | Depends on the traffic: a load test sends 3 times as many requests as the background | The share is the same under any traffic |
 | Only `up == 0` for the sources | One short query | A source that sends nothing at all (Alloy stopped, server off) has no `up` to compare | Each source is named once more, with `absent_over_time` |
+| The alerts' states in Grafana's own history only (its default) | No setting | Kept in Grafana's own database: no figure, and out of reach for the app, which may reach Prometheus only | The banner's level needs them in Prometheus |
+| The alerts' states in Prometheus only | One place | Grafana can't read them back: the history on an alert's page stays empty | Grafana can write to both |
+| Counting each alert that starts for the banner's level | One rule less | One failure fires up to four alerts, so three incidents would be reached at the first one | Incidents are what a visitor notices |
 | One notification policy per rule, inside the rule | No separate policy file | Grafana then always groups by alert name: one email per alert | The policy groups them into one email |
 
 ## Consequences

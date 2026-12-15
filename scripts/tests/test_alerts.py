@@ -2,7 +2,7 @@
 them out in the pipeline (scripts/ci_test_alerts.py).
 
 What would hurt: an alert that can never fire or reaches nobody, an email without instructions, emails every morning while
-the servers start, or the account's number in a file that goes through a public pipeline log.
+the servers start, the account's number in a file that goes through a public pipeline log, or a banner that never shows.
 """
 
 import fnmatch
@@ -19,7 +19,7 @@ from types import SimpleNamespace
 import pytest
 from test_deploy_scripts import shell_path
 from test_infra_workflow import BASH
-from test_observability_files import jobs_that_exist
+from test_observability_files import datasources, jobs_that_exist
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -125,6 +125,39 @@ def test_one_failure_gives_one_alert():
             assert len(windows) == 1 and seconds(gate.group(1)) >= windows.pop() + 30, uid
 
 
+# --- The banner ------------------------------------------------------------------------------
+
+
+def test_the_banner_counts_what_a_visitor_notices():
+    # Not db-down: the app has a page of its own for that, and the database is away at every morning's start
+    assert live.BANNER_ALERTS == {"app-no-connection", "db-statement-timeouts", "app-slow", "app-errors"}
+    assert all(labels in ({}, {"banner": "degraded"}) for labels in live.LABELS.values()), live.LABELS
+
+
+def test_the_alerts_states_reach_the_banner_s_rules():
+    # Any of these names wrong, and there is no error anywhere: only no banner
+    compose = (MODULE / "files/obs/compose.yaml").read_text(encoding="utf-8")
+    settings = live.grafana_settings(compose)
+    # Both: "annotations" is what an alert's page in Grafana shows
+    places = [settings[f"GF_UNIFIED_ALERTING_STATE_HISTORY_{name}"] for name in ("BACKEND", "PRIMARY", "SECONDARIES")]
+    assert places == ["multiple", "annotations", "prometheus"]
+    target = datasources()[settings["GF_UNIFIED_ALERTING_STATE_HISTORY_PROMETHEUS_TARGET_DATASOURCE_UID"]]
+    assert re.search(r"^      prometheusType: Prometheus\b", target, re.MULTILINE), "Grafana would write to /api/v1/push, which Prometheus doesn't have"
+    assert "GF_UNIFIED_ALERTING_STATE_HISTORY_PROMETHEUS_METRIC_NAME" not in settings and "max(GRAFANA_ALERTS{" in live.BANNER
+    # The rules: loaded by Prometheus, from where the container gets them, from the file the server gets
+    loaded = re.search(r"^rule_files: \[(\S+)\]$", (MODULE / "files/obs/prometheus.yml").read_text(encoding="utf-8"), re.MULTILINE).group(1)
+    name = re.search(rf"^      - \./(\S+):{re.escape(loaded)}:ro$", compose, re.MULTILINE).group(1)
+    main = (MODULE / "main.tf").read_text(encoding="utf-8")
+    assert re.search(rf'^    "{re.escape(name)}"\s+= file\("\$\{{path\.module\}}/files/obs/alerting/banner\.yaml"\)$', main, re.MULTILINE)
+
+
+def test_an_incident_starts_once():
+    # "None before" must look back exactly one evaluation: from now on, the rule would see itself and never start anything;
+    # from further back, a start would count at several evaluations
+    for rules in (live.BANNER, live.banner_rules(live.BANNER)):
+        assert re.search(r"^    interval: (\S+)$", rules, re.MULTILINE).group(1) == re.search(r"\] offset (\S+)\)", rules).group(1)
+
+
 # --- Where they go ---------------------------------------------------------------------------
 
 
@@ -211,6 +244,20 @@ def test_the_live_test_changes_only_times():
     assert live.NOTIFICATIONS["policies"][0]["routes"][0]["group_wait"] == "30s", "the original was changed"
 
 
+def test_the_live_test_changes_only_times_of_the_banner_s_rules():
+    short = live.banner_rules(live.BANNER)
+    assert short != live.BANNER
+    assert re.sub(r"\b\d+[smh]\b", "", short) == re.sub(r"\b\d+[smh]\b", "", live.BANNER)
+
+
+def test_the_made_up_alerts_show_every_level_and_every_alert(tmp_path):
+    assert {level for _, _, levels in live.BANNER_CASES for level in levels.values()} == {0, 1, 2}
+    assert {uid for _, alerts, _ in live.BANNER_CASES for uid, _, _ in alerts} == set(RULES)
+    # An alert's states as Grafana writes them: with its labels, and with a mark at its end
+    states = live.states_of("app-slow", "firing", [(1, 2)], 3)
+    assert states["values"] == "_ _ 1 1 stale _ _" and 'grafana_rule_uid="app-slow", banner="degraded"' in states["series"]
+
+
 def test_the_live_test_causes_every_alert():
     # A rule it doesn't cause would reach the servers untried: its query, its metric and its email never seen working
     caused = live.WITH_THE_DATABASE_UP | live.WITHOUT_THE_DATABASE | live.SOURCES
@@ -248,10 +295,17 @@ def test_the_live_test_prepares_every_file_its_containers_get(tmp_path, monkeypa
     assert "--web.enable-remote-write-receiver" in prometheus  # else nothing Alloy sends arrives, as on the server
     mounted = [c[i + 1].rsplit(":", 2)[0] for c in commands for i, part in enumerate(c) if part == "-v" and c[0] == "docker"]
     written = [path for path in mounted if path.startswith(str(tmp_path))]  # the others are the runner's own (/proc, /sys)
-    assert len(written) == 5 and all(Path(path).exists() for path in written), mounted
+    assert len(written) == 6 and all(Path(path).exists() for path in written), mounted
     for name in ("rules", "notifications"):
         assert json.loads((tmp_path / f"provisioning/alerting/{name}.yaml").read_text())["apiVersion"] == 1
     assert "${" not in (tmp_path / "provisioning/datasources/files.yaml").read_text()
+
+    # The made-up alerts go to the servers' rules, unchanged, with the servers' version of Prometheus
+    live.try_banner_cases(SimpleNamespace(folder=tmp_path, images=live.images()))
+    assert live.images()["prometheus"] in commands[-1] and commands[-1][-1] == "/cases/cases.yaml"
+    cases = json.loads((tmp_path / "cases/cases.yaml").read_text())
+    assert [(tmp_path / "cases" / name).read_text() for name in cases["rule_files"]] == [live.BANNER]
+    assert len(cases["tests"]) == len(live.BANNER_CASES)
 
 
 def test_the_live_test_uses_the_servers_prometheus_and_grafana():
