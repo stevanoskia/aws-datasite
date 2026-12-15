@@ -11,10 +11,9 @@
   <header>
     <a class="brand" href="/shop">datasite shop</a>
     <nav>
-      <a href="/shop">Search</a>
-      <a href="/shop/order">Order</a>
-      <a href="/shop/history">Order history</a>
-      <a href="/docs">API</a>
+      {% for address, name in [("/shop", "Search"), ("/shop/order", "Order"), ("/shop/history", "Order history"), ("/docs", "API")] %}
+      <a href="{{ address }}"{% if request.url.path == address %} aria-current="page"{% endif %}>{{ name }}</a>
+      {% endfor %}
     </nav>
   </header>
   <main>
