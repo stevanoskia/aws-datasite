@@ -125,7 +125,7 @@ function Get-WinEvent {
 
 
 def tunnel(fake: Path, session: str, events: str = "") -> tuple[int, str, list[str]]:
-    """Opens a tunnel with the stand-in; returns the exit code, what the terminal shows and the lines of the log."""
+    """Opens a tunnel with the stand-in; returns the exit code, what the terminal shows and the lines of the log, newest first."""
     script = str(fake / "scripts" / "tunnel.ps1").replace("'", "''")
     command = f"{WINDOWS_EVENTS % events}\n& '{script}' db -LocalPort {free_port()}\nexit $LASTEXITCODE"
     result = subprocess.run(
@@ -175,7 +175,7 @@ def test_any_other_status_is_refused_by_its_name_not_the_schedule(fake):
 
 def test_a_forcibly_closed_tunnel_is_logged_with_its_error(fake):
     code, out, log = tunnel(fake, "broken")
-    opened, broken = [entry(line) for line in log]
+    broken, opened = [entry(line) for line in log]
     assert opened[:2] == ("db", "OPENED")
     assert "test-session-1" in opened[2], "the session ID finds the same tunnel in CloudTrail"
     assert broken == ("db", "BROKEN", BREAK)
@@ -193,22 +193,53 @@ def test_a_refused_tunnel_is_logged_with_its_error(fake):
 
 def test_a_normal_end_is_not_logged_as_broken(fake):
     code, _, log = tunnel(fake, "ended")
-    assert [entry(line)[1] for line in log] == ["OPENED", "ENDED"]
-    assert "Exiting session" in log[1]
+    assert [entry(line)[1] for line in log] == ["ENDED", "OPENED"]
+    assert "Exiting session" in log[0]
     assert code == 0
 
 
 def test_a_standby_while_the_tunnel_was_open_is_noted(fake):
     # A dead tunnel shows its error only when something uses it: without the note, the time of the error misleads
     _, _, log = tunnel(fake, "broken", events="@(506, 2), @(507, 1)")
-    tunnel_name, what, text = entry(log[-1])
-    assert (tunnel_name, what) == ("db", "NOTE")
+    assert [entry(line)[1] for line in log] == ["BROKEN", "NOTE", "OPENED"], "the note belongs under its error"
+    text = entry(log[1])[2]
     assert re.search(r"standby \d\d:\d\d:\d\d-\d\d:\d\d:\d\d", text), text
 
 
 def test_a_standby_before_the_tunnel_is_not_noted(fake):
     _, _, log = tunnel(fake, "broken", events="@(506, 3600), @(507, 3000)")
-    assert [entry(line)[1] for line in log] == ["OPENED", "BROKEN"]
+    assert [entry(line)[1] for line in log] == ["BROKEN", "OPENED"]
+
+
+def test_the_newest_line_comes_first_and_the_older_ones_stay(fake):
+    (fake / "logs").mkdir()
+    (fake / "logs" / "tunnels.log").write_text("older line 2\nolder line 1\n", "utf-8")
+    _, _, log = tunnel(fake, "ended")
+    assert [entry(line)[1] for line in log[:2]] == ["ENDED", "OPENED"]
+    assert log[2:] == ["older line 2", "older line 1"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Linux doesn't lock files this way; the tunnels run on Windows")
+def test_tunnels_that_write_at_the_same_time_lose_no_line(fake):
+    # After a standby all open tunnels can break together, and each line rewrites the file
+    script = str(fake / "scripts" / "tunnel.ps1").replace("'", "''")
+    write = """
+        $tree = [System.Management.Automation.Language.Parser]::ParseFile('%s', [ref]$null, [ref]$null)
+        $function = $tree.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Write-TunnelLog' }, $true)
+        . ([scriptblock]::Create($function.Extent.Text))
+        $Target = '%s'; $logFile = '%s'
+        while ((Get-Date) -lt [datetime]'%s') { }
+        foreach ($i in 1..40) { Write-TunnelLog 'OPENED' "line $i"; Start-Sleep -Milliseconds 5 }
+    """
+    log = fake / "logs" / "tunnels.log"
+    together = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() + 5))
+    writers = [
+        subprocess.Popen(powershell("-Command", write % (script, name, str(log).replace("'", "''"), together)))
+        for name in ("app", "db", "grafana")
+    ]
+    assert [writer.wait(60) for writer in writers] == [0, 0, 0]
+    found = [(entry(line)[0], entry(line)[2]) for line in log.read_text("utf-8").splitlines()]
+    assert sorted(found) == sorted((name, f"line {i}") for name in ("app", "db", "grafana") for i in range(1, 41))
 
 
 def test_a_log_that_cannot_be_written_does_not_stop_the_tunnel(fake):
@@ -247,7 +278,7 @@ def test_ctrl_c_ends_the_session_and_is_logged_as_closed(fake):
     finally:
         process.kill()
     assert (fake / "session_ended").exists(), "the session was cut off instead of ended"
-    assert [entry(line)[1] for line in log.read_text("utf-8").splitlines()] == ["OPENED", "CLOSED"]
+    assert [entry(line)[1] for line in log.read_text("utf-8").splitlines()] == ["CLOSED", "OPENED"]
 
 
 def test_git_ignores_the_tunnel_log():

@@ -6,10 +6,11 @@ Opens an SSM tunnel to the app, the database or Grafana, and keeps it open until
     scripts\tunnel.ps1 grafana      Grafana on http://localhost:3000 (the monitoring server)
     scripts\tunnel.ps1 db -DryRun   only check and show what it would open
 
-logs\tunnels.log (stays on this computer) gets a line when a tunnel opens and when it ends, with the time and the reason:
+logs\tunnels.log (stays on this computer) gets a line when a tunnel opens and when it ends, with the time and the reason,
+newest first:
     OPENED   the tunnel is ready
-    BROKEN   the connection was lost; the text is the error. It shows only when something uses the tunnel, so a NOTE
-             follows if this computer was in standby meanwhile
+    BROKEN   the connection was lost; the text is the error. It shows only when something uses the tunnel, so the NOTE
+             under it says if this computer was in standby meanwhile
     CLOSED   Ctrl+C
     ENDED    ended without an error, such as after 60 minutes without traffic
     FAILED   it didn't open, such as from outside the company network
@@ -109,7 +110,8 @@ else {
 
 $logFile = Join-Path (Join-Path (Split-Path $PSScriptRoot) 'logs') 'tunnels.log'
 
-# Adds a line to the log. Several tunnels write to it, so a busy file is tried again; a log that can't be written stops nothing
+# Adds a line at the top of the log, so the file is rewritten. Several tunnels write to it: one at a time, and a busy file is tried
+# again, or they would overwrite each other's lines. A log that can't be written stops nothing
 function Write-TunnelLog {
     param([string]$What, [string]$Text)
     $time = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss zzz', [cultureinfo]::InvariantCulture)
@@ -117,7 +119,15 @@ function Write-TunnelLog {
     foreach ($try in 1..10) {
         try {
             [System.IO.Directory]::CreateDirectory((Split-Path $logFile)) | Out-Null
-            [System.IO.File]::AppendAllText($logFile, $line + [Environment]::NewLine)
+            # 'Read': others may read the file meanwhile (an editor), but not write it
+            $file = [System.IO.File]::Open($logFile, 'OpenOrCreate', 'ReadWrite', 'Read')
+            try {
+                $older = (New-Object System.IO.StreamReader($file)).ReadToEnd()
+                $bytes = [System.Text.Encoding]::UTF8.GetBytes($line + [Environment]::NewLine + $older)
+                $file.Position = 0
+                $file.Write($bytes, 0, $bytes.Length)
+            }
+            finally { $file.Dispose() }
             return
         }
         catch { [System.Threading.Thread]::Sleep(50) }
@@ -181,9 +191,10 @@ if (-not $openedAt) {
 }
 # The program answers 0 even when the connection was lost, so its message decides too
 $broken = $code -ne 0 -or $reason -match 'Cannot perform start session'
-Write-TunnelLog $(if ($broken) { 'BROKEN' } else { 'ENDED' }) $reason
+# The note is written first: newest first puts it under its error
 $standby = @(Get-StandbyTimes -Since $openedAt) -join ', '
 if ($standby) { Write-TunnelLog 'NOTE' "this computer was in standby $standby while the tunnel was open" }
+Write-TunnelLog $(if ($broken) { 'BROKEN' } else { 'ENDED' }) $reason
 if ($broken) {
     Write-Host "The tunnel broke; the error is in $logFile"
     exit $(if ($code) { $code } else { 5 })
