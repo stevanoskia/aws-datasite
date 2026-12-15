@@ -16,6 +16,10 @@ with a wrong password tries every few seconds and crosses it within a minute, th
 also fire
 [app-no-connection](app-no-connection.md) or [db-down](db-down.md), and this alarm names the cause.
 
+An upgrade of the database can come close: after the restart to 18.7, RDS refused the app 5 times within 6 seconds (`28000`, "no
+pg_hba.conf entry"), most likely until it had loaded its own configuration. That is one short of the alarm. If it fires right after an
+upgrade and goes back to OK by itself, this is the likely cause.
+
 ## Investigation steps
 1. Which login, from which address (single-line commands; they only read):
    ```powershell

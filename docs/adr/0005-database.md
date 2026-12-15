@@ -4,7 +4,7 @@
 The project needs PostgreSQL on the smallest practical RDS instance, private, and set up so that slow queries, plans and I/O can be investigated.
 
 ## Decision
-**RDS PostgreSQL 18.6 on `db.t4g.micro`** (2 burstable vCPU, 1 GB memory), one zone, 20 GB gp3, in the db tier without any route out.
+**RDS PostgreSQL 18.7 on `db.t4g.micro`** (2 burstable vCPU, 1 GB memory), one zone, 20 GB gp3, in the db tier without any route out.
 
 | Area | Choice | Reason |
 |---|---|---|
@@ -73,6 +73,9 @@ Code: [`modules/rds-postgres`](../../terraform/modules/rds-postgres/main.tf), [`
 - **Every reload of the settings,** each morning's start included, logs that RDS's own `unix_socket_permissions` needs a
   restart and that the configuration file "contains errors; unaffected changes were applied". Both come from RDS, not
   from this parameter group, and the other settings apply.
+- **Minor versions are upgraded by hand:** automatic upgrades are off, so security releases have to be followed and installed. The
+  version in the module, the PostgreSQL image of the test workflows and the migration image change in one commit. The database is away
+  for under a minute. An upgrade can't be undone in place: the way back is a snapshot taken before it, restored as a new instance.
 - **Cost (estimate):** about $0.20 per working day, plus about $3 per month for disk and the secret.
 
 ## Validation
@@ -106,6 +109,10 @@ In the account:
 - From 1 to 14 December, with `rds.force_autovacuum_logging_level` at its default, the log held no autovacuum line at all.
 - The evening reset: on 14 December `pg_stat_wal.stats_reset` and `pg_stat_statements_info.stats_reset` both read 11 December
   18:00:54 UTC, the second of the crash recovery in that evening's stop; the weekend and Monday's clean start kept them.
+- The upgrade from 18.6 to 18.7 (a security release), first on a restored copy, then on the database: each was away for about 47
+  seconds. The database shut down cleanly, without a crash recovery. The app answered 64 requests with 503 and reconnected by itself.
+  The rows written that morning before the upgrade match the app's log exactly (1,244 events, 263 orders, 263 payments, 212 reviews).
+  No alert fired, and the next plan showed no changes.
 
 ## Outcome and further improvements
 The database is private, encrypted and ready for the investigations. Recommended improvements: clients verify the server's certificate
