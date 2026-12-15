@@ -35,8 +35,8 @@ terraform/modules/**/.terraform.lock.hcl
 credentials*
 .aws/
 
-# --- Claude Code local settings ---
-.claude/settings.local.json
+# --- Claude Code: settings, agents and hooks stay local (they name AWS profiles) ---
+.claude/
 
 # --- Python ---
 __pycache__/
