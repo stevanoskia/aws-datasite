@@ -49,6 +49,9 @@ venv/
 .coverage
 htmlcov/
 
+# --- log of the SSM tunnels (scripts/tunnel.ps1): the errors hold internal addresses ---
+/logs/
+
 # --- load test / data outputs ---
 loadgen/results/
 *.csv.gz

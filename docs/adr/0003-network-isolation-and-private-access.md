@@ -31,7 +31,8 @@ network or VPN. The servers still need outbound access for updates, container im
   60 minutes, set in the Session Manager preferences (document `SSM-SessionManagerRunShell`, AWS default 20). [`scripts/tunnel.ps1`](../../scripts/tunnel.ps1) opens either one (`app` or `db`), after checking the login, the server, the
   database and the local port. A database taking its daily backup (15:00-15:30 UTC) is let through, since it accepts connections
   meanwhile; a stopped one is refused with the running hours, any other state by its name. It reads the profile names from environment
-  variables, so they stay out of the repository.
+  variables, so they stay out of the repository. It writes a line to `logs/tunnels.log` when a tunnel opens and when it ends, with the
+  time and the error message. The file stays on the laptop (git-ignored), because the messages hold internal addresses.
 
 The operator role and the Session Manager preferences are managed in `00-bootstrap`, which is applied only by hand, not in
 `10-network`, which the pipeline applies: so the pipeline doesn't manage the access path into the servers. They were created in
@@ -70,11 +71,14 @@ Prices are estimates for eu-north-1.
 - **"Own session" means the same role session.** AWS compares the session's owner tag with `aws:userid` (role ID and role session
   name). The AWS CLI renews the operator role's 1-hour credentials about 15 minutes before they expire, each time under a new role
   session name. After that, older sessions can't be resumed or ended from the command line; they end after 60 minutes without traffic.
+- **A tunnel doesn't survive the laptop's sleep, and it shows the error only when something uses it.** The time of the error alone
+  therefore misleads, so the log also notes the laptop's standby times while the tunnel was open (Windows System log). A tunnel whose
+  window was closed has no end line.
 - **The account's admin role is not bound by the address rule.** It stays as the emergency path.
 - **Only people with an AWS identity get in.** A colleague can't simply open the dashboards in a browser.
 
 ## Validation
-Offline module tests run in the pipeline before every plan. Checked against AWS on 2026-11-23, 2026-11-24, 2026-12-02, 2026-12-04 and 2026-12-07:
+Offline module tests run in the pipeline before every plan. Checked against AWS on 2026-11-23, 2026-11-24, 2026-12-02, 2026-12-04, 2026-12-07 and 2026-12-15:
 
 | Check | Result |
 |---|---|
@@ -88,6 +92,8 @@ Offline module tests run in the pipeline before every plan. Checked against AWS 
 | Resume, end and data stream of an own session, IAM policy simulator | Before the resume rule: all three allowed from an outside address. After: resume from outside `implicitDeny`; resume from the company address, end and data stream from both allowed |
 | A new session from another network (company VPN off) | Refused: `AccessDeniedException`, "no identity-based policy allows the ssm:StartSession action". CloudTrail records the refused `StartSession` with the operator role and an address outside the company list; a session from the company address a minute later was allowed |
 | An open tunnel while the laptop changes to another network | The tunnel ended ("connection was forcibly closed by the remote host") and was not resumed; DBeaver lost its connection |
+| Three tunnels open while the laptop slept for 5 minutes | Each failed on its next use, up to 21 minutes after the laptop woke up, with the same message; the program's exit code was 0. AWS still listed the sessions as connected |
+| The tunnel log, with a stand-in for the AWS CLI | A lost connection, a refused start, a normal end and Ctrl+C are each logged as such; Ctrl+C still lets the program end its session. 19 of 19 planted mistakes caught. The standby times read from the real Windows log match the sleep above |
 | Resuming an own open session by hand (`aws ssm resume-session`), same role session | From the company address: allowed. From a phone hotspot (company VPN off), 33 s later: `AccessDeniedException`, "no identity-based policy allows the ssm:ResumeSession action". Ending the same session from the hotspot: allowed. CloudTrail records all three with the operator role and the same role session |
 | Resuming a session opened under an earlier role session | Refused from the company address too: the owner check, not the address, decides |
 | Moving the operator role to `00-bootstrap` | Plans: `10-network` 0 to add, 0 to change, 0 to destroy, the 3 resources "no longer managed, but will not be destroyed"; `00-bootstrap` 3 to import, 3 to change (the `layer` tag on the role and the document; the role policy only marked sensitive, its value unchanged), 0 to destroy. Afterwards the role's trust, boundary, session length and policy and the document's content are byte-for-byte the same as before; only the tag reads `00-bootstrap`. Both stacks' next plans: no changes. Simulator results unchanged; a tunnel opened through the operator role |

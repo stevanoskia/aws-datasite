@@ -6,6 +6,15 @@ Opens an SSM tunnel to the app, the database or Grafana, and keeps it open until
     scripts\tunnel.ps1 grafana      Grafana on http://localhost:3000 (the monitoring server)
     scripts\tunnel.ps1 db -DryRun   only check and show what it would open
 
+logs\tunnels.log (stays on this computer) gets a line when a tunnel opens and when it ends, with the time and the reason:
+    OPENED   the tunnel is ready
+    BROKEN   the connection was lost; the text is the error. It shows only when something uses the tunnel, so a NOTE
+             follows if this computer was in standby meanwhile
+    CLOSED   Ctrl+C
+    ENDED    ended without an error, such as after 60 minutes without traffic
+    FAILED   it didn't open, such as from outside the company network
+A tunnel without an end line: its window was closed, or the computer was switched off.
+
 Needs two environment variables with AWS profile names (they are private, so they are not in this file):
     DATASITE_ADMIN_PROFILE    your login: looks up the server and the database
     DATASITE_TUNNEL_PROFILE   the operator role: opens the session (only from the company network)
@@ -98,6 +107,40 @@ else {
     $where = "PostgreSQL: localhost:$LocalPort  (PGHOST=localhost, PGPORT=$LocalPort, PGSSLMODE=require)"
 }
 
+$logFile = Join-Path (Join-Path (Split-Path $PSScriptRoot) 'logs') 'tunnels.log'
+
+# Adds a line to the log. Several tunnels write to it, so a busy file is tried again; a log that can't be written stops nothing
+function Write-TunnelLog {
+    param([string]$What, [string]$Text)
+    $time = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss zzz', [cultureinfo]::InvariantCulture)
+    $line = '{0}  {1,-7}  {2,-6}  {3}' -f $time, $Target, $What, $Text
+    foreach ($try in 1..10) {
+        try {
+            [System.IO.Directory]::CreateDirectory((Split-Path $logFile)) | Out-Null
+            [System.IO.File]::AppendAllText($logFile, $line + [Environment]::NewLine)
+            return
+        }
+        catch { [System.Threading.Thread]::Sleep(50) }
+    }
+    Write-Host "The tunnel log could not be written: $logFile"
+}
+
+# When this computer was in standby since a moment, from the Windows System log: 506 = standby begins, 507 = it ends
+function Get-StandbyTimes {
+    param([datetime]$Since)
+    if (-not (Get-Command Get-WinEvent -ErrorAction SilentlyContinue)) { return }
+    $filter = @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 506, 507; StartTime = $Since }
+    $begin = $null
+    foreach ($entry in (Get-WinEvent -FilterHashtable $filter -ErrorAction SilentlyContinue | Sort-Object TimeCreated)) {
+        if ($entry.Id -eq 506) { $begin = $entry.TimeCreated }
+        elseif ($begin) {
+            '{0:HH\:mm\:ss}-{1:HH\:mm\:ss}' -f $begin, $entry.TimeCreated
+            $begin = $null
+        }
+    }
+    if ($begin) { 'since {0:HH\:mm\:ss}' -f $begin }
+}
+
 if ($DryRun) {
     Write-Host "Checks passed. It would open $where"
     Write-Host "through the $serverText, with the profile in DATASITE_TUNNEL_PROFILE."
@@ -105,5 +148,44 @@ if ($DryRun) {
 }
 Write-Host "Opening $where"
 Write-Host 'Keep this window open; Ctrl+C closes the tunnel. It also closes after 60 minutes without traffic.'
-& aws @session --profile $tunnelProfile --region $region
-exit $LASTEXITCODE
+
+# Shows what the program prints and keeps the last lines that aren't its usual ones: they say why a tunnel ended
+$usual = '^\s*$|^Starting session with SessionId|opened for sessionId|^Waiting for connections|^Connection accepted'
+$ErrorActionPreference = 'Continue' # 'Stop' would end the script at the program's first error line, before it is logged
+$openedAt = $null
+$reasons = @()
+$finished = $false
+try {
+    & aws @session --profile $tunnelProfile --region $region 2>&1 | ForEach-Object {
+        # An empty line of the error output would otherwise become the name of PowerShell's error type
+        $line = if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" }
+        Write-Host $line
+        if ($line -match 'opened for sessionId (\S+?)\.?$') {
+            $openedAt = Get-Date
+            Write-TunnelLog 'OPENED' "localhost:$LocalPort, session $($Matches[1])"
+        }
+        elseif ($line -notmatch $usual) { $reasons = @($reasons + $line.Trim() | Select-Object -Last 3) }
+    }
+    $code = $LASTEXITCODE
+    $finished = $true
+}
+finally {
+    # Ctrl+C skips the rest of the script, but not this block
+    if (-not $finished) { Write-TunnelLog 'CLOSED' 'Ctrl+C' }
+}
+
+$reason = if ($reasons) { $reasons -join ' / ' } else { "no message, exit code $code" }
+if (-not $openedAt) {
+    Write-TunnelLog 'FAILED' $reason
+    exit $(if ($code) { $code } else { 5 })
+}
+# The program answers 0 even when the connection was lost, so its message decides too
+$broken = $code -ne 0 -or $reason -match 'Cannot perform start session'
+Write-TunnelLog $(if ($broken) { 'BROKEN' } else { 'ENDED' }) $reason
+$standby = @(Get-StandbyTimes -Since $openedAt) -join ', '
+if ($standby) { Write-TunnelLog 'NOTE' "this computer was in standby $standby while the tunnel was open" }
+if ($broken) {
+    Write-Host "The tunnel broke; the error is in $logFile"
+    exit $(if ($code) { $code } else { 5 })
+}
+exit 0
