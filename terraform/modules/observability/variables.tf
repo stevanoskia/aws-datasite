@@ -89,6 +89,16 @@ variable "obs_log_retention_days" {
   default     = 14
 }
 
+variable "db_resource_id" {
+  description = "Resource ID of the database (db-...), by which Performance Insights knows it. A recreated database gets a new one"
+  type        = string
+
+  validation {
+    condition     = can(regex("^db-[A-Z0-9]+$", var.db_resource_id))
+    error_message = "Give the resource ID (db- and capital letters and digits), not the database's name: Grafana's right is limited to it, so a pattern such as * would open every database."
+  }
+}
+
 variable "grafana_log_groups" {
   description = "CloudWatch log groups whose lines Grafana may read: exactly those its dashboards search"
   type        = list(string)

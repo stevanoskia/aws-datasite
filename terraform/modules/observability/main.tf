@@ -3,7 +3,8 @@
 #   app server: Alloy ──scrapes──> app /metrics (localhost) and the server itself (CPU, memory, disk, network)
 #               Alloy, k6 ──remote write :9090──> monitoring server: Prometheus <── Grafana (localhost:3000, through the tunnel only)
 #   monitoring server: Prometheus ──scrapes──> postgres_exporter (same server) ──5432, TLS──> database (login shop_monitor)
-#                      Grafana ──reads──> CloudWatch (the database instance's metrics, the app's log, the database's log)
+#                      Grafana ──reads──> CloudWatch (the database instance's metrics, the app's log, the database's log),
+#                                         and through it Performance Insights (the instance's swap traffic and processor time)
 #
 # Nothing on the monitoring server accepts a connection except Prometheus' port, and only from the app server's
 # security group. Grafana listens on the server's localhost: the SSM tunnel (operator role, company address) is its door.
@@ -59,7 +60,7 @@ locals {
     "grafana/dashboards/service.json"             = file("${path.module}/files/obs/grafana/service.json")
     "grafana/dashboards/host.json"                = file("${path.module}/files/obs/grafana/host.json")
     "grafana/dashboards/loadtest.json"            = file("${path.module}/files/obs/grafana/loadtest.json")
-    "grafana/dashboards/database.json"            = file("${path.module}/files/obs/grafana/database.json")
+    "grafana/dashboards/database.json"            = templatefile("${path.module}/files/obs/grafana/database.json", { db_resource_id = var.db_resource_id })
     "grafana/dashboards/dblog.json"               = file("${path.module}/files/obs/grafana/dblog.json")
     "grafana/dashboards/errors.json"              = file("${path.module}/files/obs/grafana/errors.json")
     # Written as JSON, which every test can read, and shipped as YAML, which it also is: Grafana reads its notification
@@ -226,7 +227,8 @@ resource "aws_iam_role_policy" "read_db_address" {
   })
 }
 
-# Grafana reads CloudWatch with this server's role: metrics, and the lines of the given log groups only
+# Grafana reads CloudWatch with this server's role: metrics, Performance Insights of the given database only, and the
+# lines of the given log groups only
 resource "aws_iam_role_policy" "grafana_cloudwatch" {
   name = "grafana-read-cloudwatch"
   role = module.host.role_name
@@ -239,6 +241,13 @@ resource "aws_iam_role_policy" "grafana_cloudwatch" {
         Effect   = "Allow"
         Action   = ["cloudwatch:GetMetricData", "cloudwatch:ListMetrics"]
         Resource = "*" # these actions can't be limited to a namespace or an instance
+      },
+      {
+        # CloudWatch asks Performance Insights with the caller's rights (metric math function DB_PERF_INSIGHTS)
+        Sid      = "ReadThisDatabasesOperatingSystem"
+        Effect   = "Allow"
+        Action   = ["pi:GetResourceMetrics"]
+        Resource = ["arn:aws:pi:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:metrics/rds/${var.db_resource_id}"]
       },
       {
         Sid    = "ReadTheseLogGroups"

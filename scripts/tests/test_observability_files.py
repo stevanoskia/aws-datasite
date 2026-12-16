@@ -220,7 +220,7 @@ RDS_METRICS = {
 def test_cloudwatch_metrics_are_those_of_the_database_instance():
     main = (ROOT / "terraform/modules/rds-postgres/main.tf").read_text(encoding="utf-8")
     assert 'identifier  = "${var.name_prefix}-db"' in main
-    metrics = [query for query in queries("cloudwatch") if query[2]["queryMode"] == "Metrics"]
+    metrics = [query for query in queries("cloudwatch") if query[2]["queryMode"] == "Metrics" and query[2]["metricEditorMode"] == 0]
     assert metrics, "no dashboard shows the database instance"
     for name, title, target in metrics:
         where = f"{name}, {title}"
@@ -229,6 +229,25 @@ def test_cloudwatch_metrics_are_those_of_the_database_instance():
         assert target["metricName"] in RDS_METRICS, f"{where}: RDS has no metric {target['metricName']}"
         assert target["statistic"] in ("Average", "Minimum", "Maximum", "Sum"), where
         assert int(target["period"]) >= 60, f"{where}: RDS reports once a minute at most"
+
+
+# What Performance Insights measures in the instance's operating system (aws pi list-available-resource-metrics)
+OS_METRICS = {"os.swap.in", "os.swap.out"} | {f"os.cpuUtilization.{use}" for use in ("wait", "system", "user", "nice", "steal", "irq", "idle", "total")}
+
+
+def test_operating_system_metrics_are_asked_for_the_database_that_terraform_finds():
+    # CloudWatch takes these from Performance Insights, with an expression; its editor mode is 1 ("code")
+    expressions = [query for query in queries("cloudwatch") if query[2]["queryMode"] == "Metrics" and query[2]["metricEditorMode"] == 1]
+    assert {"os.swap.in", "os.swap.out", "os.cpuUtilization.wait"} <= {t["expression"].split("'")[-2].removesuffix(".avg") for _, _, t in expressions}
+    for name, title, target in expressions:
+        where = f"{name}, {title}"
+        # The ID changes with a recreated database: never written here, the module fills it in
+        asked = re.fullmatch(r"DB_PERF_INSIGHTS\('RDS', '\$\{db_resource_id\}', '(os\.[A-Za-z.]+)\.avg'\)", target["expression"])
+        assert asked, f"{where}: {target['expression']}"
+        assert asked.group(1) in OS_METRICS, f"{where}: Performance Insights has no metric {asked.group(1)}"
+        assert target["metricQueryType"] == 0 and target["region"] == "default" and target["statistic"], where
+        # The function refuses every other length; "auto" would take 900 for a week
+        assert target["period"] in ("60", "300", "3600", "86400"), f"{where}: period {target['period']!r}"
 
 
 def test_a_dashboard_that_queries_cloudwatch_does_not_refresh_all_day():
@@ -249,6 +268,18 @@ def test_every_changed_document_gets_a_new_association():
     association = main.split('resource "aws_ssm_association" "stack" {', 1)[1].split("\n}\n", 1)[0]
     assert "wait_for_success_timeout_seconds" in association
     assert re.search(r"replace_triggered_by = \[aws_ssm_document\.stack\[each\.key\]\.content\]", association)
+
+
+def test_panels_of_a_dashboard_do_not_cover_each_other():
+    for name, dashboard in DASHBOARDS.items():
+        assert len({panel["id"] for panel in dashboard["panels"]}) == len(dashboard["panels"]), f"{name}: a panel's ID is used twice"
+        taken = {}
+        for panel in dashboard["panels"]:
+            place = panel["gridPos"]
+            assert place["x"] + place["w"] <= 24, f"{name}: {panel['title']} is wider than the page"
+            for cell in ((x, y) for x in range(place["x"], place["x"] + place["w"]) for y in range(place["y"], place["y"] + place["h"])):
+                assert cell not in taken, f"{name}: {panel['title']} covers {taken[cell]}"
+                taken[cell] = panel["title"]
 
 
 def test_every_dashboard_file_reaches_the_server():

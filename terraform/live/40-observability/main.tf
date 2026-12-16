@@ -2,7 +2,8 @@
 #
 #   data.network    reads the outputs of 10-network (subnet, app security group)
 #   data.app        reads the outputs of 30-app (the app server)
-#   data.db         the database's security group (20-data), found by its name: the exporter gets a way in
+#   data.db         the database's security group and the database itself (20-data), found by their names: the exporter
+#                   gets a way in, and Grafana asks Performance Insights for the database by its resource ID
 #   module.obs      monitoring server (Prometheus, the database exporter, and Grafana, which also reads CloudWatch and
 #                   mails its alerts through the topic of 00-bootstrap) and,
 #                   on the app server, the collector (Alloy) and the background traffic (k6 with loadgen/: a change there
@@ -37,6 +38,12 @@ data "aws_security_group" "db" {
   vpc_id = data.terraform_remote_state.network.outputs.vpc_id
 }
 
+# For its resource ID, which a recreated database gets anew: the next plan of this stack then changes the dashboard and
+# Grafana's right
+data "aws_db_instance" "db" {
+  db_instance_identifier = "${var.project}-db"
+}
+
 # The boundary is created by 00-bootstrap; every role this stack creates must carry it
 data "aws_iam_policy" "boundary" {
   name = "${var.project}-boundary"
@@ -54,6 +61,7 @@ module "obs" {
   agents_log_group         = "/datasite/agents" # made by 30-app, which owns the app server's rights
   db_security_group_id     = data.aws_security_group.db.id
   db_address_parameter     = "/datasite/db/address" # made by 20-data
+  db_resource_id           = data.aws_db_instance.db.resource_id
   permissions_boundary_arn = data.aws_iam_policy.boundary.arn
 
   # What the dashboards search: the app's log (made by 30-app) and the database's (made by 20-data)

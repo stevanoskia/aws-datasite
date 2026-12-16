@@ -36,6 +36,7 @@ variables {
   agents_log_group         = "/test/agents"
   db_security_group_id     = "sg-0db00000000000000"
   db_address_parameter     = "/test/db/address"
+  db_resource_id           = "db-TEST0000000000000000000000"
   grafana_log_groups       = ["/test/app", "/test/database"]
   alerts_topic_name        = "test-alerts"
   # The real traffic files, so that the document test below covers them too
@@ -159,11 +160,51 @@ run "grafana_reads_lines_of_the_given_log_groups_only" {
     # Named actions only, and none that changes anything (StopQuery ends a search that Grafana started)
     condition = alltrue(flatten([
       for statement in jsondecode(aws_iam_role_policy.grafana_cloudwatch.policy).Statement : [
-        for action in statement.Action : can(regex("^(cloudwatch:(Get|List)[A-Za-z]+|logs:(Get|Describe)[A-Za-z]+|logs:(Start|Stop)Query)$", action))
+        for action in statement.Action : can(regex("^(cloudwatch:(Get|List)[A-Za-z]+|pi:GetResourceMetrics|logs:(Get|Describe)[A-Za-z]+|logs:(Start|Stop)Query)$", action))
       ]
     ]))
     error_message = "Grafana only reads CloudWatch."
   }
+}
+
+run "grafana_reads_the_operating_system_s_figures_of_this_database_only" {
+  assert {
+    # pi:GetResourceMetrics also returns the load by statement, with the statement's text: no other database's
+    condition = flatten([
+      for statement in jsondecode(aws_iam_role_policy.grafana_cloudwatch.policy).Statement : statement.Resource
+      if anytrue([for action in statement.Action : startswith(action, "pi:")])
+    ]) == ["arn:aws:pi:eu-north-1:123456789012:metrics/rds/db-TEST0000000000000000000000"]
+    error_message = "Grafana may ask Performance Insights about the given database, and no other."
+  }
+
+  assert {
+    condition = (
+      strcontains(local.obs_files["grafana/dashboards/database.json"], "DB_PERF_INSIGHTS('RDS', 'db-TEST0000000000000000000000', 'os.swap.in.avg')")
+      && !strcontains(local.obs_files["grafana/dashboards/database.json"], "db_resource_id")
+      && can(jsondecode(local.obs_files["grafana/dashboards/database.json"]))
+    )
+    error_message = "The Database dashboard must ask for the database whose ID the module got."
+  }
+}
+
+run "rejects_a_pattern_as_database" {
+  command = plan
+
+  variables {
+    db_resource_id = "*"
+  }
+
+  expect_failures = [var.db_resource_id]
+}
+
+run "rejects_the_database_s_name_instead_of_its_id" {
+  command = plan
+
+  variables {
+    db_resource_id = "test-db" # CloudWatch answers "not authorized for this account", which points to the wrong cause
+  }
+
+  expect_failures = [var.db_resource_id]
 }
 
 run "grafana_may_only_send_to_the_alerts_topic" {

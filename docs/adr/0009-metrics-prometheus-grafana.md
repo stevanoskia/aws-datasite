@@ -87,8 +87,8 @@ possible causes are on one page, on one time axis:
 - **Credentials:** no key. Grafana takes the monitoring server's role. The server gives its credentials only to the host's own
   network (hop limit 1, [ADR-0004](0004-servers-and-automatic-stop.md)), so Grafana runs in that network, listens on
   `127.0.0.1` only and reaches Prometheus by its localhost port. Prometheus and the exporter stay in the compose project's network.
-- **Rights** (policy `grafana-read-cloudwatch`): read metrics; search the app's log group and the PostgreSQL log group, and
-  no other. A group name with a pattern is refused by the module.
+- **Rights** (policy `grafana-read-cloudwatch`): read metrics; ask Performance Insights about this database, and no other; search
+  the app's log group and the PostgreSQL log group, and no other. A pattern as group name or as database is refused by the module.
 - ***Errors***, from the effect to the cause: the app's error answers by kind and route; on the same time axis the database's
   reachability, the app's failed connection attempts and its pool, the instance's free memory, swap, disk burst and reads, and the
   statements the database stopped and the logins it refused; then the failed requests, and everything the app wrote about the
@@ -96,7 +96,14 @@ possible causes are on one page, on one time axis:
 - ***Database log***: warnings and errors by code, slow statements by name (count, duration) and with their plans, stopped
   statements, logins by program, refused logins. The searches take the lines apart by the database's `log_line_prefix`
   ([ADR-0005](0005-database.md)).
-- ***Database*** also shows the instance: CPU, credits, memory and swap, disk burst, reads and writes, queue, free storage.
+- ***Database*** also shows the instance: CPU, credits, memory and swap, swap traffic, what the processors do, disk burst, reads
+  and writes, queue, free storage.
+- **Swap traffic and processor time** come from Performance Insights, which measures inside the instance's operating system.
+  CloudWatch's own metrics show how much memory is swapped out, not how much moves, and its CPU figure leaves out the time spent
+  waiting for the disk: in one minute of a load test it was 31 %, while the processors waited 73 % of the time. CloudWatch
+  passes the question on (metric math function `DB_PERF_INSIGHTS`), with the rights of the one who asks, so Grafana needs no
+  further data source. The function wants the database's resource ID: Terraform finds the database by its name and fills the ID into the dashboard
+  and into the right.
 - **Every search names one log group.** Grafana tells groups apart by their ARN, the files contain only names (an ARN holds the
   account's number), and of several groups without an ARN it keeps one.
 - **Read only when somebody looks:** *Errors* and *Database log* open with 3 hours and don't refresh by themselves; *Database*
@@ -120,6 +127,8 @@ Code: [`modules/observability`](../../terraform/modules/observability/main.tf), 
 | Exporter started without its password, retrying | One step less | Without its password file the exporter stops at once; `install.sh` then fails the apply | A compose profile waits for the login instead |
 | A fixed pause in Terraform after the read rights are made (`time_sleep`) | Nothing changes on the server | A guess: too short and the apply still fails, too long and every apply waits; another provider | The script asks again only when it is refused, and stops as soon as the right works |
 | YACE, a container that copies CloudWatch metrics into Prometheus | One query language and one store for all metrics; kept 30 days with the rest | One more container with the role's credentials; it reads every metric every few minutes, watched or not; metrics only, the logs would still need Grafana's CloudWatch source | One source covers metrics and logs, and is asked only when a dashboard is open |
+| RDS Enhanced Monitoring for swap traffic and processor time | Every value of the operating system, also per process | Arrives as log lines: every panel a paid search instead of a metric; one more role, and a change of the database instance | Performance Insights already has these values, at no extra setup |
+| Database Insights, advanced mode | Publishes the same values as CloudWatch metrics, kept for months | A paid mode | The free mode answers the same question for 7 days |
 | Hop limit 2 for the monitoring server | Grafana could stay in the compose network | The role's credentials become readable for every container, also Prometheus and the exporter | Only the container that needs the role gets it |
 | An access key for Grafana's CloudWatch source | Works from any network | A static key to store and rotate | The server already has a role |
 | Every failed read asked again | Covers short outages too | A missing secret value or a key that can't decrypt would wait a minute before it is reported; the AWS CLI already retries throttling and server errors | Only a refusal can be a right on its way |
@@ -135,9 +144,13 @@ Code: [`modules/observability`](../../terraform/modules/observability/main.tf), 
 - **Grafana can use everything the monitoring server's role may do:** besides the CloudWatch rights, that is reading the exporter's
   database password (statistics only, no table data) and the SSM agent's rights. Whoever opens the tunnel may open a session on
   that server anyway; new is that a flaw in Grafana or in one of its plugins would reach this far too.
-- **CloudWatch's prices:** reading metrics costs $0.01 per 1,000 (*Database* asks for 12 at every refresh, *Errors* for 5); log
+- **CloudWatch's prices:** reading metrics costs $0.01 per 1,000 (*Database* asks for 18 at every refresh, *Errors* for 5); log
   searches cost by the data they read, which at 3 hours is a few MB. No metric is copied, so CloudWatch's own retention
   applies, and Prometheus rules can't use these metrics.
+- **Performance Insights' limits:** 7 days back, and at most 1,440 values per question: one a minute, so these two panels show the
+  newest 24 hours of a longer range. Prometheus rules can't use the values. The right also returns the database's load by
+  statement, with the statement's text, which the exporter's login sees too.
+- **A recreated database has a new resource ID:** the two panels say "not authorized" until this stack is applied once more.
 - **The exporter:** the monitoring server is a second client of the database on 5432. Its login sees every session's statement
   text (`pg_monitor`), but no table data; root on the monitoring server can read its password. Every scrape is a login (TLS,
   SCRAM) and a few catalogue queries: 120 logins an hour, each logged by the database (log lines: [ADR-0005](0005-database.md)).
@@ -203,6 +216,19 @@ Code: [`modules/observability`](../../terraform/modules/observability/main.tf), 
   Prometheus panels without an error, with the role's credentials.
 - Found there: the server runs version 12.11.5 of the CloudWatch plugin, the image holds 12.11.3. An earlier automatic update had
   put the newer copy into Grafana's volume, where it stays; a new server starts with the image's version.
+- Swap traffic and processor time, with a read-only login: `DB_PERF_INSIGHTS` gave the same values as Performance Insights itself,
+  minute by minute, for a load test. CloudTrail shows CloudWatch asking Performance Insights as the caller's role, one call per value
+  asked for. All 18 questions of the *Database* dashboard, built from the file as the plugin builds them, returned data. Over a week
+  the function answered with the newest 24 hours at 60 s; it refuses 900 s, which Grafana's automatic period would choose.
+- The unit of the swap traffic (AWS writes only "KB"), from the instance's `SwapUsage`: in three minutes in which memory almost only
+  moved out, the swap in use grew by 56 times the net figure, close to the 60 seconds of a minute. So it is KB per second.
+- The normal and bad values in the two panels' descriptions are measured: 4 hours of one day, with load tests in it.
+- The plugin's source, in both versions (12.11.3, 12.11.5): it passes such an expression, its period and its label on unchanged.
+- The right, in the IAM simulator with the permissions boundary: this database allowed; another database, and another action of
+  Performance Insights, denied.
+- Offline: module tests (the right names the given database only, the dashboard gets its ID, a pattern or the database's name is
+  refused) and file tests (only metrics that exist, no ID in the file, only periods the function takes, no panel over another
+  one). 25 planted mistakes, all caught.
 - First apply: 16 of 17 created. The monitoring server's association succeeded after 2.5 minutes. The app server's association
   failed within a second with AccessDenied, before anything reached the server (the agent log has no trace of it, and the
   command was sent by the SSM service like the successful one). Started once more by hand with `start-associations-once`,

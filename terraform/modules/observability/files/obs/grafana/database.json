@@ -627,6 +627,187 @@
       }
     },
     {
+      "id": 17,
+      "type": "timeseries",
+      "title": "Swap traffic: memory moved to and from the disk",
+      "description": "Per second. Normally below 0.02 MB/s. At 1 to 5 MB/s in both directions the server has too little memory: it keeps moving the same memory out and back, and every statement waits. At most the last 24 hours are shown.",
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "cloudwatch"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 30,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "KBs",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryMode": "Metrics",
+          "metricQueryType": 0,
+          "metricEditorMode": 1,
+          "id": "",
+          "region": "default",
+          "namespace": "",
+          "metricName": "",
+          "dimensions": {},
+          "matchExact": true,
+          "statistic": "Average",
+          "period": "60",
+          "expression": "DB_PERF_INSIGHTS('RDS', '${db_resource_id}', 'os.swap.in.avg')",
+          "sqlExpression": "",
+          "label": "read back"
+        },
+        {
+          "refId": "B",
+          "queryMode": "Metrics",
+          "metricQueryType": 0,
+          "metricEditorMode": 1,
+          "id": "",
+          "region": "default",
+          "namespace": "",
+          "metricName": "",
+          "dimensions": {},
+          "matchExact": true,
+          "statistic": "Average",
+          "period": "60",
+          "expression": "DB_PERF_INSIGHTS('RDS', '${db_resource_id}', 'os.swap.out.avg')",
+          "sqlExpression": "",
+          "label": "moved out"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 18,
+      "type": "timeseries",
+      "title": "What the processors do",
+      "description": "Waiting for disk: normally below 2 %. At 60 to 70 % hardly any work gets done, although \"CPU busy\" shows only about 30 %. Taken by AWS: time that other virtual machines got, normally below 3 %. At most the last 24 hours are shown.",
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "cloudwatch"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 30,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10
+          },
+          "min": 0,
+          "max": 100
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryMode": "Metrics",
+          "metricQueryType": 0,
+          "metricEditorMode": 1,
+          "id": "",
+          "region": "default",
+          "namespace": "",
+          "metricName": "",
+          "dimensions": {},
+          "matchExact": true,
+          "statistic": "Average",
+          "period": "60",
+          "expression": "DB_PERF_INSIGHTS('RDS', '${db_resource_id}', 'os.cpuUtilization.wait.avg')",
+          "sqlExpression": "",
+          "label": "waiting for disk"
+        },
+        {
+          "refId": "B",
+          "queryMode": "Metrics",
+          "metricQueryType": 0,
+          "metricEditorMode": 1,
+          "id": "",
+          "region": "default",
+          "namespace": "",
+          "metricName": "",
+          "dimensions": {},
+          "matchExact": true,
+          "statistic": "Average",
+          "period": "60",
+          "expression": "DB_PERF_INSIGHTS('RDS', '${db_resource_id}', 'os.cpuUtilization.user.avg')",
+          "sqlExpression": "",
+          "label": "programs"
+        },
+        {
+          "refId": "C",
+          "queryMode": "Metrics",
+          "metricQueryType": 0,
+          "metricEditorMode": 1,
+          "id": "",
+          "region": "default",
+          "namespace": "",
+          "metricName": "",
+          "dimensions": {},
+          "matchExact": true,
+          "statistic": "Average",
+          "period": "60",
+          "expression": "DB_PERF_INSIGHTS('RDS', '${db_resource_id}', 'os.cpuUtilization.system.avg')",
+          "sqlExpression": "",
+          "label": "operating system"
+        },
+        {
+          "refId": "D",
+          "queryMode": "Metrics",
+          "metricQueryType": 0,
+          "metricEditorMode": 1,
+          "id": "",
+          "region": "default",
+          "namespace": "",
+          "metricName": "",
+          "dimensions": {},
+          "matchExact": true,
+          "statistic": "Average",
+          "period": "60",
+          "expression": "DB_PERF_INSIGHTS('RDS', '${db_resource_id}', 'os.cpuUtilization.steal.avg')",
+          "sqlExpression": "",
+          "label": "taken by AWS"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
       "id": 13,
       "type": "timeseries",
       "title": "Disk burst left",
@@ -637,7 +818,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 30,
+        "y": 38,
         "w": 12,
         "h": 8
       },
@@ -715,7 +896,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 30,
+        "y": 38,
         "w": 12,
         "h": 8
       },
@@ -792,7 +973,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 38,
+        "y": 46,
         "w": 12,
         "h": 8
       },
@@ -850,7 +1031,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 38,
+        "y": 46,
         "w": 12,
         "h": 8
       },
