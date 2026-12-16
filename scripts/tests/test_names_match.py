@@ -107,6 +107,14 @@ def test_every_database_alert_has_the_runbook_its_email_links():
     assert url.endswith("/aws-datasite/blob/main/docs/runbooks")
 
 
+def test_a_migration_pauses_the_traffic_that_40_observability_starts():
+    # A wrong name fails nowhere: the migration would just run next to the traffic
+    module = ROOT / "terraform/modules/observability"
+    project = value("terraform/live/30-app/main.tf", "agents_project")
+    assert f'PROJECT       = "{project}"' in (module / "main.tf").read_text(encoding="utf-8")
+    assert re.search(r"^  traffic:$", (module / "files/app/compose.yaml").read_text(encoding="utf-8"), re.MULTILINE)
+
+
 def test_no_ssm_name_is_reserved_by_aws():
     for name in (PREFIX, PARAMETER.lstrip("/"), PROMETHEUS.lstrip("/")):
         assert not re.match(r"(aws|amazon|amzn|ssm)", name, re.IGNORECASE), name

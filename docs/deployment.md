@@ -83,6 +83,15 @@ aws ssm list-command-invocations --command-id <command ID> --details --query "Co
 **Migrations** are numbered files in [`db/migrations`](../db/migrations). A file that was applied must never change: a fix is a new file.
 When a push adds one, the app workflow waits for an approval in `production`, takes a snapshot (`aws-datasite-db-before-<commit>-<run>`, the
 newest two are kept), then migrates as `shop_migrate`. Each file runs in one transaction, so a failed file leaves nothing behind.
+The background traffic pauses meanwhile and starts again afterwards, also after a failure.
+
+**An index on a table in use** is built with `create index concurrently`, which doesn't stop the shop's writes but refuses to run in a
+transaction. Such a file starts with the line `-- no transaction`. It removes the index first (`drop index concurrently if exists`),
+because a failed build leaves an unusable one behind; so it can simply run again. Example:
+[`0008`](../db/migrations/0008_order_history_index.sql).
+
+**When a push changes the server's scripts as well as a migration,** approve the `infra` run first and the migration after it has
+finished. Otherwise the migration still runs with the old script.
 
 **Changes that create roles** (like `0005`, `0006` and `0007`) need the administrator: run them through the tunnel with
 `bash db/migrate.sh` as `dbadmin` before the push that needs them, or before approving its migration (the migration login can't create
@@ -92,7 +101,7 @@ roles: its transaction fails and leaves nothing behind).
 
 | Situation | Way back |
 |---|---|
-| The migration failed | Nothing to undo (one transaction). Fix it in a new file and push |
+| The migration failed | Nothing to undo. If the cause was outside (the database was away, a transaction was left open), run the app workflow by hand with **migrate**. If it was the file, correct that file and push: it doesn't count as applied |
 | It worked, but the change is wrong | A new migration that reverses it |
 | Data was lost (a dropped column or table) | Restore the snapshot taken before it as a new database instance, then switch the app to it |
 | Anything else | Point-in-time restore within the backup retention (1 day) |

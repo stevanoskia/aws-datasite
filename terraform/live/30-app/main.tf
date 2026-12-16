@@ -66,6 +66,7 @@ module "deploy" {
   app_secret_name              = module.db_secret.name
   migrate_secret_name          = module.migrate_secret.name
   log_group_name               = module.app_logs.name
+  agents_project               = "datasite-agents" # started by 40-observability
 }
 
 # The app's own output: kept as long as the project runs

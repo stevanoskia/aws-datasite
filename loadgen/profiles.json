@@ -8,7 +8,7 @@
   "endpoints": {
     "customer": { "kind": "read", "cost": "cheap", "reads": "customers by primary key" },
     "customer_by_email": { "kind": "read", "cost": "scan", "reads": "all customers (43 MB): no index on lower(email)" },
-    "order_history": { "kind": "read", "cost": "scan", "reads": "all orders (403 MB): no index on customer_id" },
+    "order_history": { "kind": "read", "cost": "cheap", "reads": "the customer's newest orders, through the index on customer_id and created_at" },
     "orders_delivered": { "kind": "read", "cost": "scan", "reads": "all orders (403 MB): sorted by created_at, so the scan can't stop at the first 20" },
     "orders_by_status": { "kind": "read", "cost": "scan", "reads": "most of orders for a rare status" },
     "order_detail": { "kind": "read", "cost": "scan", "reads": "order and lines by key, all payments (372 MB): no index on order_id" },

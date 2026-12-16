@@ -21,7 +21,7 @@ push to main ─► test ─► build (ARM) ─► new migrations? ──no─�
 | Registry | ECR, tags can't be replaced, scanned on push, newest 20 images kept | [`modules/app-deploy`](../../terraform/modules/app-deploy/main.tf) |
 | Server scripts | Two SSM documents: `datasite-deploy` and `datasite-migrate`. Their only input is a commit, accepted only as 40 hexadecimal characters | [`deploy.sh`](../../terraform/modules/app-deploy/scripts/deploy.sh), [`migrate.sh`](../../terraform/modules/app-deploy/scripts/migrate.sh) |
 | Deploy | Pull, check that the database has every migration of the version, stop the running version gracefully (up to 15 s to finish its requests and close its database connections), start, check health and a real query, else start the previous version again | `deploy.sh` |
-| Migrations | Only when a push changes `db/migrations` (or by hand): approval, database snapshot, then `migrate.sh` as `shop_migrate` | [`app.yml`](../../.github/workflows/app.yml) |
+| Migrations | Only when a push changes `db/migrations` (or by hand): approval, database snapshot, then `migrate.sh` as `shop_migrate`, while the background traffic pauses. One transaction per file, except for files marked `-- no transaction` (index builds) | [`app.yml`](../../.github/workflows/app.yml), [`db/migrate.sh`](../../db/migrate.sh) |
 | Deploy user | May push to this registry, run `datasite-deploy`, `datasite-loadtest` ([ADR-0011](0011-load-tests-from-the-pipeline.md)) and `datasite-banner` ([ADR-0014](0014-banner.md)) on the app server, and read CloudWatch figures. Nothing else: no migrate script, no shell, no secrets | [`ci-access/deploy.tf`](../../terraform/modules/ci-access/deploy.tf) |
 | Container | Read-only file system, no capabilities, no new privileges, 512 MB, a user without rights, port on 127.0.0.1 only, no host network | `deploy.sh` |
 | Logs | The pipeline prints fixed fields only: step, command ID, status, exit code, duration. The server's output stays in SSM | [`ci_send_command.sh`](../../scripts/ci_send_command.sh) |
@@ -42,12 +42,17 @@ container can't reach that role: the metadata service answers only one network h
 | ECS or Fargate | About twice the cost, and a load balancer (ADR-0004) |
 | Migrations at every app start | Every start would need the owner's rights; a failing migration would block the app |
 | Migrations without an approval | Table changes would reach the database without a human look |
+| Index builds in a transaction like every other change | A plain `create index` stops every write to the table until it is done: 45 s for `orders` |
+| Index builds by hand, outside the migrations | The database would differ from what Git describes and the tests check |
 
 ## Consequences
 - **Short downtime:** the old container is stopped before the new one starts, so a deploy takes the app away for a few seconds, longer
   while it finishes slow requests (at most 15 s, then it is killed).
 - **Migrations are forward only.** A version is refused only when the database lacks one of its migrations. An older version must also work
   with newer tables. A change that can't be undone by a new migration needs the snapshot.
+- **A migration without a transaction can stop halfway.** It isn't recorded then, and its file is written so that it can run again.
+- **The background traffic pauses during a migration.** Building an index `concurrently` takes no lock that stops the app, but it needs
+  memory and disk: in a trial next to the traffic (four builds and test queries in five minutes) about 8 % of the requests failed.
 - **Migration detection compares the push with the previous one;** a run started by hand migrates only when asked to. Before the snapshot
   the pipeline waits until the database is available: during its daily backup it refuses snapshots.
 - **The comparison doesn't notice a migration that failed earlier:** the deploy then refuses (exit 10), and the migration is started by hand.
@@ -63,7 +68,7 @@ container can't reach that role: the metadata service answers only one network h
 
 | Check | Result |
 |---|---|
-| Deploy and migrate scripts with stand-ins for `docker`, `aws` and `curl` | 19 tests pass; a version removed without a graceful stop (deploy, rollback, nothing working) is caught |
+| Deploy and migrate scripts with stand-ins for `docker`, `aws` and `curl` | Pass; a version removed without a graceful stop (deploy, rollback, nothing working) is caught, and so are 8 mistakes in the migrate script (traffic not paused, not started again after a failure, ...) |
 | Deliberate mistakes in the scripts and the module (no rollback, port open to the network, wrong login, password left behind, any input, ...) | 30 of 30 caught |
 | Deliberate mistakes in the deploy user's rights | 12 of 12 caught |
 | The pipeline's steps, run in GitHub's shell, with every exit code | Pass |

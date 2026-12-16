@@ -53,6 +53,11 @@ variable "migrate_secret_name" {
   type        = string
 }
 
+variable "agents_project" {
+  description = "Docker Compose project with the background traffic (service traffic) on the same server. Where there is none, a migration just runs"
+  type        = string
+}
+
 variable "log_group_name" {
   description = "CloudWatch log group the app's container writes to (the server's role may write into it)"
   type        = string

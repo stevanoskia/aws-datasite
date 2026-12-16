@@ -3,6 +3,10 @@
 # Each file runs in one transaction together with its entry in public.schema_migrations, so a
 # failed file leaves nothing behind. A file that was applied must not change any more.
 #
+# Some statements refuse to run in a transaction, above all "create index concurrently", which builds an index while the
+# shop goes on writing. A file with such a statement starts with the line "-- no transaction". What it did before it
+# failed stays, so it has to be written in a way that it can simply run again.
+#
 # The connection comes from the usual variables: PGHOST, PGPORT, PGUSER, PGDATABASE, PGPASSWORD, PGSSLMODE.
 #
 #   db/migrate.sh            apply what is missing
@@ -37,11 +41,21 @@ for file in "$dir"/[0-9][0-9][0-9][0-9]_*.sql; do
     pending=$((pending + 1))
   else
     echo "  run   $version"
-    # The lock keeps two runs apart; it ends with the transaction
-    run_sql -1 \
-      -c "select pg_advisory_xact_lock(20261124)" \
-      -f "$file" \
-      -c "insert into public.schema_migrations (version, checksum) values ('$version', '$checksum')" > /dev/null
+    record="insert into public.schema_migrations (version, checksum) values ('$version', '$checksum')"
+    if [ "$(head -n 1 "$file" | tr -d '\r')" = "-- no transaction" ]; then
+      # The lock ends with the connection. A second run doesn't wait for it: the index build waits for every open
+      # statement, also for that one, and the two would wait for each other
+      run_sql \
+        -c "do \$\$ begin if not pg_try_advisory_lock(20261124) then raise exception 'another migration is running'; end if; end \$\$" \
+        -f "$file" \
+        -c "$record" > /dev/null
+    else
+      # The lock keeps two runs apart; it ends with the transaction
+      run_sql -1 \
+        -c "select pg_advisory_xact_lock(20261124)" \
+        -f "$file" \
+        -c "$record" > /dev/null
+    fi
     pending=$((pending + 1))
   fi
 done

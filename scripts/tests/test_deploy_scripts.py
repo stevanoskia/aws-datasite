@@ -22,7 +22,12 @@ case "$1" in
   # Like docker, login reads the password to the end: else "aws ... | docker login" can end with a broken pipe (141)
   login) cat > /dev/null; [ -e "$FAKE/registry_down" ] && exit 1; exit 0 ;;
   pull | logs) [ -e "$FAKE/registry_down" ] && exit 1; exit 0 ;;
-  stop) exit 0 ;;
+  stop | start) exit 0 ;;
+  ps) case "$*" in
+      *"--quiet --filter label=com.docker.compose.project=test-agents --filter label=com.docker.compose.service=traffic")
+        if [ -e "$FAKE/traffic" ]; then cat "$FAKE/traffic"; fi ;;
+    esac
+    exit 0 ;;
   rm) rm -f "$FAKE/running"; exit 0 ;;
   image)
     if [ "$2" = ls ]; then for t in $(cat "$FAKE/images"); do echo "{\"ID\":\"id-$t\",\"Tag\":\"$t\"}"; done; fi
@@ -98,6 +103,7 @@ class Server:
         self.values = {**settings(), "REPOSITORY": REPOSITORY, "REGION": "eu-north-1", "DB_ADDRESS_PARAMETER": "/test/db/address",
                        "STATE": self.state.as_posix(), "RUN_DIR": self.run_dir.as_posix(), "APP_UID": "10001", "CONTAINER": "test-app",
                        "PROMETHEUS_ADDRESS_PARAMETER": "/test/obs/prometheus", "PORT": "8000", "APP_SECRET": "test/app-db", "MIGRATE_SECRET": "test/migrate-db",
+                       "AGENTS_PROJECT": "test-agents",
                        "LOG_GROUP": "/test/app"}  # fmt: skip
         self.set(schema_code="0", migrate_code="0", healthy=TAG, images=f"{TAG} {OLD} {'c' * 40}")
 
@@ -319,5 +325,21 @@ def test_a_failed_migration_is_reported_and_leaves_no_password_behind(server):
     server.set(migrate_code="3")
     code, _ = server.run("migrate")
     assert code == 30 and list(server.run_dir.glob("shop-migrate.*")) == []
+
+
+@pytest.mark.parametrize("migrate_code", ["0", "3"])
+def test_the_background_traffic_pauses_while_the_database_changes(server, migrate_code):
+    server.set(traffic="c0ffee", migrate_code=migrate_code)
+    server.run("migrate")
+    log = server.read("docker.log").splitlines()
+    migration = next(number for number, line in enumerate(log) if "migrate.sh" in line)
+    assert log.count("stop c0ffee") == 1 and log.count("start c0ffee") == 1
+    assert log.index("stop c0ffee") < migration < log.index("start c0ffee")  # also after a migration that failed
+
+
+def test_a_migration_also_runs_without_background_traffic(server):
+    code, _ = server.run("migrate")
+    log = server.read("docker.log").splitlines()
+    assert code == 0 and not [line for line in log if line.startswith(("stop", "start"))]
 
 

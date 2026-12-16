@@ -98,13 +98,23 @@ erDiagram
 
 | Decision | Reason | Alternative not chosen |
 |---|---|---|
-| Tables have only primary keys and foreign keys, no other indexes | Every further index is added with a measurement before and after | Indexing up front: the starting point could not be measured |
+| The tables started with their primary keys as the only indexes | Every further index is added with a measurement before and after (below) | Indexing up front: the starting point could not be measured |
 | `events` is one table without foreign keys | Inserts stay cheap, and a large time-ordered table suits the BRIN and B-tree comparison | Partitioning by month: it hides the effect of the index itself |
 | `unit_price` is copied into `order_items` | A later price change must not change old orders | Reading the product's current price |
 | `orders.total` is stored | Avoids summing the lines on every read | Computing it each time (a stored total can drift from its lines) |
 | Status columns are `text` with a check | Allowed values are visible in the table and easy to extend | Enum types: harder to change |
 | Keys are identity columns | Standard SQL; new rows are appended to the index in order | Random UUIDs: larger, and they spread writes over the whole index |
 | Migrations are numbered SQL files run by [`migrate.sh`](../db/migrate.sh) | The SQL stays visible; only `psql` is needed | Flyway, Alembic: another tool for the same files |
+
+## Indexes beyond the primary keys
+
+| Index | Made for | Pages read, before and after | Size |
+|---|---|---|---|
+| `orders_customer_id_created_at_idx` on `orders (customer_id, created_at)` ([0008](../db/migrations/0008_order_history_index.sql)) | The order history of one customer, newest first | 51,810 (the whole table) → 14 to 47 | 151 MB |
+
+The figures are from a trial on the full data. Three others were tried for the same statement: `customer_id` alone (44 MB) leaves the
+customers with 100,000 orders at 44,990 pages; `id` as a third column (194 MB) saves at most 3 pages; the status and the total in the
+index as well (322 MB) saves at most 20 pages, and none for the largest customers, at twice the size.
 
 ## Views
 
@@ -187,7 +197,8 @@ The load took 31 minutes in two runs and used almost all CPU credits of the inst
 ## Limits
 - **`email` and `sku` are not unique in the database.** A unique constraint would add an index. The generator creates no duplicates, but the
   application could.
-- **Foreign keys have no index on the referencing side:** deleting a customer or a product scans large tables.
+- **Most foreign keys have no index on the referencing side** (`orders.customer_id` has one): deleting a customer or a product still
+  scans large tables.
 - **Nothing in the database keeps `orders.total` equal to the sum of its lines;** the application has to.
 - **The materialized views are not refreshed automatically,** and size snapshots are taken on demand (`ops.take_size_snapshot()`).
 

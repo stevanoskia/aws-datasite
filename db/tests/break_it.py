@@ -6,6 +6,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 T, V, R, H = "migrations/0002_tables.sql", "migrations/0003_views.sql", "migrations/0001_roles_and_extensions.sql", "migrations/0004_size_history.sql"
 L, P, O6 = "migrations/0005_app_login.sql", "set_app_password.py", "migrations/0006_owner_role.sql"
 M7 = "migrations/0007_monitor_login.sql"
+M8 = "migrations/0008_order_history_index.sql"
 F = "seed/functions.sql"
 MISTAKES = [
     (T, "orders without foreign key", "bigint not null references shop.customers (id),\n  status", "bigint not null,\n  status"),
@@ -23,6 +24,11 @@ MISTAKES = [
     (H, "indexes missing in the history", "where i.schemaname = 'shop'", "where false"),
     ("migrate.sh", "changed files accepted", '"$applied" != "$checksum"', '"$applied" = "never"'),
     ("migrate.sh", "no transaction per file", "    run_sql -1 \\", "    run_sql \\"),
+    ("migrate.sh", "marked files in a transaction too", '= "-- no transaction" ]', '= "never" ]'),
+    ("migrate.sh", "errors in a file ignored", "-v ON_ERROR_STOP=1 ", ""),
+    ("migrate.sh", "two index builds at once", "if not pg_try_advisory_lock(20261124)", "if false"),
+    (M8, "index columns the other way round", "shop.orders (customer_id, created_at)", "shop.orders (created_at, customer_id)"),
+    (M8, "index can't be built again after a failure", "drop index concurrently if exists shop.orders_customer_id_created_at_idx;", "select 1;"),
     (L, "app login may create roles", "login connection", "login createrole connection"),
     (L, "app login without connection limit", " connection limit 60", ""),
     (L, "app login without rights", "grant app_rw to shop_app;", ""),

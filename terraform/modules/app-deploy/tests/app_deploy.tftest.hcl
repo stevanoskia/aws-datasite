@@ -26,6 +26,7 @@ variables {
   prometheus_address_parameter = "/test/obs/prometheus"
   migrate_secret_name          = "test/migrate-db"
   log_group_name               = "/test/app"
+  agents_project               = "test-agents"
 }
 
 run "the_app_s_output_goes_to_its_log_group" {
@@ -81,6 +82,13 @@ run "the_banner_s_only_input_is_one_of_two_words" {
       && !strcontains(aws_ssm_document.banner.content, "secret")
     )
     error_message = "The banner's document must carry the name the deploy user may run, run in bash, stop at the first error, know the folder and the port, and no secret."
+  }
+}
+
+run "the_migration_knows_whose_traffic_to_pause" {
+  assert {
+    condition     = contains(jsondecode(aws_ssm_document.this["migrate"].content).mainSteps[0].inputs.runCommand, "AGENTS_PROJECT='test-agents'")
+    error_message = "The migrate script must get the compose project of the background traffic."
   }
 }
 

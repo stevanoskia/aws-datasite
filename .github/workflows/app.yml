@@ -206,7 +206,7 @@ jobs:
           bash scripts/ci_send_command.sh datasite-migrate "$GITHUB_SHA"
           code=$?
           if [ "$code" -ne 0 ]; then
-            echo "::error::the migration failed (exit code $code); a failed file leaves nothing behind. Nothing was deployed."
+            echo "::error::the migration failed (exit code $code). Nothing was deployed. What to do: docs/deployment.md, The database"
             exit 1
           fi
           echo "### migrated" >> "$GITHUB_STEP_SUMMARY"

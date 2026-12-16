@@ -27,6 +27,7 @@ MISTAKES = [
     (M, "stock not given back", 'if change.status in ("cancelled", "returned"):', 'if change.status == "returned":'),
     (M, "any status change allowed", "if payment_status is None:", "if False:"),
     (SV, "page 1 skipped", "limit=page_size + look_ahead, offset=(page - 1) * page_size)", "limit=page_size + look_ahead, offset=page * page_size)"),
+    (S, "the order history passes its index by", "where customer_id = %(customer_id)s\n    order by created_at desc", "where customer_id + 0 = %(customer_id)s\n    order by created_at desc"),
     (SV, "color ignored", 'Jsonb({"color": color}) if color else None', "None"),
     (E, "lost connections not handled", 'return KINDS["connection_lost"]  # no answer', 'return KINDS["database_error"]  # no answer'),
     (E, "a full pool not handled", 'Kind("pool_exhausted", 503,', 'Kind("pool_exhausted", 500,'),

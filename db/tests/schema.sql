@@ -45,14 +45,16 @@ refresh materialized view shop.mv_product_rating;
 select pg_temp.expect((select sum(revenue) = 45.50 and sum(units) = 3 from shop.mv_daily_sales), 'daily sales ignore cancelled orders');
 select pg_temp.expect((select (review_count, average_rating) = (2, 3.50) from shop.mv_product_rating where product_id = 1), 'average rating 3.50 from 2 reviews');
 
--- only keys are indexed at first; every further index comes with a measurement
+-- besides the keys, exactly the indexes that a measurement justified, each of them complete (a failed build is "invalid")
 select pg_temp.expect((
-  select count(*) = 0
+  select array_agg(pg_get_indexdef(i.indexrelid) order by i.indexrelid::regclass::text) = array[
+    'CREATE INDEX orders_customer_id_created_at_idx ON shop.orders USING btree (customer_id, created_at)'
+  ] and bool_and(i.indisvalid)
   from pg_index i
   join pg_class t on t.oid = i.indrelid
   join pg_namespace n on n.oid = t.relnamespace
   where n.nspname = 'shop' and t.relkind = 'r' and not i.indisprimary
-), 'no index on the tables except primary keys');
+), 'the tables have their primary keys and the listed indexes, no others');
 
 -- size history: one database row, every table and every index of the shop
 select pg_temp.expect(ops.take_size_snapshot() = (

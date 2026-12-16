@@ -34,7 +34,10 @@ locals {
       APP_SECRET                   = var.app_secret_name
       PROMETHEUS_ADDRESS_PARAMETER = var.prometheus_address_parameter
     })
-    migrate = merge(local.settings, { MIGRATE_SECRET = var.migrate_secret_name })
+    migrate = merge(local.settings, {
+      MIGRATE_SECRET = var.migrate_secret_name
+      AGENTS_PROJECT = var.agents_project # its background traffic pauses during a migration
+    })
   }
 
   banner_settings = {

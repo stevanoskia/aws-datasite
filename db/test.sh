@@ -51,6 +51,33 @@ if MIGRATIONS_DIR="$work/broken" bash migrate.sh > /dev/null 2>&1; then fail "a 
 [ "$(count "select to_regclass('shop.half_done') is null")" = "t" ] || fail "a failing migration left a table behind"
 [ "$(count "select count(*) from public.schema_migrations where version like '9999%'")" = "0" ] || fail "a failing migration was recorded as applied"
 
+# 3b. a file marked "-- no transaction" (an index built while the shop runs): what it did before it failed stays, so it
+# must not count as applied, and it must work when it runs again
+mkdir "$work/marked"
+cp migrations/*.sql "$work/marked/"
+printf -- '-- no transaction\ncreate index concurrently half_done_idx on shop.orders (status);\nselect 1 / 0;\n' > "$work/marked/9999_marked.sql"
+marked() { MIGRATIONS_DIR="$work/marked" timeout 60 bash migrate.sh; }
+if marked > /dev/null 2>&1; then fail "a failing migration without a transaction reported success"; fi
+[ "$(count "select to_regclass('shop.half_done_idx') is not null")" = "t" ] || fail "the migration without a transaction did not get as far as its index"
+[ "$(count "select count(*) from public.schema_migrations where version like '9999%'")" = "0" ] || fail "a failing migration without a transaction was recorded as applied"
+psql -X -q -c "drop index shop.half_done_idx"
+for file in $(grep -lx -e '-- no transaction' migrations/*.sql); do
+  version="$(basename "$file" .sql)"
+  psql -X -q -c "delete from public.schema_migrations where version = '$version'" # as if it had failed just before the end
+  bash migrate.sh 2> "$work/out.log" | grep -q "^1 applied" || { cat "$work/out.log" >&2; fail "$version does not work when it runs again"; }
+done
+
+# ... and while another migration runs, it stops at once: if it waited, each would wait for the other
+PGAPPNAME=other_migration psql -X -q -c "select pg_advisory_lock(20261124)" -c "select pg_sleep(60)" > /dev/null 2>&1 &
+for _ in $(seq 50); do
+  if [ "$(count "select count(*) from pg_locks where locktype = 'advisory' and granted")" = "1" ]; then break; fi
+  sleep 0.2
+done
+marked > "$work/out.log" 2>&1 || true
+grep -q "another migration is running" "$work/out.log" || { cat "$work/out.log" >&2; fail "two migrations ran at the same time"; }
+psql -X -q -c "select pg_terminate_backend(pid) from pg_stat_activity where application_name = 'other_migration'" > /dev/null
+wait
+
 # 4. what the schema itself promises
 for file in tests/*.sql; do
   psql -X -q -v ON_ERROR_STOP=1 -f "$file" > "$work/out.log" 2>&1 || { cat "$work/out.log" >&2; fail "$file"; }
@@ -125,14 +152,15 @@ as_migrate() { PGUSER=shop_migrate PGPASSWORD="$migrate_password" "$@"; }
 mkdir "$work/later"
 cp migrations/*.sql "$work/later/"
 printf 'create table shop.added_later (id bigint generated always as identity primary key, note text);\n' > "$work/later/9998_added_later.sql"
-as_migrate env MIGRATIONS_DIR="$work/later" bash migrate.sh | grep -q "^1 applied" || fail "the migration login cannot migrate"
+printf -- '-- no transaction\ncreate index concurrently added_later_idx on shop.added_later (note);\n' > "$work/later/9999_added_index.sql"
+as_migrate env MIGRATIONS_DIR="$work/later" bash migrate.sh | grep -q "^2 applied" || fail "the migration login cannot migrate"
 [ "$(count "select tableowner from pg_tables where tablename = 'added_later'")" = "shop_owner" ] || fail "a table made by the migration login does not belong to shop_owner"
 [ "$(as_app "$second_password" "insert into shop.added_later (note) values ('x') returning id")" = "1" ] || fail "the app cannot use a table that was added later"
 refused as_app "$second_password" "drop table shop.added_later"
-[ "$(as_app "$second_password" "select count(*) from public.schema_migrations")" = "$((files + 1))" ] || fail "the app cannot see which migrations exist"
+[ "$(as_app "$second_password" "select count(*) from public.schema_migrations")" = "$((files + 2))" ] || fail "the app cannot see which migrations exist"
 refused as_app "$second_password" "delete from public.schema_migrations"
 refused as_migrate psql -X -w -c "create role intruder login"
-psql -X -q -c "drop table shop.added_later" -c "delete from public.schema_migrations where version = '9998_added_later'"
+psql -X -q -c "drop table shop.added_later" -c "delete from public.schema_migrations where version in ('9998_added_later', '9999_added_index')"
 
 # 6b. the exporter's login: statistics of every session, no table data, at most 2 connections, no long statements
 as_monitor() { PGUSER=shop_monitor PGPASSWORD="$1" psql -X -q -At -w -v ON_ERROR_STOP=1 -c "$2" 2>&1 | tr -d '\r'; }
