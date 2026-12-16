@@ -28,6 +28,8 @@ MISTAKES = [
     (M, "any status change allowed", "if payment_status is None:", "if False:"),
     (SV, "page 1 skipped", "limit=page_size + look_ahead, offset=(page - 1) * page_size)", "limit=page_size + look_ahead, offset=page * page_size)"),
     (S, "the order history passes its index by", "where customer_id = %(customer_id)s\n    order by created_at desc", "where customer_id + 0 = %(customer_id)s\n    order by created_at desc"),
+    (S, "an order's payments pass their index by", "from shop.payments\n    where order_id = %(order_id)s", "from shop.payments\n    where order_id + 0 = %(order_id)s"),
+    (S, "a status change passes the index on payments by", "set status = %(status)s where order_id = %(order_id)s", "set status = %(status)s where order_id + 0 = %(order_id)s"),
     (SV, "color ignored", 'Jsonb({"color": color}) if color else None', "None"),
     (E, "lost connections not handled", 'return KINDS["connection_lost"]  # no answer', 'return KINDS["database_error"]  # no answer'),
     (E, "a full pool not handled", 'Kind("pool_exhausted", 503,', 'Kind("pool_exhausted", 500,'),

@@ -7,9 +7,9 @@ with configurable rate, mix and duration. Between tests, a little steady use mak
 something real.
 
 The database started with its primary keys as the only indexes ([schema](../schema.md)): many lookups read a whole table. The order
-history read all of `orders` (403 MB) until it got its index ([INV-01](../investigations/01-order-history.md)); order detail reads all
-of `payments` (372 MB), product detail all of `reviews` (142 MB), and the reports up to 1.5 GB. The instance (`db.t4g.micro`, 1 GB
-memory) bursts on CPU credits and on disk throughput.
+history read all of `orders` (403 MB) and order detail all of `payments` (372 MB) until they got their index; product detail still
+reads all of `reviews` (142 MB), and the reports up to 1.5 GB. The instance (`db.t4g.micro`, 1 GB memory) bursts on CPU credits and
+on disk throughput.
 
 ## Decision
 **One k6 script for every profile:** [`loadgen/shop.js`](../../loadgen/shop.js) sends the requests, and

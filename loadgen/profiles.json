@@ -11,7 +11,7 @@
     "order_history": { "kind": "read", "cost": "cheap", "reads": "the customer's newest orders, through the index on customer_id and created_at" },
     "orders_delivered": { "kind": "read", "cost": "scan", "reads": "all orders (403 MB): sorted by created_at, so the scan can't stop at the first 20" },
     "orders_by_status": { "kind": "read", "cost": "scan", "reads": "most of orders for a rare status" },
-    "order_detail": { "kind": "read", "cost": "scan", "reads": "order and lines by key, all payments (372 MB): no index on order_id" },
+    "order_detail": { "kind": "read", "cost": "cheap", "reads": "order and lines by key, its payment through the index on order_id" },
     "product_search": { "kind": "read", "cost": "cheap", "reads": "all products (25 MB, stays in memory)" },
     "product_detail": { "kind": "read", "cost": "scan", "reads": "product by key, all reviews (142 MB): no index on product_id" },
     "top_products": { "kind": "read", "cost": "scan", "reads": "orders and order lines of a period (1.4 GB)" },
@@ -20,7 +20,7 @@
     "add_event": { "kind": "write", "cost": "cheap", "reads": "one insert" },
     "place_order": { "kind": "write", "cost": "cheap", "reads": "prices and stock by key, three inserts" },
     "add_review": { "kind": "write", "cost": "cheap", "reads": "one insert" },
-    "change_status": { "kind": "write", "cost": "scan", "reads": "order by key, update of payments by order_id (372 MB)" }
+    "change_status": { "kind": "write", "cost": "cheap", "reads": "order by key, its payment through the index on order_id, stock by key" }
   },
   "profiles": {
     "background": {

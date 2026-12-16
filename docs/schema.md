@@ -111,9 +111,14 @@ erDiagram
 | Index | Made for | Pages read, before and after | Size |
 |---|---|---|---|
 | `orders_customer_id_created_at_idx` on `orders (customer_id, created_at)` ([0008](../db/migrations/0008_order_history_index.sql)) | The order history of one customer, newest first | 51,810 (the whole table) → 14 to 47 | 151 MB |
+| `payments_order_id_idx` on `payments (order_id)` ([0009](../db/migrations/0009_payments_order_index.sql)) | The payments of one order: shown with the order, changed with its status | 47,837 (the whole table) → 4 | 107 MB |
 
-Under load a call reads 14.5 pages on average. Why this index, and the three others that were tried:
+**Order history:** under load a call reads 14.5 pages on average. Why this index, and the three others that were tried:
 [INV-01](investigations/01-order-history.md).
+
+**Payments of an order:** the figures are from a trial on the full data. A hash index (128 MB) reads 2 pages, but is larger and takes
+longer to build. A BRIN index has only 72 kB, because the table is stored in the order of its orders; but every changed payment moves to the
+end of the table, and 62 of them were enough to raise most reads from 42 to 136 pages.
 
 ## Views
 

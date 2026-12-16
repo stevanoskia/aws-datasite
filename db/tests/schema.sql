@@ -48,7 +48,8 @@ select pg_temp.expect((select (review_count, average_rating) = (2, 3.50) from sh
 -- besides the keys, exactly the indexes that a measurement justified, each of them complete (a failed build is "invalid")
 select pg_temp.expect((
   select array_agg(pg_get_indexdef(i.indexrelid) order by i.indexrelid::regclass::text) = array[
-    'CREATE INDEX orders_customer_id_created_at_idx ON shop.orders USING btree (customer_id, created_at)'
+    'CREATE INDEX orders_customer_id_created_at_idx ON shop.orders USING btree (customer_id, created_at)',
+    'CREATE INDEX payments_order_id_idx ON shop.payments USING btree (order_id)'
   ] and bool_and(i.indisvalid)
   from pg_index i
   join pg_class t on t.oid = i.indrelid
