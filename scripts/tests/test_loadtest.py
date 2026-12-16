@@ -22,7 +22,7 @@ VERSION = "a" * 40
 SECRET = "db.private.example-10.30.20.5"  # stands for anything the server must not show
 
 FIGURES = {
-    "v": 1, "profile": "read-heavy", "seed": 1, "rate": 5, "duration_s": 600, "requests": 3000, "rps": 5.0, "failed": 0.001,
+    "v": 1, "profile": "read-heavy", "endpoint": "all", "seed": 1, "rate": 5, "duration_s": 600, "requests": 3000, "rps": 5.0, "failed": 0.001,
     "dropped": 0, "vus_max": 10, "ms": [12.5, 8.1, 30.2, 45.1, 120.3, 900.0],
     "endpoints": [["customer", 300, 0, 2.1, 4.0, 5.0, 9.0], ["order_history", 450, 0.01, 800.2, 1200, 1500, None]],
 }  # fmt: skip
@@ -31,13 +31,30 @@ RESULT = {**FIGURES, "version": VERSION, "warmup_s": 60, "k6_exit": 0, "rows": {
 
 # --- Inputs --------------------------------------------------------------------------------
 
-INPUT = {"PROFILE": "read-heavy", "RATE": "", "PEAK": "", "DURATION": "10m", "WARMUP": "1m", "SEED": "1"}
+INPUT = {"PROFILE": "read-heavy", "ENDPOINT": "all", "RATE": "", "PEAK": "", "DURATION": "10m", "WARMUP": "1m", "SEED": "1"}
 
 
 def test_the_inputs_become_the_documents_parameters():
     values, total = loadtest_result.parameters({**INPUT, "RATE": "7.5", "SEED": "42"})
-    assert values == {"Profile": ["read-heavy"], "Rate": ["7.5"], "Duration": ["10m"], "Warmup": ["1m"], "Seed": ["42"]}
+    expected = {"Profile": "read-heavy", "Endpoint": "all", "Rate": "7.5", "Duration": "10m", "Warmup": "1m", "Seed": "42"}
+    assert values == {name: [value] for name, value in expected.items()}
     assert total == 660
+
+
+def test_one_endpoint_can_be_tested_alone():
+    assert loadtest_result.parameters({**INPUT, "ENDPOINT": "order_history"})[0]["Endpoint"] == ["order_history"]
+
+
+def test_the_buttons_lists_are_the_profiles_and_endpoints():
+    workflow = (ROOT / ".github/workflows/loadtest.yml").read_text(encoding="utf-8")
+    known = json.loads((ROOT / "loadgen/profiles.json").read_text(encoding="utf-8"))
+
+    def options(name: str) -> list[str]:
+        field = re.search(rf"^      {name}:\n(.*?)(?=^      \w|^\S)", workflow, re.MULTILINE | re.DOTALL).group(1)
+        return re.findall(r"[\w-]+", re.search(r"options: \[(.*?)\]", field, re.DOTALL).group(1))
+
+    assert sorted(options("profile")) == sorted(set(known["profiles"]) - {"background"})
+    assert options("endpoint")[0] == "all" and sorted(options("endpoint")[1:]) == sorted(known["endpoints"])
 
 
 @pytest.mark.parametrize(
@@ -45,6 +62,9 @@ def test_the_inputs_become_the_documents_parameters():
     [
         {"PROFILE": "background"},  # the always-on traffic is not a test
         {"PROFILE": "read-heavy; reboot"},
+        {"ENDPOINT": "orders"},  # not one of profiles.json
+        {"ENDPOINT": "all -e X=1"},
+        {"ENDPOINT": ""},
         {"RATE": "0"},
         {"RATE": "51"},
         {"RATE": "5 -e X=1"},
@@ -85,6 +105,18 @@ def test_a_valid_answer_is_shown_as_a_table():
     assert "read-heavy, seed 1, 5/s for 600 s (warm-up 60 s), app aaaaaaa" in table
     assert "| order_history | 450 | 1.00% | 800.2 | 1,200.0 | 1,500.0 | – |" in table
     assert "orders 5,000,000" in table
+    assert "only" not in table
+
+
+def test_a_run_of_one_endpoint_says_so_in_its_title():
+    table = loadtest_result.table(loadtest_result.read(answer({**RESULT, "endpoint": "order_history"})))
+    assert "### Load test: read-heavy, only order_history, seed 1" in table
+
+
+def test_every_endpoint_may_have_figures():
+    # Alone, an endpoint can run that is in no profile's mix
+    for endpoint in json.loads((ROOT / "loadgen/profiles.json").read_text(encoding="utf-8"))["endpoints"]:
+        loadtest_result.read(answer({**RESULT, "endpoint": endpoint, "endpoints": [[endpoint, 9, 0, 1, 1, 1, 1]]}))
 
 
 @pytest.mark.parametrize(
@@ -92,6 +124,8 @@ def test_a_valid_answer_is_shown_as_a_table():
     [
         {"note": SECRET},
         {"profile": SECRET},
+        {"endpoint": SECRET},
+        {"endpoint": None},
         {"version": SECRET},
         {"requests": "3000"},
         {"requests": True},
@@ -187,7 +221,7 @@ class Server:
             (self.fake / name).write_text(text + "\n", newline="\n")
 
     def run(self, **parameters: str) -> tuple[int, str, str]:
-        given = {"Profile": "read-heavy", "Rate": "", "Peak": "", "Duration": "10m", "Warmup": "1m", "Seed": "1", **parameters}
+        given = {"Profile": "read-heavy", "Endpoint": "all", "Rate": "", "Peak": "", "Duration": "10m", "Warmup": "1m", "Seed": "1", **parameters}
         text = "\n".join(
             ["#!/bin/bash", f'PATH="{shell_path(self.bin)}:$PATH"', *[f"{name}='{value}'" for name, value in self.values.items()],
              (MODULE / "scripts/loadtest.sh").read_text()]
@@ -210,7 +244,7 @@ def server(tmp_path):
 
 
 def test_a_run_prints_only_its_figures_and_gives_the_traffic_back(server):
-    code, out, err = server.run(Rate="7.5", Seed="42")
+    code, out, err = server.run(Rate="7.5", Seed="42", Endpoint="order_history")
     assert code == 0, err
     assert out.count("\n") == 1 and SECRET not in out  # one line on standard output, which the pipeline may show
     result = loadtest_result.read(out)
@@ -219,6 +253,7 @@ def test_a_run_prints_only_its_figures_and_gives_the_traffic_back(server):
     assert server.read("k6").split() == ["warmup", "measured"]
     runs = [line for line in server.read("docker.log").splitlines() if line.startswith("run ")]
     assert all("RATE=7.5" in line and "SEED=42" in line and "PROFILE=read-heavy" in line for line in runs)
+    assert all("ENDPOINT=order_history " in line for line in runs)  # the warm-up too: it fills the cache for the measured run
     assert "--out opentelemetry" not in runs[0] and "--out opentelemetry" in runs[1]  # the warm-up is not measured
     assert "K6_OTEL_HTTP_EXPORTER_ENDPOINT=10.30.11.20:9090" in runs[1]
 

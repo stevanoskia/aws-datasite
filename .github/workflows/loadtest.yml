@@ -15,6 +15,12 @@ on:
         type: choice
         options: [read-heavy, write-heavy, mixed, spike, soak]
         default: read-heavy
+      endpoint:
+        description: "Only this endpoint, at the profile's shape (all: the profile's mix)"
+        type: choice
+        options: [all, customer, customer_by_email, order_history, orders_delivered, orders_by_status, order_detail, product_search,
+                  product_detail, top_products, daily_sales, event_counts, add_event, place_order, add_review, change_status]
+        default: all
       rate:
         description: "Requests per second, at most 50 (empty: the profile's)"
         type: string
@@ -65,6 +71,7 @@ jobs:
         id: inputs
         env: # never inline in the script: an input could contain shell code
           PROFILE: ${{ inputs.profile }}
+          ENDPOINT: ${{ inputs.endpoint }}
           RATE: ${{ inputs.rate }}
           PEAK: ${{ inputs.peak }}
           DURATION: ${{ inputs.duration }}

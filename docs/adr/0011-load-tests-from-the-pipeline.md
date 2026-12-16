@@ -12,7 +12,7 @@ log is public.
 **A `loadtest` workflow, started by hand, runs a fixed script on the app server through SSM Run Command** and shows the run's figures.
 
 ```
-"Run workflow" (profile, rate, peak, duration, warm-up, seed, min. CPU credits)
+"Run workflow" (profile, endpoint, rate, peak, duration, warm-up, seed, min. CPU credits)
   └─► check inputs ─► database CPU credits ≥ minimum? ─► SSM "datasite-loadtest" on the app server:
         lock (the deploy's) ─► app healthy ─► row estimates ─► background traffic paused
         ─► warm-up (not measured) ─► measured run (k6 ─► Prometheus) ─► background traffic back
@@ -22,8 +22,8 @@ log is public.
 
 | Part | How | Code |
 |---|---|---|
-| Workflow | Inputs: profile (all but `background`), rate (at most 50 per second), peak (spike only), duration, warm-up (together at most 50 minutes), seed, minimum CPU credits. Same concurrency group as the deploy job | [`loadtest.yml`](../../.github/workflows/loadtest.yml) |
-| SSM document | `datasite-loadtest`: the profile is a list of allowed values, every other parameter a pattern from `^` to `$`; SSM refuses anything else before the script runs | [`modules/observability`](../../terraform/modules/observability/main.tf) |
+| Workflow | Inputs: profile (all but `background`), endpoint (`all`: the profile's mix, or one endpoint alone), rate (at most 50 per second), peak (spike only), duration, warm-up (together at most 50 minutes), seed, minimum CPU credits. Same concurrency group as the deploy job | [`loadtest.yml`](../../.github/workflows/loadtest.yml) |
+| SSM document | `datasite-loadtest`: profile and endpoint are lists of allowed values, every other parameter a pattern from `^` to `$`; SSM refuses anything else before the script runs | [`modules/observability`](../../terraform/modules/observability/main.tf) |
 | Server script | Refuses a run that would end after 19:00 Berlin (the servers stop), holds the deploy script's lock, pauses the `traffic` container and starts it again on every exit, runs k6 twice (warm-up without output, then the measured run with the OpenTelemetry output) | [`loadtest.sh`](../../terraform/modules/observability/scripts/loadtest.sh) |
 | Figures | k6 writes requests, rate, unexpected answers, dropped requests and duration percentiles, overall and per endpoint (`handleSummary`). The script adds the app's version, the warm-up and PostgreSQL's row estimates (`pg_class.reltuples`, read through the app's login) | [`shop.js`](../../loadgen/shop.js) |
 | Public log | The server's standard output holds only the `RESULT` line. The pipeline shows it only if every field has the expected form: numbers, known profile and endpoint names, a commit. Anything else is refused without being printed | [`loadtest_result.py`](../../scripts/loadtest_result.py) |
@@ -38,6 +38,7 @@ log is public.
 | The apply role (after an approval) | No new rights for the deploy user | Every load test would wait for an approval | A load test changes no infrastructure; the deploy user already runs fixed scripts on the same server |
 | Runs longer than 50 minutes (soak) through the workflow | The soak profile at its 2 hours | The pipeline's session ends after an hour, so the result could not be read; longer sessions would weaken every CI key | The soak profile runs at most 50 minutes from the pipeline |
 | The full k6 summary in the log | More detail | Free text from the server in a public log | Only checked numbers; the detail is in Prometheus and Grafana |
+| A profile of its own for every investigated statement | No new input | Each one is a change of `profiles.json` with an approved apply | One input works for every endpoint |
 | Exact row counts | Exact | Reading all 41 million rows costs minutes and CPU credits before every run | Estimates, updated by `ANALYZE` and autovacuum |
 
 ## Consequences
@@ -50,27 +51,31 @@ log is public.
 - **Not reset before a run:** the statement statistics (`pg_stat_statements`). The app's login may not reset them; the figures of the run
   come from k6 and Prometheus.
 - **CPU credit figures** are 5-minute averages and arrive a few minutes late; the figure "after" can miss the end of the run.
+- **One endpoint alone shows its own cost.** In a mix, the other statements hold the app's few connections and the figures are mostly the
+  wait for one. The profile still gives the shape and the default rate. In Prometheus such a run has the label `profile="only-<endpoint>"`,
+  so it is not mixed with the runs of the whole profile.
 - **A run is green when its figures are complete**, whatever share of the answers was unexpected: the check tests the figures, not
   the app. The share is in the summary's table.
 - **Cost:** no new resources. A run uses CPU credits of the database; in unlimited mode extra CPU is charged (watched in the budget).
 - **SSM output** keeps only the first 2500 characters of standard output. The `RESULT` line of a profile with all 15 endpoints and
-  the largest values the inputs allow has 1502.
+  the largest values the inputs allow has 1519.
 
 ## Validation
-- 47 tests of the inputs, the figures check, the server script (with stand-ins for docker, curl, flock and date) and the workflow's
+- 56 tests of the inputs, the figures check, the server script (with stand-ins for docker, curl, flock and date) and the workflow's
   messages ([`test_loadtest.py`](../../scripts/tests/test_loadtest.py)):
-  - The inputs follow the same patterns as the SSM document (compared with the module's code).
+  - The inputs follow the same patterns as the SSM document (compared with the module's code), and the button's lists are the profiles and
+    endpoints of `profiles.json`.
   - A refused answer is never printed, whatever field holds the unexpected text.
   - The script's standard output is exactly one `RESULT` line, even when k6 prints.
   - The background traffic is paused and started again, also when k6 fails, and stays off if it was off.
   - A run that is busy, too late, too long, too fast or meets an unhealthy app changes nothing.
 - Send-script tests: the parameters file is passed as it is, and the server's output is saved but not printed.
-- Module tests: every profile but `background` can be chosen; the parameters of the document are exactly the `{{ }}` values of
+- Module tests: every profile but `background` can be chosen, and every endpoint or `all`; the parameters of the document are exactly the `{{ }}` values of
   the script; the deploy lock; at most 50 minutes; no document without the traffic files; the deploy role runs only the deploy and
   load-test documents and reads CloudWatch, nothing more.
-- 21 deliberate mistakes in the script, the checks, the send script, the workflow and both modules: all caught.
+- 21 deliberate mistakes in the script, the checks, the send script, the workflow and both modules: all caught. 14 more for the endpoint input: all caught.
 - The `loadgen` workflow runs k6 with the new summary against the app on PostgreSQL 18, passes its figures through the same check and
-  requires figures for every endpoint of the profile.
+  requires figures for every endpoint of the profile. It also runs one endpoint alone: only that endpoint is called, and an unknown one is refused.
 - In the account (times UTC):
 
 | Run | Result |
@@ -82,12 +87,14 @@ log is public.
 | 2026-12-07, the same inputs, 34.2 CPU credits before; the app's pool of 4 connections instead of 10 (ADR-0007) | Green. 1,481 requests, 4.76 per second, 88 % unexpected, 20 dropped, up to 30 virtual users; median 5,002 ms, p95 10.9 s, slowest 41 s |
 | Same run, the app's log | 12:11:33-12:17:37 `pool_exhausted` (1,513 answers): the 4 connections were held by the same statements; 10 statement timeouts. No `database_unreachable`: new connections could be opened throughout. Normal answers again from 12:17:38 |
 | Same run, the database | CPU at most 40 %, disk reads up to 128 MB/s, disk queue 10.6, disk burst balance 99 → 86 %, swap 92 → 126 MB, freeable memory at least 87 MB (4 December: 91 MB), 4 connections, CPU credits 32.4 after. No RDS event, no restart |
+| 2026-12-11 and 2026-12-15, the same inputs, 46.8 and 39.3 CPU credits before | Green. 1,481 requests each time, as on 7 December; 85 % and 86 % unexpected, p95 11.7 s and 11.6 s, slowest 36 s and 30 s. Over the three runs the p95 lies between 10.9 s and 11.7 s |
 
 ## Outcome and further improvements
 A profile can be run with the same conditions from a button, and its figures are in the run's summary. The first measured run shows
 the limit of the database without secondary indexes: at 5 requests per second the read-heavy mix holds all of the app's connections,
 and the figures measure the 5-second wait for a connection, not the statements. Every profile on the button contains such statements,
-so a comparison of two runs needs a rate the database can serve, or indexes. Recommended: a warning in the summary when more than 5 %
+so a comparison of two runs needs one endpoint alone at a rate the database can serve, or indexes. Three runs with the same inputs on
+different days gave the same number of requests and nearly the same p95. Recommended: a warning in the summary when more than 5 %
 of the answers are unexpected. Recommended next: a comparison
 of two runs' figures (the log line `loadtest-result`), a reset of the statement statistics before a run (needs a grant), and the soak
 profile with a longer duration outside the pipeline's session limit.

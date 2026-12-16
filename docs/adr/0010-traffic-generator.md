@@ -23,7 +23,7 @@ reports up to 1.5 GB. The instance (`db.t4g.micro`, 1 GB memory) bursts on CPU c
 | `spike` | the `mixed` load, with a burst of `PEAK` times the rate in the middle | 60 / 40 | 2 per second, peak 5×, 10 minutes |
 | `soak` | the `mixed` load for a long time | 60 / 40 | 2 per second, 2 hours |
 
-- **Settings:** `PROFILE`, `RATE`, `PEAK`, `DURATION`, `SEED`, `BASE_URL`, `MAX_VUS` and the data set's size come from
+- **Settings:** `PROFILE`, `ENDPOINT` (one endpoint alone instead of the profile's mix), `RATE`, `PEAK`, `DURATION`, `SEED`, `BASE_URL`, `MAX_VUS` and the data set's size come from
   environment variables. Arrival-rate executors keep the rate fixed however slow the answers are; requests that can't start
   in time are counted as dropped, not delayed.
 - **Reproducible:** request number *n* of a run is drawn from a random generator started from `SEED` and *n*, so the same

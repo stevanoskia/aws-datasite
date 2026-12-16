@@ -14,6 +14,7 @@ umask 077
 export HOME=/root
 
 profile="{{ Profile }}"
+endpoint="{{ Endpoint }}"
 rate="{{ Rate }}"
 peak="{{ Peak }}"
 duration="{{ Duration }}"
@@ -87,7 +88,8 @@ finish() {
 trap finish EXIT
 
 k6() {
-  local settings=(-e "PROFILE=$profile" -e "SEED=$seed" -e "BASE_URL=http://127.0.0.1:$APP_PORT" -e K6_NO_USAGE_REPORT=true)
+  local settings=(-e "PROFILE=$profile" -e "ENDPOINT=$endpoint" -e "SEED=$seed" -e "BASE_URL=http://127.0.0.1:$APP_PORT"
+    -e K6_NO_USAGE_REPORT=true)
   if [ -n "$rate" ]; then settings+=(-e "RATE=$rate"); fi
   if [ -n "$peak" ]; then settings+=(-e "PEAK=$peak"); fi
   docker run --rm --name "$K6_CONTAINER" --network host --memory 400m --pids-limit 200 \

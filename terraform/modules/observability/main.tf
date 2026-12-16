@@ -115,7 +115,8 @@ locals {
   }
 
   # The load test: the profiles a run may choose (background is the always-on traffic, not a test)
-  profiles = try(sort([for name in keys(jsondecode(var.loadgen_files["profiles.json"]).profiles) : name if name != "background"]), [])
+  profiles  = try(sort([for name in keys(jsondecode(var.loadgen_files["profiles.json"]).profiles) : name if name != "background"]), [])
+  endpoints = try(sort(keys(jsondecode(var.loadgen_files["profiles.json"]).endpoints)), [])
   loadtest_settings = {
     PROJECT       = "datasite-agents"
     PROJECT_DIR   = "/opt/datasite/datasite-agents" # where install.sh puts that project's files
@@ -364,6 +365,7 @@ resource "aws_ssm_document" "loadtest" {
     # SSM refuses a value that doesn't match before anything runs: the script can put them in quotes safely
     parameters = {
       Profile  = { type = "String", description = "Profile of loadgen/profiles.json", allowedValues = local.profiles }
+      Endpoint = { type = "String", description = "Only this endpoint, at the profile's shape; all: the profile's mix", default = "all", allowedValues = concat(["all"], local.endpoints) }
       Rate     = { type = "String", description = "Requests per second; empty: the profile's", default = "", allowedPattern = "^([0-9]{1,2}([.][0-9]{1,2})?)?$" }
       Peak     = { type = "String", description = "spike only: the burst is PEAK times the rate; empty: the profile's", default = "", allowedPattern = "^([1-9][0-9]?)?$" }
       Duration = { type = "String", description = "Measured time, e.g. 10m or 90s", default = "10m", allowedPattern = "^[1-9][0-9]{0,3}[sm]$" }

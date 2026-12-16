@@ -237,6 +237,28 @@ jobs:
               sys.exit(f"::error::figures incomplete: missing {missing}, without durations {empty}")
           ' "$out/output.txt"
 
+      - name: One endpoint alone
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/only"
+          mkdir -p "$out"
+          chmod 0777 "$out" # k6 runs as its own user
+          k6() { docker run --rm --network host -v "$PWD/loadgen:/loadgen:ro" -v "$out:/out" -e K6_NO_USAGE_REPORT=true \
+            -e PROFILE=read-heavy -e SEED=1 -e DATA_CUSTOMERS=500 -e DATA_PRODUCTS=100 -e DATA_ORDERS=5000 "$@"; }
+          if k6 -e ENDPOINT=orders -e DRY_RUN=1 "$K6_IMAGE" run --quiet /loadgen/shop.js > /dev/null 2>&1; then
+            echo "::error::an unknown endpoint was accepted"; exit 1
+          fi
+          k6 -e ENDPOINT=order_history -e RATE=5 -e DURATION=20s -e STRICT=1 -e SUMMARY_FILE=/out/figures.json \
+            "$K6_IMAGE" run --quiet /loadgen/shop.js
+          python3 -c '
+          import json, sys
+          figures = json.load(open(sys.argv[1]))
+          sent = {name: count for name, count, *_ in figures["endpoints"]}
+          if figures["endpoint"] != "order_history" or figures["requests"] < 90 or sent != {"order_history": figures["requests"]}:
+              sys.exit("::error::expected about 100 requests, all of order_history: " + json.dumps(figures))
+          print("- only order_history:", figures["requests"], "requests, every answer as expected")
+          ' "$out/figures.json" | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: The same seed sends the same requests
         run: |
           set -euo pipefail

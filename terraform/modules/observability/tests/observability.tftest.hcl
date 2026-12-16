@@ -421,6 +421,17 @@ run "a_load_test_may_choose_every_profile_but_the_background" {
   }
 }
 
+run "a_load_test_may_choose_one_endpoint_or_all" {
+  assert {
+    condition = (
+      toset(jsondecode(aws_ssm_document.loadtest[0].content).parameters.Endpoint.allowedValues)
+      == setunion(toset(keys(jsondecode(var.loadgen_files["profiles.json"]).endpoints)), ["all"])
+      && jsondecode(aws_ssm_document.loadtest[0].content).parameters.Endpoint.default == "all"
+    )
+    error_message = "A load test may run the profile's whole mix (the default) or one endpoint of profiles.json."
+  }
+}
+
 run "the_load_test_script_gets_exactly_the_documented_parameters" {
   # A {{ Name }} without a parameter fails the document; a parameter without a {{ Name }} does nothing
   assert {

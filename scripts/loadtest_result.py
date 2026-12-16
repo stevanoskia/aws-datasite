@@ -27,19 +27,31 @@ PATTERNS = {
     "Warmup": r"^[0-9]{1,4}[sm]$",
     "Seed": r"^[0-9]{1,9}$",
 }
-INPUTS = {"Profile": "PROFILE", "Rate": "RATE", "Peak": "PEAK", "Duration": "DURATION", "Warmup": "WARMUP", "Seed": "SEED"}
+INPUTS = {
+    "Profile": "PROFILE", "Endpoint": "ENDPOINT", "Rate": "RATE", "Peak": "PEAK",
+    "Duration": "DURATION", "Warmup": "WARMUP", "Seed": "SEED",
+}  # fmt: skip
+ALL = "all"  # every endpoint of the profile's mix
 
 
 class Refused(Exception):
     pass
 
 
+def traffic() -> dict:
+    return json.loads((ROOT / "loadgen/profiles.json").read_text(encoding="utf-8"))
+
+
 def profiles() -> dict:
-    return json.loads((ROOT / "loadgen/profiles.json").read_text(encoding="utf-8"))["profiles"]
+    return traffic()["profiles"]
 
 
 def test_profiles() -> list[str]:
     return sorted(name for name in profiles() if name != "background")
+
+
+def endpoint_choices() -> list[str]:
+    return [ALL, *sorted(traffic()["endpoints"])]
 
 
 def seconds(text: str) -> int:
@@ -50,6 +62,8 @@ def parameters(env: dict[str, str]) -> tuple[dict[str, list[str]], int]:
     values = {name: env.get(variable, "").strip() for name, variable in INPUTS.items()}
     if values["Profile"] not in test_profiles():
         raise Refused(f"profile: one of {', '.join(test_profiles())}")
+    if values["Endpoint"] not in endpoint_choices():
+        raise Refused(f"endpoint: one of {', '.join(endpoint_choices())}")
     for name, pattern in PATTERNS.items():
         if not re.fullmatch(pattern, values[name]):
             raise Refused(f"{name.lower()}: not a valid value")
@@ -84,10 +98,11 @@ def is_duration(value) -> bool:
 
 def check(result: dict) -> dict:
     """Refuses anything but the expected form: only then may it be printed."""
-    endpoints = {name for profile in profiles().values() if isinstance(profile["mix"], dict) for name in profile["mix"]}
+    endpoints = set(traffic()["endpoints"])
     fields = {
         "v": lambda v: v == 1 and type(v) is int,
         "profile": lambda v: v in test_profiles(),
+        "endpoint": lambda v: v in endpoint_choices(),
         "seed": is_count,
         "rate": is_number,
         "duration_s": is_count,
@@ -134,8 +149,9 @@ def ms(value) -> str:
 
 def table(result: dict) -> str:
     total = result["ms"]
+    only = "" if result["endpoint"] == ALL else f", only {result['endpoint']}"
     lines = [
-        f"### Load test: {result['profile']}, seed {result['seed']}, {result['rate']}/s for {result['duration_s']} s"
+        f"### Load test: {result['profile']}{only}, seed {result['seed']}, {result['rate']}/s for {result['duration_s']} s"
         f" (warm-up {result['warmup_s']} s), app {result['version'][:7]}",
         "",
         "| requests | per second | unexpected | dropped | most VUs | avg ms | median | p90 | p95 | p99 | max |",

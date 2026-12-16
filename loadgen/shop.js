@@ -1,6 +1,7 @@
 // Traffic for the shop's API (app/shop/main.py). One script: the profile in profiles.json sets the mix and the shape.
 //
 //   PROFILE    background | read-heavy | write-heavy | mixed | spike | soak
+//   ENDPOINT   only the requests of this one endpoint, at the profile's shape (default "all": the profile's mix)
 //   RATE       requests per second (spike: the rate before and after the burst), default from the profile
 //   PEAK       spike only: the burst is PEAK times RATE
 //   DURATION   for example 30s, 10m, 2h; default from the profile
@@ -25,7 +26,11 @@ const name = env.PROFILE || 'background';
 const profile = settings.profiles[name];
 if (!profile) throw new Error(`unknown PROFILE ${name}; known: ${Object.keys(settings.profiles).join(', ')}`);
 
-const mix = typeof profile.mix === 'string' ? settings.profiles[profile.mix].mix : profile.mix;
+const only = env.ENDPOINT && env.ENDPOINT !== 'all' ? env.ENDPOINT : null;
+if (only && !settings.endpoints[only]) throw new Error(`unknown ENDPOINT ${only}; known: ${Object.keys(settings.endpoints).join(', ')}`);
+
+const profileMix = typeof profile.mix === 'string' ? settings.profiles[profile.mix].mix : profile.mix;
+const mix = only ? { [only]: 100 } : profileMix;
 const rate = Number(env.RATE || profile.rate);
 const duration = env.DURATION || profile.duration;
 const seed = Number(env.SEED || 1);
@@ -80,7 +85,8 @@ export const options = {
   scenarios: { [name]: scenario() },
   // Without "url": every product and order number would be a series of its own in Prometheus
   systemTags: ['status', 'method', 'name', 'scenario', 'expected_response', 'check'],
-  tags: { profile: name, seed: String(seed) },
+  // One endpoint alone is not the profile: it gets a name of its own in Prometheus and on the dashboard
+  tags: { profile: only ? `only-${only}` : name, seed: String(seed) },
   thresholds: thresholds(),
   summaryTrendStats: ['avg', 'med', 'p(90)', 'p(95)', 'p(99)', 'max'],
   discardResponseBodies: true,
@@ -233,6 +239,7 @@ export function figures(data) {
   return {
     v: 1,
     profile: name,
+    endpoint: only || 'all',
     seed,
     rate,
     duration_s: total,
