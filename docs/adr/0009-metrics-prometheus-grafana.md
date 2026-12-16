@@ -226,6 +226,8 @@ Code: [`modules/observability`](../../terraform/modules/observability/main.tf), 
 - The plugin's source, in both versions (12.11.3, 12.11.5): it passes such an expression, its period and its label on unchanged.
 - The right, in the IAM simulator with the permissions boundary: this database allowed; another database, and another action of
   Performance Insights, denied.
+- On the server: both panels show their lines, with a load test in them. CloudTrail shows six requests by the monitoring server's role for
+  one look at the dashboard, one per value, all allowed.
 - Offline: module tests (the right names the given database only, the dashboard gets its ID, a pattern or the database's name is
   refused) and file tests (only metrics that exist, no ID in the file, only periods the function takes, no panel over another
   one). 25 planted mistakes, all caught.

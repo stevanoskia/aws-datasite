@@ -6,9 +6,10 @@ in the same order, at the same rate, against the same amount of data. The goal a
 with configurable rate, mix and duration. Between tests, a little steady use makes the dashboards and, later, the alerts show
 something real.
 
-The database has only primary and foreign keys so far ([schema](../schema.md)): many lookups read a whole table. Order history
-reads all of `orders` (403 MB), order detail all of `payments` (372 MB), product detail all of `reviews` (142 MB), and the
-reports up to 1.5 GB. The instance (`db.t4g.micro`, 1 GB memory) bursts on CPU credits and on disk throughput.
+The database started with its primary keys as the only indexes ([schema](../schema.md)): many lookups read a whole table. The order
+history read all of `orders` (403 MB) until it got its index ([INV-01](../investigations/01-order-history.md)); order detail reads all
+of `payments` (372 MB), product detail all of `reviews` (142 MB), and the reports up to 1.5 GB. The instance (`db.t4g.micro`, 1 GB
+memory) bursts on CPU credits and on disk throughput.
 
 ## Decision
 **One k6 script for every profile:** [`loadgen/shop.js`](../../loadgen/shop.js) sends the requests, and

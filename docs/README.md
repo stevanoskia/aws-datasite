@@ -31,6 +31,12 @@ answers the same questions: what, why, how, alternatives, why this one, drawback
 | [0013](adr/0013-database-alerts.md) | Alerts about the database and the app |
 | [0014](adr/0014-banner.md) | A banner on the shop's pages while it has a problem |
 
+## Query investigations
+
+| Investigation | Cause and fix |
+|---|---|
+| [INV-01](investigations/01-order-history.md) | The order history of one customer read the whole `orders` table: an index on the customer and the time |
+
 ## Runbooks
 
 | Alert | What it means |

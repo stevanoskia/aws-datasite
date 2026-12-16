@@ -112,9 +112,8 @@ erDiagram
 |---|---|---|---|
 | `orders_customer_id_created_at_idx` on `orders (customer_id, created_at)` ([0008](../db/migrations/0008_order_history_index.sql)) | The order history of one customer, newest first | 51,810 (the whole table) → 14 to 47 | 151 MB |
 
-The figures are from a trial on the full data. Three others were tried for the same statement: `customer_id` alone (44 MB) leaves the
-customers with 100,000 orders at 44,990 pages; `id` as a third column (194 MB) saves at most 3 pages; the status and the total in the
-index as well (322 MB) saves at most 20 pages, and none for the largest customers, at twice the size.
+Under load a call reads 14.5 pages on average. Why this index, and the three others that were tried:
+[INV-01](investigations/01-order-history.md).
 
 ## Views
 
@@ -206,10 +205,10 @@ The load took 31 minutes in two runs and used almost all CPU credits of the inst
 
 | Check | Result |
 |---|---|
-| Migrations on an empty PostgreSQL 18.6, twice; a changed and a failing migration | A second run changes nothing; a changed file is refused; a failing file leaves nothing behind |
+| Migrations on an empty PostgreSQL 18.7, twice; a changed and a failing migration; one without a transaction that fails halfway, runs again, or meets another run | A second run changes nothing; a changed file is refused; a failing file leaves nothing behind, or isn't recorded and runs again; the second of two runs stops at once |
 | Tables, roles and views ([tests](../db/tests/schema.sql)) | Pass |
 | Generated data, small size ([checks](../db/seed/checks.sql)): totals, skew, time order, repeatability, continuing after a stop | Pass |
-| Deliberate mistakes in the SQL ([list](../db/tests/break_it.py)) | 34 of 34 caught |
+| Deliberate mistakes in the SQL and in the migration script ([list](../db/tests/break_it.py)) | 54 of 54 caught |
 | Full load on RDS | All batches loaded, no error in the database log; order status as designed |
 
 ## Outcome and further improvements
