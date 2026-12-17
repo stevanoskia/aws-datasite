@@ -67,9 +67,10 @@ Code: [`modules/rds-postgres`](../../terraform/modules/rds-postgres/main.tf), [`
   `pg_stat_statements`, of each database and of each table (`n_dead_tup`, `n_mod_since_analyze`, `last_autovacuum`). The morning's start
   is clean and keeps them.
 - **Autovacuum counts from zero each day:** it decides by those counters. RDS vacuums a table when a tenth of its rows are dead, and
-  analyzes it when a twentieth changed. The background traffic writes about 6,300 requests a day (4,500 events, 1,000 orders,
-  720 reviews) into tables of 0.1 to 15 million rows, so no large table reaches either limit within a day: their dead rows and their
-  planner statistics are not maintained automatically. `pg_stat_statements` holds at most one working day.
+  analyzes it when a twentieth changed. The background traffic adds about 6,300 rows a day (4,500 events, 1,000 orders,
+  720 reviews) and changes the status of up to 9,700 orders and their payments, in tables of 0.1 to 15 million rows. So no
+  large table reaches either limit within a day: their dead rows and their planner statistics are not maintained automatically.
+  `pg_stat_statements` holds at most one working day.
 - **Every reload of the settings,** each morning's start included, logs that RDS's own `unix_socket_permissions` needs a
   restart and that the configuration file "contains errors; unaffected changes were applied". Both come from RDS, not
   from this parameter group, and the other settings apply.

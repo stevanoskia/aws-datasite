@@ -22,11 +22,23 @@
     "add_review": { "kind": "write", "cost": "cheap", "reads": "one insert" },
     "change_status": { "kind": "write", "cost": "cheap", "reads": "order by key, its payment through the index on order_id, stock by key" }
   },
+  "flows": {
+    "work_orders": {
+      "about": "Lists the oldest orders of one open status and moves a few of them one step on, if they were placed long enough ago",
+      "requests": ["orders_by_status", "change_status"],
+      "list": 20, "at_most": 5,
+      "steps": {
+        "pending": { "to": "paid", "after_hours": 1 },
+        "paid": { "to": "shipped", "after_hours": 24 },
+        "shipped": { "to": "delivered", "after_hours": 72 }
+      }
+    }
+  },
   "profiles": {
     "background": {
       "about": "All day on the app server: a little real use, only requests that read no big table in full",
       "shape": "constant", "rate": 1.5, "duration": "13h",
-      "mix": { "customer": 35, "product_search": 35, "daily_sales": 20,
+      "mix": { "customer": 32, "product_search": 35, "daily_sales": 20, "work_orders": 3,
                "add_event": 7, "place_order": 2, "add_review": 1 }
     },
     "read-heavy": {

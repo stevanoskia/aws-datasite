@@ -1,9 +1,9 @@
 # Runs the traffic generator (loadgen/) for real: every profile for a few seconds against the app on PostgreSQL 18
 # with the small data set, sending its results to Prometheus configured as on the monitoring server. No AWS access.
 #
-# Proves: the background traffic reads no big table in full, every request of every profile gets an expected answer
-# (STRICT=1), the same seed sends the same requests, and the results arrive in Prometheus under the names and labels
-# the dashboards use (listed in the run's summary). The database exporter runs too, as on the monitoring server, with
+# Proves: the background traffic reads no big table in full and moves open orders on, every request of every profile gets
+# an expected answer (STRICT=1), the same seed sends the same requests, and the results arrive in Prometheus under the names
+# and labels the dashboards use (listed in the run's summary). The database exporter runs too, as on the monitoring server, with
 # the migrations' login shop_monitor: its metrics must arrive the same way, and every one of its collectors must work.
 # Grafana starts with the servers' settings and files: it must load every dashboard and listen on localhost only. What
 # its CloudWatch panels show can't be tested here (no AWS access): scripts/tests/test_log_dashboards.py checks the searches.
@@ -93,7 +93,8 @@ jobs:
       # The background traffic runs all day on the real database, so it must read no big table in full: an endpoint
       # wrongly labelled "cheap" did, and used up the database's disk burst and CPU credits (ADR-0010). PostgreSQL counts
       # every full read per table (seq_scan). Here, right after the app started, no other traffic mixes into the count.
-      - name: The background traffic reads no big table in full
+      # Nothing else moves an order on, and an answer 409 counts as expected: so the orders themselves are looked at too
+      - name: The background traffic reads no big table in full and moves open orders on
         run: |
           set -euo pipefail
           python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
@@ -117,11 +118,13 @@ jobs:
                   sys.exit(1)
               return done.stdout.strip(), done.stderr
 
+          def psql(query):
+              return subprocess.run(["psql", "-X", "-At", "-F", " ", "-d", "loadgen", "-c", query],
+                                    check=True, capture_output=True, text=True).stdout
+
           def counters():
               """Per table of the shop: full reads, inserted rows."""
-              query = "select relname, seq_scan, n_tup_ins from pg_stat_user_tables where schemaname = 'shop'"
-              out = subprocess.run(["psql", "-X", "-At", "-F", " ", "-d", "loadgen", "-c", query],
-                                   check=True, capture_output=True, text=True).stdout
+              out = psql("select relname, seq_scan, n_tup_ins from pg_stat_user_tables where schemaname = 'shop'")
               return {name: (int(scans), int(rows)) for name, scans, rows in (line.split() for line in out.splitlines())}
 
           # The seed fixes the requests: the dry run plans the same 300 as the measured run below
@@ -131,6 +134,7 @@ jobs:
           print(f"- {len(planned)} requests, seed 1: " + ", ".join(f"{name} {planned.count(name)}" for name in sorted(mix)))
           problems = [f"{name} is not among the planned requests: raise ITERATIONS" for name in mix if name not in planned]
 
+          start = int(psql("select ceil(extract(epoch from now()))"))
           before = counters()
           summary, _ = k6("RATE=30", "DURATION=10s", "STRICT=1")  # 30 per second for 10 seconds: those 300 requests
           time.sleep(11)  # a session reports its counters at the latest 10 seconds after it went idle
@@ -146,6 +150,21 @@ jobs:
           ]
           if after["events"][1] == before.get("events", (0, 0))[1]:
               problems.append("events got no new rows: the counters did not see the run, so nothing was measured")
+
+          # After the counters: this reads the orders in full. The generated ones are weeks old, so none has to wait
+          old, left, new, too_early = map(int, psql(f"""
+              select count(*) filter (where created_at < to_timestamp({start}) and updated_at >= to_timestamp({start})),
+                     count(*) filter (where created_at < to_timestamp({start}) and status = 'pending'),
+                     count(*) filter (where created_at >= to_timestamp({start})),
+                     count(*) filter (where created_at >= to_timestamp({start}) and status <> 'pending')
+              from shop.orders""").split())
+          print(f"- orders moved on: {old} old ones ({left} still pending); of the {new} placed in this run, {too_early}")
+          if old == 0:
+              problems.append("no open order was moved on (work_orders in loadgen/shop.js)")
+          elif left > 0 or new == 0:
+              problems.append(f"{left} old orders still pending, {new} new ones: the run never got to a new order, so nothing shows that those wait")
+          if too_early > 0:
+              problems.append(f"{too_early} of {new} orders were moved on right after they were placed: they have to wait (after_hours in profiles.json)")
           for problem in problems:
               print(f"::error::{problem}")
           sys.exit(1 if problems else 0)

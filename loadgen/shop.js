@@ -189,8 +189,26 @@ const ENDPOINTS = {
   change_status: (r) => send('PUT', `/orders/${order(r)}/status`, { status: 'returned' }, 200, 409),
 };
 
-for (const endpoint of Object.keys(mix)) {
-  if (!ENDPOINTS[endpoint]) throw new Error(`profile ${name}: unknown endpoint ${endpoint}`);
+// Several requests: the answer to the first one decides the others. Each counts as the endpoint it calls.
+const FLOWS = {
+  work_orders: (r) => {
+    const { list, at_most: atMost, steps } = settings.flows.work_orders;
+    const status = oneOf(r, Object.keys(steps));
+    const { to, after_hours: hours } = steps[status];
+    // Without the fraction of a second: JavaScript only promises to read one of three digits
+    const age = (placed) => Date.now() - Date.parse(placed.created_at.replace(/\.\d+/, ''));
+    return {
+      ...get(`/orders?status=${status}&limit=${list}`),
+      counts_as: 'orders_by_status',
+      // 409: another pass had the same list and was faster
+      follow_up: (orders) => orders.filter((placed) => age(placed) >= hours * 3600000).slice(0, atMost)
+        .map(({ id }) => ({ ...send('PUT', `/orders/${id}/status`, { status: to }, 200, 409), counts_as: 'change_status' })),
+    };
+  },
+};
+
+for (const choice of Object.keys(mix)) {
+  if (!ENDPOINTS[choice] && !FLOWS[choice]) throw new Error(`profile ${name}: unknown endpoint ${choice}`);
 }
 const weights = Object.entries(mix);
 const weightSum = weights.reduce((sum, [, weight]) => sum + weight, 0);
@@ -207,24 +225,33 @@ function choose(r) {
 export function plan(n) {
   const r = random(n);
   const endpoint = choose(r);
-  return { endpoint, ...ENDPOINTS[endpoint](r) };
+  return { endpoint, ...(ENDPOINTS[endpoint] || FLOWS[endpoint])(r) };
+}
+
+const bodyOf = (request) => (request.body === undefined ? null : JSON.stringify(request.body));
+
+function ask(request) {
+  const body = bodyOf(request);
+  const response = http.request(request.method, `${baseUrl}${request.path}`, body, {
+    headers: body ? { 'Content-Type': 'application/json' } : {},
+    tags: { name: request.counts_as || request.endpoint },
+    responseCallback: http.expectedStatuses(...request.expected),
+    responseType: request.follow_up ? 'text' : 'none',
+    timeout: '60s',
+  });
+  check(response, { 'expected status': (res) => request.expected.includes(res.status) });
+  return response;
 }
 
 export default function () {
   const n = exec.scenario.iterationInTest;
   const request = plan(n);
-  const body = request.body === undefined ? null : JSON.stringify(request.body);
   if (env.DRY_RUN === '1') {
-    console.log(`${n} ${request.endpoint} ${request.method} ${request.path} ${body || ''}`);
+    console.log(`${n} ${request.endpoint} ${request.method} ${request.path} ${bodyOf(request) || ''}`);
     return;
   }
-  const response = http.request(request.method, `${baseUrl}${request.path}`, body, {
-    headers: body ? { 'Content-Type': 'application/json' } : {},
-    tags: { name: request.endpoint },
-    responseCallback: http.expectedStatuses(...request.expected),
-    timeout: '60s',
-  });
-  check(response, { 'expected status': (res) => request.expected.includes(res.status) });
+  const response = ask(request);
+  if (request.follow_up && response.status === 200) request.follow_up(response.json()).forEach(ask);
 }
 
 // --- The run's figures ----------------------------------------------------------------------

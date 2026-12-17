@@ -17,7 +17,7 @@ on disk throughput.
 
 | Profile | Shape | Reads / writes | Default rate, duration |
 |---|---|---|---|
-| `background` | constant | 90 / 10, only endpoints that read no big table in full | 1.5 per second, 13 hours |
+| `background` | constant | 90 / 10, plus the status changes of the orders it works on; only endpoints that read no big table in full | 1.5 per second, 13 hours |
 | `read-heavy` | constant | 90 / 10 | 5 per second, 10 minutes |
 | `write-heavy` | constant | 30 / 70 | 5 per second, 10 minutes |
 | `mixed` | constant | 60 / 40 | 5 per second, 10 minutes |
@@ -39,13 +39,20 @@ on disk throughput.
   product and order number would become a series of its own. Each run carries `profile` and `seed` labels.
 - **Background traffic:** a `traffic` container on the app server runs the `background` profile at 1.5 requests per second
   (stack variable `background_rate`; 0 removes the container). It uses only the endpoints marked `cheap`: customer by key,
-  product search (25 MB, stays in memory), daily sales from the materialized view, and the inserts of events, orders and
-  reviews. `cheap` means that the endpoint reads none of the big tables in full: `customers`, `orders`, `order_items`,
+  product search (25 MB, stays in memory), daily sales from the materialized view, the inserts of events, orders and
+  reviews, and the work on open orders (below). `cheap` means that the endpoint reads none of the big tables in full: `customers`, `orders`, `order_items`,
   `payments`, `reviews` and `events`, each above 40 MB in the full data set. The loadgen workflow measures it: right after
   the app starts, it sends the profile's 300 requests of seed 1 and reads PostgreSQL's per-table count of full reads
   (`seq_scan`). It runs in the host network like Alloy, because the app listens on the server's localhost only, and
   it publishes no port. It sends no usage report to Grafana Labs (`K6_NO_USAGE_REPORT`). It runs while the server runs
   (weekdays 07:00–19:00) and starts again after 13 hours or after a restart.
+- **Open orders are worked on:** placing an order leaves it `pending`, and nothing in the shop moves it on by itself. So 3 of 100
+  background requests are a pass over the open orders (`work_orders`, a *flow* in `profiles.json`): it lists the 20 oldest orders
+  that are `pending`, `paid` or `shipped`, and moves up to 5 of them one step on, through the API like any other client. An order
+  is paid 1 hour after it was placed, shipped after 1 day and delivered after 3 days. In Prometheus the requests count as the
+  endpoints they call, `orders_by_status` and `change_status`.
+- **Flows belong to the background traffic only.** What a pass asks for depends on the orders at that moment, so a load test that
+  contains one could not be repeated. The load test button doesn't offer it, and a test refuses it in the other profiles.
 - **Delivery:** the stack `40-observability` reads `loadgen/*.js` and `*.json` and writes them to the app server with the
   collector's files ([`modules/observability`](../../terraform/modules/observability/main.tf)). A change in `loadgen/`
   therefore goes through an approved infrastructure apply, and the infra workflow plans for it.
@@ -57,11 +64,21 @@ on disk throughput.
 | JMeter | Many protocols, a GUI | JVM memory on a 2 GB server; test plans are XML | Too heavy for the app server |
 | k6 remote-write output | No receiver to enable | Deprecated in k6 2.4, to be removed in k6 3 | The OpenTelemetry output is k6's recommended way, and Prometheus receives it directly |
 | Background traffic with the full mix | More realistic | Full scans all day: CPU credits and disk burst used up (in unlimited mode, extra CPU is charged), and every measurement during working hours disturbed | Only cheap endpoints until indexes exist |
+| Move orders on with SQL on a schedule (`pg_cron`) | No requests; keeps pace whatever the traffic does | Goes around the app: its rules, its locks, the payment | The status changes are useful traffic themselves: updates, not only inserts |
+| Only as many status changes as new orders | A third of the writes at first; the share of pending orders stays as it was | A new order waits behind about 18,000 older ones, some three weeks | Orders that move within days look like a shop |
 | Load from GitHub's runners | No load on the app server | The app and the database are not reachable from outside the VPC (ADR-0003) | Not possible without opening the network |
 
 ## Consequences
 - **Cost:** no new resources. The background traffic writes about 0.15 rows per second (events, orders, reviews), so the
   tables keep growing during working hours. That growth is measured with the size snapshots.
+- **Status changes come on top of the 1.5 requests per second:** up to 9,700 a working day while old open orders are left, then about
+  3,000, three for every new order. A simulation with the real script and the open orders of 17 December clears them in 19 working
+  days. After that about 90 orders are pending, 900 paid and 2,000 shipped at any time, and writes are 13 to 14 % of all requests.
+- **Pending orders become rarer:** from 0.36 % of all orders to almost none. Investigations that need a rare status have `cancelled` (1 %)
+  and `returned` (0.4 %), which the background traffic doesn't touch.
+- **The list works like a queue, which is hard on an index.** It always starts at the oldest open order, where the entries of orders that moved
+  on are left behind until a vacuum removes them. Autovacuum starts when a tenth of the table changed, about 500,000 rows, and its
+  counters are reset every evening ([ADR-0005](0005-database.md)): it never starts for this. The pages per call of `orders_by_status` show the effect.
 - **Measurements:** the background traffic is part of what the database sees. A measured run stops it first and starts it
   again afterwards.
 - **A label is a claim until it is measured:** `orders_delivered` (`/orders?status=delivered&limit=20`) was first marked
@@ -79,7 +96,10 @@ on disk throughput.
 
 ## Validation
 - File tests ([`test_loadgen.py`](../../scripts/tests/test_loadgen.py)):
-  - The background profile uses only cheap endpoints.
+  - The background profile uses only cheap endpoints, those of its flow included.
+  - Each step of the flow is one the app allows, the steps lead from `pending` to `delivered`, and each waits longer than the one before.
+    No step starts at `delivered`: listing those orders reads the whole table ([INV-03](../investigations/03-orders-by-status.md)).
+  - No other profile contains the flow.
   - Each profile has the read/write share it claims, and its weights add up to 100.
   - The script has a request for every endpoint and no other; every request is a route of the app, with the method that
     fits its kind.
@@ -104,7 +124,12 @@ on disk throughput.
   planned `orders_delivered` request. The other tables read in full were small: `products`, `mv_product_rating`, `inventory`.
   With the new mix the step passed: no big table was read in full, only `products` (116 times), `mv_product_rating` (86)
   and `inventory` (4).
-- Effect on the database, from its log files and CloudWatch:
+- The same step looks at the orders themselves, because a refused status change (409) is an expected answer: it fails when no old order moved
+  on, when an order placed in this run moved, or when the run never got as far as a new order.
+- The flow's script ran outside k6 against a stand-in shop with the app's rules and about 43,000 open orders, as many as on 17 December, for 25 working
+  days: always the oldest order first, none too early, none refused.
+- 25 deliberate mistakes in the flow, its settings, the app's rules and the workflow's check: all caught.
+- Effect of taking `orders_delivered` out of the mix, from the database's log files and CloudWatch:
 
   | | Old mix | New mix, first 10 working hours |
   |---|---|---|
