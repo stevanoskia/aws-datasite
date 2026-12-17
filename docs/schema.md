@@ -116,9 +116,8 @@ erDiagram
 **Order history:** under load a call reads 14.5 pages on average. Why this index, and the three others that were tried:
 [INV-01](investigations/01-order-history.md).
 
-**Payments of an order:** the figures are from a trial on the full data. A hash index (128 MB) reads 2 pages, but is larger and takes
-longer to build. A BRIN index has only 72 kB, because the table is stored in the order of its orders; but every changed payment moves to the
-end of the table, and 62 of them were enough to raise most reads from 42 to 136 pages.
+**Payments of an order:** under load, showing an order reads 4 pages. Why not a hash index or a BRIN index with only 72 kB:
+[INV-02](investigations/02-order-payments.md).
 
 ## Views
 
@@ -213,7 +212,7 @@ The load took 31 minutes in two runs and used almost all CPU credits of the inst
 | Migrations on an empty PostgreSQL 18.7, twice; a changed and a failing migration; one without a transaction that fails halfway, runs again, or meets another run | A second run changes nothing; a changed file is refused; a failing file leaves nothing behind, or isn't recorded and runs again; the second of two runs stops at once |
 | Tables, roles and views ([tests](../db/tests/schema.sql)) | Pass |
 | Generated data, small size ([checks](../db/seed/checks.sql)): totals, skew, time order, repeatability, continuing after a stop | Pass |
-| Deliberate mistakes in the SQL and in the migration script ([list](../db/tests/break_it.py)) | 54 of 54 caught |
+| Deliberate mistakes in the SQL and in the migration script ([list](../db/tests/break_it.py)) | 56 of 56 caught |
 | Full load on RDS | All batches loaded, no error in the database log; order status as designed |
 
 ## Outcome and further improvements

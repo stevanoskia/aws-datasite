@@ -52,7 +52,8 @@ container can't reach that role: the metadata service answers only one network h
   with newer tables. A change that can't be undone by a new migration needs the snapshot.
 - **A migration without a transaction can stop halfway.** It isn't recorded then, and its file is written so that it can run again.
 - **The background traffic pauses during a migration.** Building an index `concurrently` takes no lock that stops the app, but it needs
-  memory and disk: in a trial next to the traffic (four builds and test queries in five minutes) about 8 % of the requests failed.
+  memory and disk: in a trial next to the traffic (four builds and test queries in five minutes) about 8 % of the requests failed. Careful
+  settings (one process, little memory) are not enough by themselves: with the traffic running, 14 requests failed during two such builds.
 - **Migration detection compares the push with the previous one;** a run started by hand migrates only when asked to. Before the snapshot
   the pipeline waits until the database is available: during its daily backup it refuses snapshots.
 - **The comparison doesn't notice a migration that failed earlier:** the deploy then refuses (exit 10), and the migration is started by hand.
@@ -79,6 +80,7 @@ container can't reach that role: the metadata service answers only one network h
 | Deploy of an older version by hand | Healthy after 15 s |
 | Graceful stop on the server (the same version deployed again) | The old version finished in 0.1 s; the database logged its two connections as normal disconnections, without "Connection reset by peer" (2 at the deploy before, which removed the container at once); the app was away 2.4 s |
 | Migration without a transaction on the real database (an index on 5 million orders) | Done in 22 s; the background traffic paused and came back; no request failed, no error in the database log; the deploy followed by itself |
+| A second one (an index on 5 million payments) | Built in 19.7 s; no request failed, no error in the database log |
 | A commit that was never built; shell code as input | Both refused before anything reached the server |
 | All public pipeline logs (43 runs) | No account ID, address, key or password |
 

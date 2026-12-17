@@ -119,7 +119,8 @@ memory ([ADR-0008](../adr/0008-deployment.md)):
 | Time | 44.7 s | 22 s |
 | Failed requests | 38 (all four builds and their test queries) | 0 |
 
-How much the pause and the smaller memory each contributed was not measured.
+How much the pause and the smaller memory each contributed was not measured here. [INV-02](02-order-payments.md) shows that the smaller
+memory alone is not enough.
 
 ## 6. After
 Same workload, same seed. The background traffic had added about 200 orders in between.
