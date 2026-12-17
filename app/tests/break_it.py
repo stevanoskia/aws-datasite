@@ -133,11 +133,41 @@ MISTAKES = [
 ]  # fmt: skip
 ONCE = "\n\n_kept = {}\n\n\ndef _once(path):\n    return _kept.setdefault(path, path.read_text().strip())\n"
 
+# Everything the tests read: the deploy script belongs to it (connection budget)
+FOLDERS = ["app", "db", "terraform/modules/app-deploy"]
+# The quick tests first: a mistake they catch skips the slow ones (the outage alone takes about 25 s)
+ALL_TESTS = ["tests/unit", "tests/integration"]
+
+
+def copy(tmp: str) -> None:
+    for folder in FOLDERS:
+        shutil.copytree(ROOT / folder, Path(tmp, folder), ignore=shutil.ignore_patterns(".venv", "__pycache__", ".terraform"))
+
+
+def result(tmp: str, tests: list[str]) -> tuple[str, str]:
+    """passed, failed (a test noticed something) or broken (the tests could not run), and pytest's line about it."""
+    command = [sys.executable, "-m", "pytest", "-x", "-q", "-p", "no:cacheprovider", *tests]
+    try:
+        run = subprocess.run(command, cwd=Path(tmp, "app"), capture_output=True, text=True, timeout=300, env=os.environ)
+    except subprocess.TimeoutExpired:
+        return "broken", "timeout"
+    failed = [line for line in run.stdout.splitlines() if line.startswith(("FAILED", "ERROR"))]
+    outcome = {0: "passed", 1: "failed" if failed else "broken"}.get(run.returncode, "broken")
+    return outcome, (failed or run.stdout.splitlines() or ["-"])[-1]
+
+
+# A test that fails in every copy would "catch" every mistake
+with tempfile.TemporaryDirectory() as tmp:
+    copy(tmp)
+    outcome, reason = result(tmp, ALL_TESTS)
+    if outcome != "passed":
+        sys.exit(f"the tests don't pass without a mistake, so this run would prove nothing: {reason}")
+    print("without a mistake all tests pass", flush=True)
+
 missed = 0
 for file, name, old, new, *only in MISTAKES:
     with tempfile.TemporaryDirectory() as tmp:
-        for folder in ("app", "db"):
-            shutil.copytree(ROOT / folder, Path(tmp, folder), ignore=shutil.ignore_patterns(".venv", "__pycache__"))
+        copy(tmp)
         path = Path(tmp, "app", file)
         text = path.read_text(encoding="utf-8")
         if text.count(old) != 1:
@@ -145,15 +175,8 @@ for file, name, old, new, *only in MISTAKES:
             missed += 1
             continue
         path.write_text(text.replace(old, new) + (ONCE if "_once(" in new else ""), encoding="utf-8")
-        # The quick tests first: a mistake they catch skips the slow ones (the outage alone takes about 25 s)
-        tests = only[0] if only else ["tests/unit", "tests/integration"]
-        command = [sys.executable, "-m", "pytest", "-x", "-q", "-p", "no:cacheprovider", *tests]
-        try:
-            run = subprocess.run(command, cwd=Path(tmp, "app"), capture_output=True, text=True, timeout=300, env=os.environ)
-            failed = [line for line in run.stdout.splitlines() if line.startswith(("FAILED", "ERROR"))]
-            caught, reason = run.returncode == 1 and bool(failed), (failed or run.stdout.splitlines() or ["-"])[-1]
-        except subprocess.TimeoutExpired:
-            caught, reason = False, "timeout"
+        outcome, reason = result(tmp, only[0] if only else ALL_TESTS)
+    caught = outcome == "failed"
     print("caught     " if caught else "MISSED     ", file, "|", name, "|", reason[:140], flush=True)
     missed += not caught
 print(len(MISTAKES) - missed, "of", len(MISTAKES), "caught")

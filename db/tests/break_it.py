@@ -70,6 +70,14 @@ MISTAKES = [
     (F, "sequences not moved", "perform setval(pg_get_serial_sequence('shop.orders', 'id'), (select max(id) from shop.orders));", ""),
     (F, "events out of order", "gen.moment(s.starts_at, s.ends_at, e.id, s.events)", "gen.moment(s.starts_at, s.ends_at, s.events - e.id, s.events)"),
 ]
+# A test that always fails would "catch" every mistake
+with tempfile.TemporaryDirectory() as tmp:
+    copy = os.path.join(tmp, "db")
+    shutil.copytree(HERE, copy)
+    run = subprocess.run(["bash", os.path.join(copy, "test.sh")], capture_output=True, text=True, timeout=300)
+    if run.returncode != 0:
+        sys.exit("the tests don't pass without a mistake, so this run would prove nothing: " + (run.stderr.strip().splitlines() or ["-"])[-1])
+
 missed = 0
 for file, name, old, new in MISTAKES:
     with tempfile.TemporaryDirectory() as tmp:
