@@ -12,7 +12,7 @@ database, behave correctly under parallel requests, and run on a small server.
 | SQL | All statements in [one file](../../app/shop/sql.py), values only as parameters | Each statement can be read, copied into `EXPLAIN` and improved on its own |
 | Names | Every statement starts with a comment such as `/* order_history */` | It can be recognised in `pg_stat_statements` and in the server log |
 | Connections | Pool of 2 to 4, borrowed only after the input is known to be valid, each one checked before it is lent | The instance has memory for only a few heavy statements at once (see Connection budget); a bad request must not use a connection; a connection closed while it waited is replaced, not used |
-| Prepared statements | After 5 executions, adjustable or off | Needed to compare generic and custom plans |
+| Prepared statements | After 5 executions, adjustable or off; never for a statement that needs a different plan for some values (`orders_by_status`) | Saves parsing and planning. But PostgreSQL may keep one plan for all values, and that plan can't use an index that leaves some of them out |
 | Transactions | Reads run without one; writes use one explicitly | Fewer round trips; a failed order leaves nothing behind |
 | Locks | Stock is changed in product order; an order's status is changed under a row lock | No deadlocks between orders, nothing sold or given back twice |
 | Limits | Statement timeout 30 s, wait for a connection 5 s (none while the database is away), page size at most 100 | One slow statement can't block everything |

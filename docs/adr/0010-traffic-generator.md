@@ -7,7 +7,7 @@ with configurable rate, mix and duration. Between tests, a little steady use mak
 something real.
 
 The database started with its primary keys as the only indexes ([schema](../schema.md)): many lookups read a whole table. The order
-history read all of `orders` (403 MB) and order detail all of `payments` (372 MB) until they got their index; product detail still
+history and the lists of open orders read all of `orders` (403 MB), order detail all of `payments` (372 MB), until they got their index; product detail still
 reads all of `reviews` (142 MB), and the reports up to 1.5 GB. The instance (`db.t4g.micro`, 1 GB memory) bursts on CPU credits and
 on disk throughput.
 

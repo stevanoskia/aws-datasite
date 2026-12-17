@@ -42,7 +42,7 @@ class Session:
         started = time.perf_counter()
         try:
             with self.connection.cursor(row_factory=dict_row) as cursor:
-                cursor.execute(query.text, values)
+                cursor.execute(query.text, values, prepare=query.prepare)
                 return (cursor.fetchall() if rows else []), cursor.rowcount
         except psycopg.Error as error:
             self.metrics.query_errors.labels(query.name, error.sqlstate or "none").inc()

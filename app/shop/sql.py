@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 class Query:
     name: str
     body: str
+    prepare: bool | None = None  # None: after some executions (settings.py), False: never
     text: bytes = field(init=False)
 
     def __post_init__(self) -> None:
@@ -91,6 +92,8 @@ ORDER_PAYMENTS = Query(
     """,
 )
 
+# Never prepared: PostgreSQL may keep one plan for all values of a prepared statement. The index leaves out the delivered
+# orders, so such a plan can't use it, and every status would read the whole table
 ORDERS_BY_STATUS = Query(
     "orders_by_status",
     """
@@ -100,6 +103,7 @@ ORDERS_BY_STATUS = Query(
     order by created_at, id
     limit %(limit)s
     """,
+    prepare=False,
 )
 
 # --- Products ------------------------------------------------------------------------------

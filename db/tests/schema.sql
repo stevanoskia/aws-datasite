@@ -49,6 +49,7 @@ select pg_temp.expect((select (review_count, average_rating) = (2, 3.50) from sh
 select pg_temp.expect((
   select array_agg(pg_get_indexdef(i.indexrelid) order by i.indexrelid::regclass::text) = array[
     'CREATE INDEX orders_customer_id_created_at_idx ON shop.orders USING btree (customer_id, created_at)',
+    'CREATE INDEX orders_status_created_at_id_idx ON shop.orders USING btree (status, created_at, id) WHERE (status <> ''delivered''::text)',
     'CREATE INDEX payments_order_id_idx ON shop.payments USING btree (order_id)'
   ] and bool_and(i.indisvalid)
   from pg_index i

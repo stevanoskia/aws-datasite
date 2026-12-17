@@ -112,12 +112,17 @@ erDiagram
 |---|---|---|---|
 | `orders_customer_id_created_at_idx` on `orders (customer_id, created_at)` ([0008](../db/migrations/0008_order_history_index.sql)) | The order history of one customer, newest first | 51,810 (the whole table) → 14 to 47 | 151 MB |
 | `payments_order_id_idx` on `payments (order_id)` ([0009](../db/migrations/0009_payments_order_index.sql)) | The payments of one order: shown with the order, changed with its status | 47,837 (the whole table) → 4 | 107 MB |
+| `orders_status_created_at_id_idx` on `orders (status, created_at, id) where status <> 'delivered'` ([0010](../db/migrations/0010_orders_by_status_index.sql)) | The oldest orders of a status: open, cancelled or returned ones | 51,796 (the whole table) → 6 to 20 | 5 MB |
 
 **Order history:** under load a call reads 14.5 pages on average. Why this index, and the three others that were tried:
 [INV-01](investigations/01-order-history.md).
 
 **Payments of an order:** under load, showing an order reads 4 pages. Why not a hash index or a BRIN index with only 72 kB:
 [INV-02](investigations/02-order-payments.md).
+
+**Orders by status:** a partial index. The delivered orders, 98 of 100, are left out: a list of them still reads the whole table. With them the
+index would take about 220 MB. The application never prepares this statement ([ADR-0007](adr/0007-application.md)), so that PostgreSQL always knows which
+status is asked for. The figures are from a trial on the full data.
 
 ## Views
 
