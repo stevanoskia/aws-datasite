@@ -37,6 +37,7 @@ answers the same questions: what, why, how, alternatives, why this one, drawback
 |---|---|
 | [INV-01](investigations/01-order-history.md) | The order history of one customer read the whole `orders` table: an index on the customer and the time |
 | [INV-02](investigations/02-order-payments.md) | Showing an order and changing its status read the whole `payments` table: an index on the order |
+| [INV-03](investigations/03-orders-by-status.md) | The list of open orders read the whole `orders` table: an index without the delivered orders, and a statement that is never prepared |
 
 ## Runbooks
 

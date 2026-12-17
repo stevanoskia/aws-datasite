@@ -121,8 +121,8 @@ erDiagram
 [INV-02](investigations/02-order-payments.md).
 
 **Orders by status:** a partial index. The delivered orders, 98 of 100, are left out: a list of them still reads the whole table. With them the
-index would take about 220 MB. The application never prepares this statement ([ADR-0007](adr/0007-application.md)), so that PostgreSQL always knows which
-status is asked for. The figures are from a trial on the full data.
+index would take about 220 MB. The application never prepares this statement, so that PostgreSQL always knows which status is asked for:
+[INV-03](investigations/03-orders-by-status.md).
 
 ## Views
 
@@ -217,7 +217,7 @@ The load took 31 minutes in two runs and used almost all CPU credits of the inst
 | Migrations on an empty PostgreSQL 18.7, twice; a changed and a failing migration; one without a transaction that fails halfway, runs again, or meets another run | A second run changes nothing; a changed file is refused; a failing file leaves nothing behind, or isn't recorded and runs again; the second of two runs stops at once |
 | Tables, roles and views ([tests](../db/tests/schema.sql)) | Pass |
 | Generated data, small size ([checks](../db/seed/checks.sql)): totals, skew, time order, repeatability, continuing after a stop | Pass |
-| Deliberate mistakes in the SQL and in the migration script ([list](../db/tests/break_it.py)) | 56 of 56 caught |
+| Deliberate mistakes in the SQL and in the migration script ([list](../db/tests/break_it.py)) | 58 of 58 caught |
 | Full load on RDS | All batches loaded, no error in the database log; order status as designed |
 
 ## Outcome and further improvements

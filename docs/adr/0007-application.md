@@ -12,7 +12,7 @@ database, behave correctly under parallel requests, and run on a small server.
 | SQL | All statements in [one file](../../app/shop/sql.py), values only as parameters | Each statement can be read, copied into `EXPLAIN` and improved on its own |
 | Names | Every statement starts with a comment such as `/* order_history */` | It can be recognised in `pg_stat_statements` and in the server log |
 | Connections | Pool of 2 to 4, borrowed only after the input is known to be valid, each one checked before it is lent | The instance has memory for only a few heavy statements at once (see Connection budget); a bad request must not use a connection; a connection closed while it waited is replaced, not used |
-| Prepared statements | After 5 executions, adjustable or off; never for a statement that needs a different plan for some values (`orders_by_status`) | Saves parsing and planning. But PostgreSQL may keep one plan for all values, and that plan can't use an index that leaves some of them out |
+| Prepared statements | After 5 executions, adjustable or off; never for a statement that needs a different plan for some values (`orders_by_status`) | Saves parsing and planning. But PostgreSQL may keep one plan for all values, and that plan can't use an index that leaves some of them out ([INV-03](../investigations/03-orders-by-status.md)) |
 | Transactions | Reads run without one; writes use one explicitly | Fewer round trips; a failed order leaves nothing behind |
 | Locks | Stock is changed in product order; an order's status is changed under a row lock | No deadlocks between orders, nothing sold or given back twice |
 | Limits | Statement timeout 30 s, wait for a connection 5 s (none while the database is away), page size at most 100 | One slow statement can't block everything |
@@ -181,7 +181,7 @@ sets no other pool size.
 | 81 tests without a database: settings, the connection budget, refused input, every kind of the error catalogue, the connection record, the pool's log line, answers without a database and with a stand-in that fails on purpose; the database away: answered at once, a free connection still used, pauses between attempts capped and never given up (ten minutes on a clock moved by the test), pages in HTML | Pass |
 | The connection budget's 6 tests | Failed with the pool of 10; 6 of 6 deliberate mistakes caught: pool of 10, login limit 5 (below the pool), a login without a limit, a limit of 72 or -1 (no room for the reserved connections), a pool size set by the deploy |
 | 14 page tests with a stand-in database: empty boxes, filters kept on every page, a next link only when rows follow, wrong addresses | Pass; 10 of 10 deliberate mistakes caught |
-| 60 tests on PostgreSQL 18 with the real migrations and generated data, logged in as `shop_app`, the pages included | Pass |
+| 62 tests on PostgreSQL 18 with the real migrations and generated data, logged in as `shop_app`, the pages included | Pass |
 | 12 parallel orders for the last 5 items | 5 sold, 7 refused, stock 0 |
 | 80 parallel orders with the same products in opposite order | All succeed, no deadlock |
 | 6 parallel cancellations of one order | One succeeds, stock given back once |
@@ -189,7 +189,7 @@ sets no other pool size.
 | The database away for 17 s: a proxy closes every connection and refuses new ones, then lets them through again | First answer `database_unreachable` after the 5 s wait, each later one within 1 s, the shop page in HTML; found again within 8 s |
 | A wrong password, then the right one and a busy pool | `login_failed`, then `pool_exhausted`: an old failure isn't blamed |
 | The login's connection limit set to 0 | `connection_limit_role` |
-| Deliberate mistakes in the code ([list](../../app/tests/break_it.py)) | 108 of 108 caught; one is a pool larger than 4. 15 in the database-away part: a pause not capped, giving up, no check before lending, waiting although the database is away, refusing although a connection is free, pages in JSON, a sent form sent again. 5 of them once more against the outage test alone, which the quicker tests would otherwise always reach first. 17 in the error catalogue: a wrong kind or status, a wait always blamed on busy connections, an attempt not recorded, the pool's line with the address kept, no request ID, no `Retry-After`, errors not counted |
+| Deliberate mistakes in the code ([list](../../app/tests/break_it.py)) | 111 of 111 caught; one is a pool larger than 4. 15 in the database-away part: a pause not capped, giving up, no check before lending, waiting although the database is away, refusing although a connection is free, pages in JSON, a sent form sent again. 5 of them once more against the outage test alone, which the quicker tests would otherwise always reach first. 17 in the error catalogue: a wrong kind or status, a wait always blamed on busy connections, an attempt not recorded, the pool's line with the address kept, no request ID, no `Retry-After`, errors not counted |
 | In the account, after the deploy | The background traffic's refusals are logged as `not_found`; no line of the pool with the database's address |
 | In the account, two morning starts of the database | Every refusal named `database_unreachable` (234 and 249) or `connection_lost` (3 and 3, the database's own restart during its start), none `pool_exhausted`; no 5xx after the start. Each `database_unreachable` answer took the full 5 s wait. The app's first connection came 45 s after the database was ready (both days): the pause between its attempts had grown to about 30 s. After the restart it came 3 and 12 s after the database was ready. These are the reasons for answering at once and capping the pause |
 | In the account, the first morning start with the database-away part (2026-12-07) | 162 refusals, all `database_unreachable`, none `connection_lost` or `pool_exhausted`; at the restart two connection attempts were named `database_starting` ("the database system is shutting down"). 155 answered within 2 ms, 7 after the 5 s wait: 5 that arrived before the app's first connection attempt had ended, 2 at the restart. The app's first connection came 3.6 s after the database was ready, and 0.5 s after it was ready again following the restart (before: 45 s and 3 to 12 s). At most 4 of the app's connections at once, 2 afterwards; no 5xx after the start |
@@ -202,6 +202,10 @@ series of attempts could land just after the database was back. It now uses one 
 
 The first run of the deliberate mistakes caught 36. Two of the others were also stopped by the database's own rules, and one showed a missing
 test (inactive products in the search); the tests were extended.
+
+From 7 to 17 December 2026 these runs proved less than they said: the copy they break lacked the deploy script, which one of the tests reads, so that test
+failed every time and counted 83 of 111 mistakes as caught. The copy is now complete, and the run stops if the tests don't pass
+without a mistake. Repeated like this, every mistake is caught by a test that is about it.
 
 ## Outcome and further improvements
 The API covers all planned kinds of database work, and every request shows its cost in the database. Recommended improvements: pages by key
