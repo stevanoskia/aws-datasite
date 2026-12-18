@@ -1,4 +1,5 @@
 # Tests the database migrations and the data generator on an empty PostgreSQL 18. No AWS access; nothing is deployed.
+# By hand it can run an index trial instead (db/investigations): generated data in the same PostgreSQL, never the shop's database.
 
 name: db
 
@@ -9,6 +10,12 @@ on:
       - "db/**"
       - ".github/workflows/db.yml"
   workflow_dispatch:
+    inputs:
+      trial:
+        description: "Instead of the tests: an index trial on generated data (db/investigations)"
+        type: choice
+        options: [none, 04-event-counts]
+        default: none
 
 permissions:
   contents: read
@@ -20,6 +27,7 @@ concurrency:
 jobs:
   test:
     name: test (migrations, data generator)
+    if: github.event_name != 'workflow_dispatch' || inputs.trial == 'none'
     runs-on: ubuntu-24.04
     services:
       postgres:
@@ -46,3 +54,37 @@ jobs:
       - name: Check that the tests notice mistakes
         if: github.event_name == 'workflow_dispatch'
         run: python3 db/tests/break_it.py
+
+  trial:
+    name: trial (${{ inputs.trial }})
+    if: github.event_name == 'workflow_dispatch' && inputs.trial != 'none'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328 # 18.7, as the shop's database
+        env:
+          POSTGRES_PASSWORD: throwaway # exists only inside this job
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10 --shm-size=256m
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: "5432"
+      PGUSER: postgres
+      PGPASSWORD: throwaway
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run the trial
+        env:
+          TRIAL: ${{ inputs.trial }} # never inline in the script: a run started through the API can send any text
+        run: |
+          case "$TRIAL" in
+            04-event-counts) ;;
+            *) echo "::error::not a trial: refused"; exit 1 ;;
+          esac
+          bash "db/investigations/$TRIAL.sh"
