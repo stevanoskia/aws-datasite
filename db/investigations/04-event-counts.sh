@@ -116,5 +116,29 @@ note "|---|---|---|---|---|---|---|"
 plan "brin128, summarized" "7 days, the endpoint" "" "" ""
 plan "brin128, summarized" "the newest day" "" "" ""
 q -c "drop index shop.trial_events_idx"
+
+# autosummarize: when a row lands in the next range, autovacuum summarizes the full one before it, whether or not the table
+# needs a vacuum. On the shop's database autovacuum never gets to this table (too few inserts for its threshold).
+# The pages of the 7-day window show it without changing anything: every range that is not summarized is read too.
+note ""
+note "#### BRIN with autosummarize"
+q -c "alter system set autovacuum_naptime = '5s'" -c "select pg_reload_conf()" > /dev/null
+q -c "create index trial_events_idx on shop.events using brin (created_at) with (pages_per_range = 128, autosummarize = on)" > /dev/null
+note "- definition: $(value "select pg_get_indexdef('shop.trial_events_idx'::regclass)")"
+summarized=$(q -At -c "prepare counts(timestamptz, timestamptz) as $COUNTS" -c "explain (analyze, buffers) execute counts('2026-10-25', '2026-11-01')" | grep -m1 'Buffers: shared' | grep -o '\(hit\|read\)=[0-9]*' | cut -d= -f2 | awk '{ s += $1 } END { print s + 0 }')
+note "- 7 days, all summarized at the build: $summarized pages"
+q -c "insert into shop.events (event_type, session_id, created_at)
+      select 'view', gen_random_uuid(), timestamptz '2026-12-19 07:00+00' + interval '12 hours' * (g::double precision / 45000)
+      from generate_series(1, 45000) g" > /dev/null
+started=$(date +%s)
+for _ in $(seq 1 24); do
+  pages=$(q -At -c "prepare counts(timestamptz, timestamptz) as $COUNTS" -c "explain (analyze, buffers) execute counts('2026-10-25', '2026-11-01')" | grep -m1 'Buffers: shared' | grep -o '\(hit\|read\)=[0-9]*' | cut -d= -f2 | awk '{ s += $1 } END { print s + 0 }')
+  echo "  $(( $(date +%s) - started )) s after 45,000 more rows: $pages pages"
+  [ "$pages" -le $(( summarized + 128 )) ] && break
+  sleep 5
+done
+note "- 7 days, $(( $(date +%s) - started )) s after 45,000 more rows: $pages pages (at most one open range, 128 pages, may stay unsummarized)"
+note "- ranges brin_summarize_new_values still found: $(value "select brin_summarize_new_values('shop.trial_events_idx')")"
+q -c "drop index shop.trial_events_idx" -c "alter system reset autovacuum_naptime" -c "select pg_reload_conf()" > /dev/null
 [ "$(value "select count(*) from pg_index where indrelid = 'shop.events'::regclass and not indisprimary")" = "0" ] || { echo "an index was left behind" >&2; exit 1; }
 echo "trial done"
