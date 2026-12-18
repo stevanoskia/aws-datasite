@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Investigation 5, the trial: what makes the top products of a period cheaper. Indexes on orders and order_items, and two
-# ways to write the statement, each for a week, a month and a quarter.
+# Investigation 5, the trial: what makes the top products of a period cheaper. Indexes on orders and order_items, three
+# other ways to write the statement and a lower random_page_cost, each for a week, a month and a quarter.
 # Builds customers, products, orders, their lines and payments with the data generator (the same seed and PostgreSQL version
 # as the shop's database, so the same rows in the same order), adds the orders placed by the traffic since, and measures
 # twice: right after a VACUUM, as the generator left the shop's database, and after the status changes that the background
@@ -88,8 +88,31 @@ from (
 join shop.products p on p.id = t.product_id
 order by t.revenue desc, t.product_id
 SQL
-declare -A QUERY=([original]="$ORIGINAL" [grouped]="$GROUPED" [ranged]="$RANGED")
-QUERIES=(original grouped ranged)
+# The same range, its two ends found in one pass over the period's orders. Written as min(id) of a plain table, PostgreSQL
+# looks for the lowest order number by walking the primary key from order 1 until an order lies in the period (it doesn't
+# know that order numbers grow with time); "offset 0" keeps the inner select apart, so the ends come from the time index
+read -r -d '' BOUNDED <<'SQL' || true
+with b as materialized (
+  select min(id) as low, max(id) as high
+  from (select id from shop.orders where created_at >= $1 and created_at < $2 offset 0) w
+)
+select t.product_id, p.name, t.units, t.revenue
+from (
+  select i.product_id, sum(i.quantity) as units, sum(i.quantity * i.unit_price) as revenue
+  from shop.orders o
+  join shop.order_items i on i.order_id = o.id
+  where o.created_at >= $1 and o.created_at < $2
+    and o.status not in ('cancelled', 'returned')
+    and i.order_id between (select low from b) and (select high from b)
+  group by i.product_id
+  order by revenue desc, i.product_id
+  limit $3
+) t
+join shop.products p on p.id = t.product_id
+order by t.revenue desc, t.product_id
+SQL
+declare -A QUERY=([original]="$ORIGINAL" [grouped]="$GROUPED" [ranged]="$RANGED" [bounded]="$BOUNDED")
+QUERIES=(original grouped ranged bounded)
 
 declare -A WINDOW=(
   ["7 days"]="'2026-10-25', '2026-11-01'"
@@ -99,7 +122,7 @@ declare -A WINDOW=(
 WINDOWS=("7 days" "30 days" "90 days")
 in_window() { echo "created_at >= (array[${WINDOW[$1]}]::timestamptz[])[1] and created_at < (array[${WINDOW[$1]}]::timestamptz[])[2]"; }
 
-# The three statements give the same ten products: functions, so that EXCEPT can compare them
+# The statements give the same ten products: functions, so that EXCEPT can compare them
 for name in "${QUERIES[@]}"; do
   q -c "create function top_$name(timestamptz, timestamptz, bigint)
         returns table (pid bigint, pname text, punits bigint, prevenue numeric) language sql stable as \$f\$ ${QUERY[$name]} \$f\$" > /dev/null
@@ -117,13 +140,13 @@ for w in "${WINDOWS[@]}"; do
     count(*), count(*) filter (where status in ('pending', 'paid', 'shipped')), count(*) filter (where status in ('cancelled', 'returned')),
     (select count(*) from shop.order_items i where i.order_id between min(o.id) and max(o.id)), min(id), max(id))
     from shop.orders o where $(in_window "$w")")"
-  for name in grouped ranged; do
+  for name in grouped ranged bounded; do
     differ=$(value "select count(*) from ((select * from top_original(${WINDOW[$w]}, 10) except all select * from top_$name(${WINDOW[$w]}, 10))
       union all (select * from top_$name(${WINDOW[$w]}, 10) except all select * from top_original(${WINDOW[$w]}, 10))) d")
     [ "$differ" = "0" ] || { echo "$name gives other products than the original for $w ($differ rows differ)" >&2; exit 1; }
   done
 done
-note "- the grouped and the ranged statement give the same ten products as the original in every window"
+note "- the grouped, the ranged and the bounded statement give the same ten products as the original in every window"
 
 # One plan: printed in full to the log (stderr), its line of the table to stdout. Pages and temporary pages are the top
 # node's (workers included); heap fetches are summed over the plan's index-only scans.
@@ -188,6 +211,13 @@ measure() {
       for w in "${WINDOWS[@]}"; do rows+=("$(plan "$key" "$name" "$w")"); done
       rows+=("$(plan "$key, one plan for all values" "$name" "30 days" "set plan_cache_mode = force_generic_plan")")
     done
+    # random_page_cost 4 (the default; the shop's parameter group leaves it) prices a read out of order as 4 reads in order: with 1.1 (common for
+    # SSDs) the planner may look up each order's lines through order_items' primary key instead of reading the whole table
+    if [ "$key" = B ]; then
+      for name in original grouped; do
+        for w in "${WINDOWS[@]}"; do rows+=("$(plan "$key, random_page_cost 1.1" "$name" "$w" "set random_page_cost = 1.1")"); done
+      done
+    fi
     drop_all
   done
   note ""
