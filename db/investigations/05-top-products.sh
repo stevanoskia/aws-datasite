@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Investigation 5, the trial: what makes the top products of a period cheaper. Indexes on orders and order_items, three
-# other ways to write the statement and a lower random_page_cost, each for a week, a month and a quarter.
+# other ways to write the statement, a lower random_page_cost and more work_mem, each for a week, a month and a quarter.
 # Builds customers, products, orders, their lines and payments with the data generator (the same seed and PostgreSQL version
 # as the shop's database, so the same rows in the same order), adds the orders placed by the traffic since, and measures
 # twice: right after a VACUUM, as the generator left the shop's database, and after the status changes that the background
@@ -111,8 +111,27 @@ from (
 join shop.products p on p.id = t.product_id
 order by t.revenue desc, t.product_id
 SQL
-declare -A QUERY=([original]="$ORIGINAL" [grouped]="$GROUPED" [ranged]="$RANGED" [bounded]="$BOUNDED")
-QUERIES=(original grouped ranged bounded)
+# The same range with its two ends as values ($4 and $5), as the app would send them after asking for them first: a range
+# between two subquery results is guessed as 0.5 % of the table, a range between two values is read from the statistics
+read -r -d '' LITERAL <<'SQL' || true
+select t.product_id, p.name, t.units, t.revenue
+from (
+  select i.product_id, sum(i.quantity) as units, sum(i.quantity * i.unit_price) as revenue
+  from shop.orders o
+  join shop.order_items i on i.order_id = o.id
+  where o.created_at >= $1 and o.created_at < $2
+    and o.status not in ('cancelled', 'returned')
+    and i.order_id between $4 and $5
+  group by i.product_id
+  order by revenue desc, i.product_id
+  limit $3
+) t
+join shop.products p on p.id = t.product_id
+order by t.revenue desc, t.product_id
+SQL
+declare -A QUERY=([original]="$ORIGINAL" [grouped]="$GROUPED" [ranged]="$RANGED" [bounded]="$BOUNDED" [literal]="$LITERAL")
+QUERIES=(original grouped ranged bounded literal)
+# Every statement takes the same five values: start, end, how many, lowest and highest order number of the period
 
 declare -A WINDOW=(
   ["7 days"]="'2026-10-25', '2026-11-01'"
@@ -121,10 +140,15 @@ declare -A WINDOW=(
 )
 WINDOWS=("7 days" "30 days" "90 days")
 in_window() { echo "created_at >= (array[${WINDOW[$1]}]::timestamptz[])[1] and created_at < (array[${WINDOW[$1]}]::timestamptz[])[2]"; }
+# The ends of each period's range (status changes keep the order numbers, so they hold for both states)
+declare -A BOUNDS
+for w in "${WINDOWS[@]}"; do
+  BOUNDS[$w]=$(value "select format('%s, %s', min(id), max(id)) from (select id from shop.orders where $(in_window "$w") offset 0) s")
+done
 
 # The statements give the same ten products: functions, so that EXCEPT can compare them
 for name in "${QUERIES[@]}"; do
-  q -c "create function top_$name(timestamptz, timestamptz, bigint)
+  q -c "create function top_$name(timestamptz, timestamptz, bigint, bigint, bigint)
         returns table (pid bigint, pname text, punits bigint, prevenue numeric) language sql stable as \$f\$ ${QUERY[$name]} \$f\$" > /dev/null
 done
 
@@ -140,20 +164,21 @@ for w in "${WINDOWS[@]}"; do
     count(*), count(*) filter (where status in ('pending', 'paid', 'shipped')), count(*) filter (where status in ('cancelled', 'returned')),
     (select count(*) from shop.order_items i where i.order_id between min(o.id) and max(o.id)), min(id), max(id))
     from shop.orders o where $(in_window "$w")")"
-  for name in grouped ranged bounded; do
-    differ=$(value "select count(*) from ((select * from top_original(${WINDOW[$w]}, 10) except all select * from top_$name(${WINDOW[$w]}, 10))
-      union all (select * from top_$name(${WINDOW[$w]}, 10) except all select * from top_original(${WINDOW[$w]}, 10))) d")
+  for name in grouped ranged bounded literal; do
+    args="${WINDOW[$w]}, 10, ${BOUNDS[$w]}"
+    differ=$(value "select count(*) from ((select * from top_original($args) except all select * from top_$name($args))
+      union all (select * from top_$name($args) except all select * from top_original($args))) d")
     [ "$differ" = "0" ] || { echo "$name gives other products than the original for $w ($differ rows differ)" >&2; exit 1; }
   done
 done
-note "- the grouped, the ranged and the bounded statement give the same ten products as the original in every window"
+note "- the grouped, the ranged, the bounded and the literal statement give the same ten products as the original in every window"
 
 # One plan: printed in full to the log (stderr), its line of the table to stdout. Pages and temporary pages are the top
 # node's (workers included); heap fetches are summed over the plan's index-only scans.
 plan() {
   local label="$1" name="$2" window="$3" extra="${4:-set plan_cache_mode = auto}" text first pages temp fetches ms scans
-  text=$(q -At -c "prepare top(timestamptz, timestamptz, bigint) as ${QUERY[$name]}" -c "$extra" \
-    -c "explain (analyze, buffers, settings) execute top(${WINDOW[$window]}, 10)")
+  text=$(q -At -c "prepare top(timestamptz, timestamptz, bigint, bigint, bigint) as ${QUERY[$name]}" -c "$extra" \
+    -c "explain (analyze, buffers, settings) execute top(${WINDOW[$window]}, 10, ${BOUNDS[$window]})")
   { echo "--- $label, $name, $window"; echo "$text"; } >&2
   # awk, not grep: a plan without heap fetches or temporary pages must give 0, not end the script (pipefail)
   first=$(echo "$text" | awk '/Buffers: shared/ { print; exit }')
@@ -216,6 +241,10 @@ measure() {
     if [ "$key" = B ]; then
       for name in original grouped; do
         for w in "${WINDOWS[@]}"; do rows+=("$(plan "$key, random_page_cost 1.1" "$name" "$w" "set random_page_cost = 1.1")"); done
+      done
+      # work_mem 4 MB (the default): sums of up to 100,000 products don't fit, so the lines are sorted on disk first
+      for name in bounded literal; do
+        for w in "${WINDOWS[@]}"; do rows+=("$(plan "$key, work_mem 32MB" "$name" "$w" "set work_mem = '32MB'")"); done
       done
     fi
     drop_all
