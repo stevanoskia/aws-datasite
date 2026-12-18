@@ -31,6 +31,7 @@ MISTAKES = [
     (S, "an order's payments pass their index by", "from shop.payments\n    where order_id = %(order_id)s", "from shop.payments\n    where order_id + 0 = %(order_id)s"),
     (S, "a status change passes the index on payments by", "set status = %(status)s where order_id = %(order_id)s", "set status = %(status)s where order_id + 0 = %(order_id)s"),
     (S, "the list by status passes its index by", "where status = %(status)s\n    order by created_at, id", "where status || '' = %(status)s\n    order by created_at, id"),
+    (S, "the event counts pass their index by", "where created_at >= %(start)s and created_at < %(end)s", "where created_at + interval '0' >= %(start)s and created_at + interval '0' < %(end)s"),
     (S, "one plan for all statuses possible", "    prepare=False,\n", ""),
     (D, "a statement's own rule on preparing ignored", ", prepare=query.prepare)", ")"),
     (SV, "color ignored", 'Jsonb({"color": color}) if color else None', "None"),

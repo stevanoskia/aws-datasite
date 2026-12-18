@@ -16,7 +16,7 @@
     "product_detail": { "kind": "read", "cost": "scan", "reads": "product by key, all reviews (142 MB): no index on product_id" },
     "top_products": { "kind": "read", "cost": "scan", "reads": "orders and order lines of a period (1.4 GB)" },
     "daily_sales": { "kind": "read", "cost": "cheap", "reads": "the materialized view mv_daily_sales (10 MB)" },
-    "event_counts": { "kind": "read", "cost": "scan", "reads": "events of a period (1.5 GB)" },
+    "event_counts": { "kind": "read", "cost": "cheap", "reads": "the events of a week, through the BRIN index on created_at" },
     "add_event": { "kind": "write", "cost": "cheap", "reads": "one insert" },
     "place_order": { "kind": "write", "cost": "cheap", "reads": "prices and stock by key, three inserts" },
     "add_review": { "kind": "write", "cost": "cheap", "reads": "one insert" },

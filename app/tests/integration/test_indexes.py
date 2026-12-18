@@ -12,6 +12,7 @@ STATEMENTS = [
     (sql.ORDER_PAYMENTS, {"order_id": 1}, "payments_order_id_idx"),
     (sql.SET_PAYMENT_STATUS, {"order_id": 1, "status": "captured"}, "payments_order_id_idx"),
     (sql.ORDERS_BY_STATUS, {"status": "pending", "limit": 20}, "orders_status_created_at_id_idx"),
+    (sql.EVENT_COUNTS, {"start": "2026-10-25", "end": "2026-11-01"}, "events_created_at_idx"),
 ]
 
 

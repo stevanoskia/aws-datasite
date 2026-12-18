@@ -9,6 +9,7 @@ M7 = "migrations/0007_monitor_login.sql"
 M8 = "migrations/0008_order_history_index.sql"
 M9 = "migrations/0009_payments_order_index.sql"
 M10 = "migrations/0010_orders_by_status_index.sql"
+M11 = "migrations/0011_events_created_at_index.sql"
 F = "seed/functions.sql"
 MISTAKES = [
     (T, "orders without foreign key", "bigint not null references shop.customers (id),\n  status", "bigint not null,\n  status"),
@@ -35,6 +36,9 @@ MISTAKES = [
     (M9, "payments index can't be built again after a failure", "drop index concurrently if exists shop.payments_order_id_idx;", "select 1;"),
     (M10, "delivered orders indexed as well", "(status, created_at, id) where status <> 'delivered';", "(status, created_at, id);"),
     (M10, "status index can't be built again after a failure", "drop index concurrently if exists shop.orders_status_created_at_id_idx;", "select 1;"),
+    (M11, "events index without autosummarize", "autosummarize = on", "autosummarize = off"),
+    (M11, "events indexed with a B-tree", "using brin (created_at) with (pages_per_range = 128, autosummarize = on)", "(created_at)"),
+    (M11, "events index can't be built again after a failure", "drop index concurrently if exists shop.events_created_at_idx;", "select 1;"),
     (L, "app login may create roles", "login connection", "login createrole connection"),
     (L, "app login without connection limit", " connection limit 60", ""),
     (L, "app login without rights", "grant app_rw to shop_app;", ""),
