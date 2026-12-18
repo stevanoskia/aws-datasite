@@ -129,6 +129,12 @@ on disk throughput.
 - The flow's script ran outside k6 against a stand-in shop with the app's rules and about 43,000 open orders, as many as on 17 December, for 25 working
   days: always the oldest order first, none too early, none refused.
 - 25 deliberate mistakes in the flow, its settings, the app's rules and the workflow's check: all caught.
+- First real run of the flow in k6 (loadgen workflow, seed 1): 8 of the 300 requests were the flow. 15 old orders moved on and none was left
+  `pending`; none of the 3 orders placed in the run moved.
+- On the servers, in the first 16 minutes after the apply: 40 lists and 200 status changes, 5 per list, all answered 200 (no 409). A
+  change took 4.7 ms (median; slowest 15.2 ms), 2.2 ms of it in the database. No 5xx, no statement over the slow threshold, no database
+  error. Disk burst balance 99 %, CPU 6–7 %, reads at most 1.1 MB/s, as in the hour before. A load test paused the traffic; afterwards
+  the changes went on.
 - Effect of taking `orders_delivered` out of the mix, from the database's log files and CloudWatch:
 
   | | Old mix | New mix, first 10 working hours |
