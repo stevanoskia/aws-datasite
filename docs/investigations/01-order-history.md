@@ -4,7 +4,8 @@
 from a median of 1.67 s to 12.6 ms. The same server now answers 20 requests per second without a failure; before, 0.2 per second was
 already its limit.
 
-- **Measured:** 2026-12-16, PostgreSQL 18.7 on `db.t4g.micro` (2 processors, 1 GB memory)
+- **Measured:** 2026-12-16, PostgreSQL 18.7 on `db.t4g.micro` (2 processors, 1 GB memory); the cost of writing from the app log
+  of 2026-12-08 to 2026-12-18
 - **Endpoint:** `GET /customers/{id}/orders`, also used by the page with the customer's orders
 - **Workload:** load test button ([ADR-0011](../adr/0011-load-tests-from-the-pipeline.md)), profile `read-heavy`, only `order_history`,
   0.2 requests per second for 10 minutes after 1 minute of warm-up, seed 1
@@ -161,8 +162,31 @@ The processors were at 5 to 10 %. Every answer above one second, 63 of them, fal
 the monitoring's small queries took 0.7 to 1.6 s as well, and it was the minute with the most memory moved out to the disk. The likely cause is the
 server's 1 GB of memory; that is not proven. In the whole run the load generator skipped 20 requests.
 
+**What placing an order costs now.** `POST /orders` writes a row into `orders` and one into `payments`, so it also writes into this
+index and into those of [INV-02](02-order-payments.md) and [INV-03](03-orders-by-status.md). Measured: the time each request spent in the
+database (`db_ms` in the app log) for every order the background traffic placed, about 1,000 a day. Left out: the first 10 minutes after
+the server starts, the load tests and the work on the indexes, each with 5 minutes before and 15 after. Control: inserting an event, which
+writes into none of these tables.
+
+| Database time per request, median | Before, 7 days (range of the daily medians) | `orders` + `payments` indexes, 1 day | All three, 1 day |
+|---|---|---|---|
+| Orders, 06:10-08:24 UTC | 7.8 ms (7.3-8.1), 1,253 orders | 8.8 ms, 170 | 8.3 ms, 166 |
+| Orders, 13:00-18:00 UTC | 6.8 ms (6.1-8.0, 6 days), 2,549 orders | – | 9.7 ms, 376 |
+| Control: events, whole day | 1.3 ms (1.3-1.4) | 1.3 ms | 1.3 ms |
+
+The control did not move, and the app's statements for an order did not change, so the difference belongs to the order's own writes:
+0.5 to 1 ms in the mornings, about 3 ms in the one afternoon with all three indexes, 6 to 43 % more. Each comparison rests on one or two
+days with the indexes: after them, the background traffic also moves orders on
+([ADR-0010](../adr/0010-traffic-generator.md)), which changes the workload. Likely cause, not proven: a new order lands at a random place in
+this index (by customer), so the index page often has to be read from disk first. The other two indexes take new rows at one place, the end of
+their range (the highest order number; the newest pending order), where the page is already in memory. Proving it needs the pages read per
+insert (`pg_stat_statements`).
+
 ## 7. Trade-offs and conclusion
 - **Storage:** 151 MB, more than a third of the table's size, and more than the primary key.
+- **Writes:** with the three indexes of INV-01 to INV-03, placing an order spends 0.5 to 3 ms more in the database (7 to 8 ms before);
+  other inserts are unchanged. At about 1,000 orders a day that is small next to what the index saves (1.7 s per order history before).
+  With many more writes, an index that takes new rows at random places costs the most.
 - **A test keeps the statement and the index together:** it fails when the statement can't use the index any more
   ([`test_indexes.py`](../../app/tests/integration/test_indexes.py)). Another one lists the indexes the schema may have.
 - **Later pages cost more:** `offset` reads and skips all orders before the page (page 1: 14 pages, page 4: 47). Deep pages of a large customer
@@ -205,4 +229,12 @@ where c.oid = 'shop.orders'::regclass;
 explain (analyze, buffers, settings)
 select id, status, total, created_at from shop.orders
 where customer_id = 1 order by created_at desc, id desc limit 20 offset 0;
+```
+
+**The cost of writing** (CloudWatch Logs Insights on `/datasite/app`, one query per day; the times to leave out were then removed by
+script). For the control, `route = "/events"`.
+```text
+filter message = "request" and method = "POST" and route = "/orders" and status = 201
+| fields @timestamp, db_ms, duration_ms, db_queries, pool_wait_ms
+| sort @timestamp asc | limit 10000
 ```
