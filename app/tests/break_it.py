@@ -139,8 +139,8 @@ MISTAKES = [
 ]  # fmt: skip
 ONCE = "\n\n_kept = {}\n\n\ndef _once(path):\n    return _kept.setdefault(path, path.read_text().strip())\n"
 
-# Everything the tests read: the deploy script belongs to it (connection budget)
-FOLDERS = ["app", "db", "terraform/modules/app-deploy"]
+# Everything the tests read: the connection budget compares the deploy script and Grafana's data sources with the logins
+FOLDERS = ["app", "db", "terraform/modules"]
 # The quick tests first: a mistake they catch skips the slow ones (the outage alone takes about 25 s)
 ALL_TESTS = ["tests/unit", "tests/integration"]
 
