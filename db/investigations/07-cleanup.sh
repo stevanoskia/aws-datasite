@@ -78,7 +78,9 @@ load_orders() {
 
 load_events() {
   export PGDATABASE=trial_events
-  q -c "drop index shop.events_created_at_idx" -c "call gen.load_events()" -c "vacuum (analyze) shop.events" \
+  q -c "drop index shop.events_created_at_idx" -c "call gen.load_events()" > /dev/null
+  # In a session of its own: the loading session reports its last rows when it ends, and after the VACUUM they would count as new ones
+  q -c "vacuum (analyze) shop.events" \
     -c "create index events_created_at_idx on shop.events using brin (created_at) with (pages_per_range = 128, autosummarize = on)" > /dev/null
 }
 load_orders & orders=$!
@@ -115,9 +117,9 @@ fresh=$(lists); note "| Before the changes | $fresh | |"
 for n in 1 2 3; do round "$n"; done
 worn=$(lists); note "| After them | $worn | |"
 says() { echo "$1" | grep -oE "index scan [a-z ]*: .*|avg read rate.*|buffer usage: .*|elapsed: .*" | paste -sd';' - | sed 's/;/; /g'; }
-plain=$(q -c "vacuum (verbose) shop.orders" 2>&1); echo "$plain"
+plain=$(q -c "vacuum (verbose, process_toast false) shop.orders" 2>&1); echo "$plain"
 after=$(lists); note "| \`VACUUM\` | $after | $(says "$plain") |"
-full=$(q -c "vacuum (verbose, index_cleanup on) shop.orders" 2>&1); echo "$full"
+full=$(q -c "vacuum (verbose, process_toast false, index_cleanup on) shop.orders" 2>&1); echo "$full"
 after=$(lists); note "| \`VACUUM (INDEX_CLEANUP ON)\` | $after | $(says "$full") |"
 
 # ---------------------------------------------------------------------------------------------------------------------
