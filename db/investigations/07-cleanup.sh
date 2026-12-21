@@ -17,9 +17,9 @@ size="${1:-full}"
 if [ "$size" = full ]; then
   echo "== rehearsal with the small data"
   GITHUB_STEP_SUMMARY=/dev/null bash investigations/07-cleanup.sh small > /tmp/rehearsal.log 2>&1 || { tail -40 /tmp/rehearsal.log; exit 1; }
-  traffic=14000 passes=150 placed=85 days=10 rounds_per_day=12 often=2000 daily=6000 events_added=45000 events_limit=2000
+  traffic=14000 passes=150 quiet=50 placed=85 days=10 rounds_per_day=12 often=2000 daily=6000 events_added=45000 events_limit=2000
 else
-  traffic=100 passes=6 placed=20 days=2 rounds_per_day=2 often=20 daily=40 events_added=500 events_limit=100
+  traffic=100 passes=6 quiet=5 placed=20 days=2 rounds_per_day=2 often=20 daily=40 events_added=500 events_limit=100
 fi
 
 summary="${GITHUB_STEP_SUMMARY:-/dev/stdout}"
@@ -30,14 +30,14 @@ value() { q -At -F ' ' -c "$1" | tr -d '\r'; }
 # Autovacuum as on the shop's database, except that it looks every second instead of every 15: an hour of traffic takes a moment here.
 # Off until the data is there
 psql -X -q -v ON_ERROR_STOP=1 -d postgres -c "alter system set autovacuum = off" -c "select pg_reload_conf()" > /dev/null
-for database in trial_base trial_orders trial_events trial_rule trial_today trial_rows trial_often trial_daily; do
+for database in trial_base trial_orders trial_events trial_rule trial_today trial_rows trial_often trial_daily trial_quiet_today trial_quiet_rows; do
   PGOPTIONS="-c client_min_messages=warning" psql -X -q -v ON_ERROR_STOP=1 -d postgres -c "drop database if exists $database"
 done
 psql -X -q -v ON_ERROR_STOP=1 -d postgres -c "create database trial_base" \
   -c "alter system set effective_cache_size = '358MB'" -c "alter system set jit = off" -c "alter system set max_wal_size = '8GB'" \
   -c "alter system set full_page_writes = off" -c "alter system set autovacuum_naptime = 1" \
   -c "alter system set autovacuum_vacuum_scale_factor = 0.1" -c "alter system set autovacuum_analyze_scale_factor = 0.05" \
-  -c "alter system set vacuum_cost_page_miss = 5" -c "select pg_reload_conf()" > /dev/null
+  -c "alter system set vacuum_cost_page_miss = 5" -c "alter system set log_autovacuum_min_duration = 0" -c "select pg_reload_conf()" > /dev/null
 
 echo "== schema and data ($size)"
 started=$SECONDS
@@ -114,7 +114,7 @@ load_events() {
 load_orders & orders=$!
 load_events & events=$!
 wait "$orders"; wait "$events"
-for database in trial_rule trial_today trial_rows trial_often trial_daily; do
+for database in trial_rule trial_today trial_rows trial_often trial_daily trial_quiet_today trial_quiet_rows; do
   psql -X -q -v ON_ERROR_STOP=1 -d postgres -c "create database $database template trial_orders strategy file_copy"
 done
 unset PGOPTIONS
@@ -123,7 +123,7 @@ echo "ready after $((SECONDS - started)) s"
 LIST() { echo "explain (analyze, buffers, costs off, timing off) select id, customer_id, status, total, created_at from shop.orders where status = '$1' order by created_at, id limit 20"; }
 # The pages of the top node of each plan
 pages() { awk '/^[A-Z]/ && !/^Planning|^Execution/ { top = 1 } top && /Buffers: shared/ { sub(/, temp.*/, ""); n = split($0, a, /[ =]/); s = 0; for (i = 1; i < n; i++) if (a[i] == "hit" || a[i] == "read") s += a[i + 1]; printf "%s ", s; top = 0 }'; }
-round() { q -c "call traffic($1, $passes, $placed)"; }
+round() { q -c "call traffic($1, ${2:-$passes}, $placed)"; } # <hour> [lists in it]
 lists() { q -At -c "$(LIST pending)" -c "$(LIST paid)" -c "$(LIST shipped)" | pages; }
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -150,15 +150,16 @@ after=$(lists); note "| \`VACUUM (INDEX_CLEANUP ON)\` | $after | $(says "$full")
 echo "== $days days of traffic"
 clean_after() { echo "alter table shop.orders set (autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = $1$2)"; }
 PGDATABASE=trial_rows q -c "$(clean_after "$often" "")"
+PGDATABASE=trial_quiet_rows q -c "$(clean_after "$often" "")"
 PGDATABASE=trial_often q -c "$(clean_after "$often" ", vacuum_index_cleanup = on")"
 PGDATABASE=trial_daily q -c "$(clean_after "$daily" ", vacuum_index_cleanup = on")"
 psql -X -q -v ON_ERROR_STOP=1 -d postgres -c "alter system set autovacuum = on" -c "select pg_reload_conf()" > /dev/null
 
-simulate() { # <database> <dead rows after which autovacuum has to come, 0 = never>
+simulate() { # <database> <dead rows after which autovacuum has to come, 0 = never> [lists per hour]
   export PGDATABASE="$1"
   local n dead runs now waited came=0
   for n in $(seq 1 $((days * rounds_per_day))); do
-    round "$n"
+    round "$n" "${3:-$passes}"
     read -r dead runs < <(value "select n_dead_tup, autovacuum_count from pg_stat_user_tables where relid = 'shop.orders'::regclass")
     if [ "$2" -gt 0 ] && [ "$dead" -gt "$2" ]; then
       for waited in $(seq 1 240); do
@@ -180,6 +181,10 @@ simulate trial_rows "$often" & rows=$!
 simulate trial_often "$often" & often_too=$!
 simulate trial_daily "$daily" & daily_too=$!
 wait "$today"; wait "$rows"; wait "$often_too"; wait "$daily_too"
+# When the old orders are worked off, only as many orders move on as new ones come: a third
+simulate trial_quiet_today 0 "$quiet" & quiet_today=$!
+simulate trial_quiet_rows "$often" "$quiet" & quiet_rows=$!
+wait "$quiet_today"; wait "$quiet_rows"
 echo "simulated in $((SECONDS - started)) s"
 [ "$(PGDATABASE=trial_today value "select sum(autovacuum_count) from pg_stat_user_tables where relid = 'shop.orders'::regclass")" = 0 ] || { echo "autovacuum came with today's settings too" >&2; exit 1; }
 
@@ -191,6 +196,13 @@ note "| Day | Today's settings | Cleaned after $often dead rows | Cleaned after 
 note "|---|---|---|---|---|"
 for n in $(seq 1 "$days"); do note "| $n | $(day trial_today "$n") | $(day trial_rows "$n") | $(day trial_often "$n") | $(day trial_daily "$n") |"; done
 note "| All pages of the lists | $(for d in trial_today trial_rows trial_often trial_daily; do PGDATABASE=$d value "select sum(pages) from lists"; done | paste -sd'|' - | sed 's/|/ | /g') |"
+
+note ""
+note "The same with a third of the changes, $((quiet * 5 * rounds_per_day)) a day, as when no old orders are left:"
+note ""
+note "| Day | Today's settings | Cleaned after $often dead rows |"
+note "|---|---|---|"
+for n in $(seq 1 "$days"); do note "| $n | $(day trial_quiet_today "$n") | $(day trial_quiet_rows "$n") |"; done
 
 # The time index keeps the lowest and highest time of each 128 pages: rows that move into freed space can widen them
 WINDOW() { echo "explain (analyze, buffers, costs off, timing off) select min(id), max(id) from (select id from shop.orders where created_at >= '$1' and created_at < '$2' offset 0) placed"; }
@@ -211,6 +223,8 @@ state trial_today "Today's settings"
 state trial_rows "Cleaned after $often dead rows"
 state trial_often "Cleaned after $often, indexes always too"
 state trial_daily "Cleaned after $daily, indexes always too"
+state trial_quiet_today "Today's settings, a third of the changes"
+state trial_quiet_rows "Cleaned after $often dead rows, a third of the changes"
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 3. The events: ranges of the time index that were never summarized, because the server stopped before autovacuum took the work
