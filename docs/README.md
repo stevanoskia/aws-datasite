@@ -39,6 +39,7 @@ answers the same questions: what, why, how, alternatives, why this one, drawback
 | [INV-02](investigations/02-order-payments.md) | Showing an order and changing its status read the whole `payments` table: an index on the order |
 | [INV-03](investigations/03-orders-by-status.md) | The list of open orders read the whole `orders` table: an index without the delivered orders, and a statement that is never prepared |
 | [INV-04](investigations/04-event-counts.md) | The event counts of a week read the whole `events` table: a BRIN index of 72 kB on the time, which summarizes new rows itself |
+| [INV-05](investigations/05-top-products.md) | The top products of a period read all orders and all order lines: a statement that reads only the period's range of order numbers, with a BRIN index of 32 kB on the time |
 
 ## Runbooks
 

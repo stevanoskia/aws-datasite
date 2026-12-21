@@ -114,7 +114,7 @@ erDiagram
 | `payments_order_id_idx` on `payments (order_id)` ([0009](../db/migrations/0009_payments_order_index.sql)) | The payments of one order: shown with the order, changed with its status | 47,837 (the whole table) → 4 | 107 MB |
 | `orders_status_created_at_id_idx` on `orders (status, created_at, id) where status <> 'delivered'` ([0010](../db/migrations/0010_orders_by_status_index.sql)) | The oldest orders of a status: open, cancelled or returned ones | 51,796 (the whole table) → 6 to 20 | 5 MB |
 | `events_created_at_idx`, BRIN on `events (created_at)`, 128 pages per range, `autosummarize` ([0011](../db/migrations/0011_events_created_at_index.sql)) | The event counts of a time window, a week for the report | 188,507 (the whole table) → 2,640 | 72 kB |
-| `orders_created_at_idx`, BRIN on `orders (created_at)`, 128 pages per range, `autosummarize` ([0012](../db/migrations/0012_orders_created_at_index.sql)) | The top products of a period, together with a statement that reads only the period's order lines | 180,397 (all orders and all order lines) → about 18,000 for a month, 52,000 for a quarter (on a copy of the data) | 32 kB |
+| `orders_created_at_idx`, BRIN on `orders (created_at)`, 128 pages per range, `autosummarize` ([0012](../db/migrations/0012_orders_created_at_index.sql)) | The top products of a period, together with a statement that reads only the period's order lines | 180,397 (all orders and all order lines) → 28,904 on average, half of the calls for a quarter | 32 kB |
 
 **Order history:** under load a call reads 14.5 pages on average. Why this index, and the three others that were tried:
 [INV-01](investigations/01-order-history.md).
@@ -135,8 +135,8 @@ soon as the next one starts; without it, every query would also read all rows ad
 full. The statement therefore asks for the lowest and highest order number of the period first and reads only the lines between them, which
 lie together in the table. A B-tree on the time would take 107 MB and get slower with every change of an order's status, because the changed
 rows move to the end of the table. The application never prepares this statement: one plan for all periods would look up the lines of every
-order one by one, about a million pages for a month. For a week PostgreSQL does choose that way: about 240,000 page visits, of which only
-about 250 had to be read from the disk.
+order one by one, about a million pages for a month. A week now takes 0.7 s instead of 10 s; a quarter is
+still slow, 15 s instead of 27 s: [INV-05](investigations/05-top-products.md).
 
 ## Views
 
@@ -231,7 +231,7 @@ The load took 31 minutes in two runs and used almost all CPU credits of the inst
 | Migrations on an empty PostgreSQL 18.7, twice; a changed and a failing migration; one without a transaction that fails halfway, runs again, or meets another run | A second run changes nothing; a changed file is refused; a failing file leaves nothing behind, or isn't recorded and runs again; the second of two runs stops at once |
 | Tables, roles and views ([tests](../db/tests/schema.sql)) | Pass |
 | Generated data, small size ([checks](../db/seed/checks.sql)): totals, skew, time order, repeatability, continuing after a stop | Pass |
-| Deliberate mistakes in the SQL and in the migration script ([list](../db/tests/break_it.py)) | 61 of 61 caught |
+| Deliberate mistakes in the SQL and in the migration script ([list](../db/tests/break_it.py)) | 64 of 64 caught |
 | Full load on RDS | All batches loaded, no error in the database log; order status as designed |
 
 ## Outcome and further improvements
