@@ -14,7 +14,7 @@ on:
       trial:
         description: "Instead of the tests: an index trial on generated data (db/investigations)"
         type: choice
-        options: [none, 04-event-counts, 05-top-products]
+        options: [none, 04-event-counts, 05-top-products, 06-index-review]
         default: none
 
 permissions:
@@ -84,7 +84,7 @@ jobs:
           TRIAL: ${{ inputs.trial }} # never inline in the script: a run started through the API can send any text
         run: |
           case "$TRIAL" in
-            04-event-counts | 05-top-products) ;;
+            04-event-counts | 05-top-products | 06-index-review) ;;
             *) echo "::error::not a trial: refused"; exit 1 ;;
           esac
           bash "db/investigations/$TRIAL.sh"
