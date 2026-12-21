@@ -278,6 +278,9 @@ Code: [`modules/observability`](../../terraform/modules/observability/main.tf), 
   size history and an index nobody uses, and then checks the figures against the database: growth, scans added up over two days,
   the unused index, the app's statements by name, one or two encrypted connections. The live test of the alerts starts the same
   Grafana with empty login files, as on a server whose login has no password yet: every alert must still fire and recover.
+- The database in Grafana, on the server: the installation reported the login ready for the exporter and for Grafana, and the data
+  source's own test answered "Database Connection OK". The first look at the two dashboards asked the database 13 times, once for each
+  panel that needs it (3 in *Queries*, 10 in *Storage and indexes*); all were answered, in 1 to 63 ms, and the database logged no error.
 - First apply: 16 of 17 created. The monitoring server's association succeeded after 2.5 minutes. The app server's association
   failed within a second with AccessDenied, before anything reached the server (the agent log has no trace of it, and the
   command was sent by the SSM service like the successful one). Started once more by hand with `start-associations-once`,
