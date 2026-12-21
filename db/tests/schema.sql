@@ -66,6 +66,16 @@ select pg_temp.expect(ops.take_size_snapshot() = (
 ), 'a snapshot holds the database, all tables and all indexes');
 select pg_temp.expect((select count(*) = 1 and min(bytes) > 0 from ops.size_history where kind = 'table' and relation = 'orders'), 'the orders table is in the snapshot');
 select pg_temp.expect((select count(*) = 1 from ops.size_history where kind = 'index' and relation = 'orders_pkey' and table_name = 'orders'), 'the index is linked to its table');
+select pg_temp.expect((
+  select bool_and((stats_since is not null) = (kind <> 'database')) and count(distinct stats_since) = 1 from ops.size_history
+), 'tables and indexes say since when their scans are counted, also when nobody ever reset the counters by hand');
+
+-- counters that were reset by hand count from that moment
+delete from ops.size_history;
+do $$ begin perform pg_stat_reset(); perform pg_stat_clear_snapshot(); perform ops.take_size_snapshot(); end $$;
+select pg_temp.expect((
+  select bool_and(stats_since between now() and clock_timestamp()) and count(stats_since) > 20 from ops.size_history where kind <> 'database'
+), 'after a reset the scans are counted from the reset');
 
 -- the app's login is an ordinary member of app_rw, and nothing more
 select pg_temp.expect((

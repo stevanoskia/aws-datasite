@@ -7,6 +7,7 @@
 #   module.deploy      image registry and the fixed deploy and migrate scripts (ADR-0008)
 #   module.*_logs      CloudWatch log groups the app server writes to: the app, and the agents next to it (ADR-0012)
 #   module.schedule    weekdays 07:00-19:00 only
+#   module.size_snapshot   runs the deploy module's snapshot script every weekday evening, before the servers stop (ADR-0005)
 
 data "terraform_remote_state" "network" {
   backend = "s3"
@@ -93,5 +94,17 @@ module "schedule" {
   name_prefix              = var.project
   name                     = "app"
   instance_ids             = [module.app_host.instance_id]
+  permissions_boundary_arn = data.aws_iam_policy.boundary.arn
+}
+
+# Before the stop at 19:00: the evening stop sets the database's counters back to zero
+module "size_snapshot" {
+  source = "../../modules/scheduled-command"
+
+  name_prefix              = var.project
+  name                     = "size-snapshot"
+  document_name            = module.deploy.snapshot_document_name
+  instance_id              = module.app_host.instance_id
+  cron                     = "cron(30 18 ? * MON-FRI *)"
   permissions_boundary_arn = data.aws_iam_policy.boundary.arn
 }

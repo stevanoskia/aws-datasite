@@ -3,7 +3,7 @@ Run by hand (the db workflow's "Run workflow" button); needs the same PostgreSQL
 import os, shutil, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-T, V, R, H = "migrations/0002_tables.sql", "migrations/0003_views.sql", "migrations/0001_roles_and_extensions.sql", "migrations/0004_size_history.sql"
+T, V, R = "migrations/0002_tables.sql", "migrations/0003_views.sql", "migrations/0001_roles_and_extensions.sql"
 L, P, O6 = "migrations/0005_app_login.sql", "set_app_password.py", "migrations/0006_owner_role.sql"
 M7 = "migrations/0007_monitor_login.sql"
 M8 = "migrations/0008_order_history_index.sql"
@@ -11,6 +11,7 @@ M9 = "migrations/0009_payments_order_index.sql"
 M10 = "migrations/0010_orders_by_status_index.sql"
 M11 = "migrations/0011_events_created_at_index.sql"
 M12 = "migrations/0012_orders_created_at_index.sql"
+M13 = "migrations/0013_size_history_since.sql"
 F = "seed/functions.sql"
 MISTAKES = [
     (T, "orders without foreign key", "bigint not null references shop.customers (id),\n  status", "bigint not null,\n  status"),
@@ -24,8 +25,11 @@ MISTAKES = [
     (V, "items counted as lines", "select count(*) as line_count", "select sum(quantity) as line_count"),
     (R, "readers may change data", "grant select on tables to app_ro", "grant select, delete on tables to app_ro"),
     (R, "monitoring sees shop data", "grant usage on schema shop to app_rw, app_ro;", "grant usage on schema shop to app_rw, app_ro, obs_monitor;\nalter default privileges in schema shop grant select on tables to obs_monitor;"),
-    (H, "everyone may take snapshots", "revoke all on function ops.take_size_snapshot() from public;", "alter function ops.take_size_snapshot() security definer;\ngrant usage on schema ops to public;\ngrant execute on function ops.take_size_snapshot() to public;"),
-    (H, "indexes missing in the history", "where i.schemaname = 'shop'", "where false"),
+    (M13, "everyone may take snapshots", "add column stats_since timestamptz;\n\ncreate or replace function ops.take_size_snapshot() returns integer\nlanguage plpgsql\n", "add column stats_since timestamptz;\ngrant usage on schema ops to public;\ngrant execute on function ops.take_size_snapshot() to public;\n\ncreate or replace function ops.take_size_snapshot() returns integer\nlanguage plpgsql security definer\n"),
+    (M13, "indexes missing in the history", "where i.schemaname = 'shop'", "where false"),
+    (M13, "a reset by a crash overlooked", "greatest(w.stats_reset, d.stats_reset)", "d.stats_reset"),
+    (M13, "a reset by hand overlooked", "greatest(w.stats_reset, d.stats_reset)", "w.stats_reset"),
+    (M13, "the daily login can't save a snapshot", "add column stats_since timestamptz;", "add column stats_since timestamptz;\nrevoke insert on ops.size_history from shop_owner;"),
     ("migrate.sh", "changed files accepted", '"$applied" != "$checksum"', '"$applied" = "never"'),
     ("migrate.sh", "no transaction per file", "    run_sql -1 \\", "    run_sql \\"),
     ("migrate.sh", "marked files in a transaction too", '= "-- no transaction" ]', '= "never" ]'),

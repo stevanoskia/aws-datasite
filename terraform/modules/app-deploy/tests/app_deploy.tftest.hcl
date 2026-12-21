@@ -85,6 +85,31 @@ run "the_banner_s_only_input_is_one_of_two_words" {
   }
 }
 
+run "the_size_snapshot_takes_no_input_and_gets_what_it_needs" {
+  assert {
+    condition     = !can(jsondecode(aws_ssm_document.snapshot.content).parameters)
+    error_message = "The snapshot's document must take no input: only the schedule runs it."
+  }
+
+  assert {
+    condition = (
+      aws_ssm_document.snapshot.name == "testshop-snapshot"
+      && jsondecode(aws_ssm_document.snapshot.content).mainSteps[0].inputs.runCommand[0] == "#!/bin/bash"
+      && contains(jsondecode(aws_ssm_document.snapshot.content).mainSteps[0].inputs.runCommand, "set -euo pipefail")
+      && length(setintersection(jsondecode(aws_ssm_document.snapshot.content).mainSteps[0].inputs.runCommand, [
+        "REPOSITORY='123456789012.dkr.ecr.eu-north-1.amazonaws.com/test/app'",
+        "REGION='eu-north-1'",
+        "DB_ADDRESS_PARAMETER='/test/db/address'",
+        "STATE='/etc/shop'",
+        "RUN_DIR='/run'",
+        "MIGRATE_SECRET='test/migrate-db'",
+      ])) == 6
+      && !strcontains(aws_ssm_document.snapshot.content, "test/app-db")
+    )
+    error_message = "The snapshot's document must run in bash, stop at the first error, and know the image, the database and the migration login (not the app's)."
+  }
+}
+
 run "the_migration_knows_whose_traffic_to_pause" {
   assert {
     condition     = contains(jsondecode(aws_ssm_document.this["migrate"].content).mainSteps[0].inputs.runCommand, "AGENTS_PROJECT='test-agents'")

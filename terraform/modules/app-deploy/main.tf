@@ -4,6 +4,7 @@
 #   pipeline ──SSM Run Command "deploy" (one input: the commit)──> app server: check database, start, test, else roll back
 #   pipeline ──SSM Run Command "migrate" (apply role only, after an approval)──> app server: run the migrations
 #   pipeline ──SSM Run Command "banner" (one input: maintenance or automatic)──> app server: switch the maintenance banner
+#   schedule ──SSM Run Command "snapshot" (no input)──> app server: save the sizes of the tables and indexes, every evening
 #
 # The scripts are fixed here; the pipeline can only choose the version, and one of two words for the banner. The server's rights to pull images and
 # read the addresses of the database and of Prometheus are added to its role.
@@ -38,6 +39,15 @@ locals {
       MIGRATE_SECRET = var.migrate_secret_name
       AGENTS_PROJECT = var.agents_project # its background traffic pauses during a migration
     })
+  }
+
+  snapshot_settings = {
+    REPOSITORY           = local.settings.REPOSITORY
+    REGION               = local.settings.REGION
+    DB_ADDRESS_PARAMETER = local.settings.DB_ADDRESS_PARAMETER
+    STATE                = local.settings.STATE
+    RUN_DIR              = local.settings.RUN_DIR
+    MIGRATE_SECRET       = var.migrate_secret_name # its login owns the size history
   }
 
   banner_settings = {
@@ -164,6 +174,30 @@ resource "aws_ssm_document" "banner" {
           ["#!/bin/bash"],
           [for name, value in local.banner_settings : "${name}='${value}'"],
           split("\n", trimspace(file("${path.module}/scripts/banner.sh"))),
+        )
+      }
+    }]
+  })
+}
+
+# The daily size snapshot: no input at all. A schedule runs it (module scheduled-command), not the pipeline
+resource "aws_ssm_document" "snapshot" {
+  name            = "${var.document_prefix}-snapshot"
+  document_type   = "Command"
+  document_format = "JSON"
+
+  content = jsonencode({
+    schemaVersion = "2.2"
+    description   = "Saves the size and the use of every table and index (fixed script, see terraform/modules/app-deploy/scripts)"
+    mainSteps = [{
+      action = "aws:runShellScript"
+      name   = "snapshot"
+      inputs = {
+        timeoutSeconds = "300"
+        runCommand = concat(
+          ["#!/bin/bash"],
+          [for name, value in local.snapshot_settings : "${name}='${value}'"],
+          split("\n", trimspace(file("${path.module}/scripts/snapshot.sh"))),
         )
       }
     }]

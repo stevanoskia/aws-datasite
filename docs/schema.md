@@ -154,7 +154,7 @@ readers are not blocked.
 | Schema | Contents |
 |---|---|
 | `shop` | The tables and views above |
-| `ops` | `size_history`: size and use of every table and index, one set of rows per snapshot |
+| `ops` | `size_history`: size and use of every table and index, one set of rows per snapshot. One is taken every weekday evening ([ADR-0005](adr/0005-database.md#size-history)) |
 | `gen` | Settings and progress of the data generator |
 
 | Role (cannot log in) | May |
@@ -222,7 +222,7 @@ The load took 31 minutes in two runs and used almost all CPU credits of the inst
 - **Most foreign keys have no index on the referencing side** (`orders.customer_id` has one): deleting a customer or a product still
   scans large tables.
 - **Nothing in the database keeps `orders.total` equal to the sum of its lines;** the application has to.
-- **The materialized views are not refreshed automatically,** and size snapshots are taken on demand (`ops.take_size_snapshot()`).
+- **The materialized views are not refreshed automatically.**
 
 ## Validation
 

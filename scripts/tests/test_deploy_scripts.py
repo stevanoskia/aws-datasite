@@ -1,4 +1,4 @@
-"""Runs the deploy and migrate scripts of terraform/modules/app-deploy as SSM would, with stand-ins for docker, aws and curl."""
+"""Runs the server scripts of terraform/modules/app-deploy as SSM would, with stand-ins for docker, aws and curl."""
 
 import os
 import re
@@ -41,6 +41,11 @@ case "$1" in
           case "$argument" in *:/run/secrets/pgpass:ro) cp "${argument%:/run/secrets/pgpass:ro}" "$FAKE/passfile_seen" ;; esac
         done
         exit "$(cat "$FAKE/migrate_code")" ;;
+      *take_size_snapshot*)
+        for argument in "$@"; do
+          case "$argument" in *:/run/secrets/pgpass:ro) cp "${argument%:/run/secrets/pgpass:ro}" "$FAKE/passfile_seen" ;; esac
+        done
+        [ -e "$FAKE/database_away" ] && exit 2; echo "size snapshot: 34 rows"; exit 0 ;;
       # Can the server write to its log group? (a container with the awslogs driver can't start otherwise)
       *awslogs-stream=preflight*) [ -e "$FAKE/logs_down" ] && exit 1; exit 0 ;;
       *" -d "*)
@@ -83,7 +88,8 @@ def shell_path(path: Path) -> str:
 
 def settings() -> dict[str, str]:
     """The setting names as Terraform defines them, with values for the test."""
-    locals_ = re.search(r"settings = \{.*?\n  scripts = \{.*?\n  banner_settings = \{.*?\n  \}", (MODULE / "main.tf").read_text(), re.DOTALL).group(0)
+    main = (MODULE / "main.tf").read_text()
+    locals_ = re.search(r"settings = \{.*?\n  scripts = \{.*?\n  snapshot_settings = \{.*?\n  banner_settings = \{.*?\n  \}", main, re.DOTALL).group(0)
     names = re.findall(r"\b([A-Z_]{4,})\s+= ", locals_)
     return {name: "" for name in names}
 
@@ -147,7 +153,7 @@ def server(tmp_path):
 
 def test_every_setting_the_scripts_use_is_defined_by_terraform():
     defined = set(settings())
-    for script in ("deploy", "migrate", "banner"):
+    for script in ("deploy", "migrate", "banner", "snapshot"):
         used = set(re.findall(r"\$\{?([A-Z][A-Z_]+)", (MODULE / f"scripts/{script}.sh").read_text()))
         assert used <= defined, f"{script}.sh uses undefined settings: {used - defined}"
 
@@ -343,3 +349,27 @@ def test_a_migration_also_runs_without_background_traffic(server):
     assert code == 0 and not [line for line in log if line.startswith(("stop", "start"))]
 
 
+
+
+def test_the_size_snapshot_uses_the_running_version_and_leaves_no_password_behind(server):
+    server.deployed_before(OLD)
+    code, output = server.run("snapshot")
+    assert code == 0 and "size snapshot: 34 rows" in output
+    command = [line for line in server.read("docker.log").splitlines() if "take_size_snapshot" in line][0]
+    for part in (f"{REPOSITORY}:migrate-{OLD} psql", "PGUSER=shop_migrate", "PGHOST=db.internal.example", "PGSSLMODE=verify-full", "lock_timeout=10s",
+                 "ON_ERROR_STOP=1", "--read-only", "--cap-drop ALL"):  # fmt: skip
+        assert part in command
+    assert server.read("passfile_seen") == f"*:*:*:*:{PASSWORD}"
+    assert PASSWORD not in output and PASSWORD not in command
+    assert list(server.run_dir.glob("shop-snapshot.*")) == []
+
+
+@pytest.mark.parametrize("problem", ["database_away", "registry_down", "secret_down", "nothing_deployed"])
+def test_a_size_snapshot_that_was_not_saved_is_reported(server, problem):
+    # The morning check only sees the result of the run: it must not be a success
+    if problem != "nothing_deployed":
+        server.deployed_before(OLD)
+        server.set(**{problem: "yes"})
+    code, output = server.run("snapshot")
+    assert code != 0 and "rows" not in output
+    assert list(server.run_dir.glob("shop-snapshot.*")) == []

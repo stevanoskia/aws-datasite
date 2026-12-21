@@ -34,6 +34,20 @@ restart.
 
 Code: [`modules/rds-postgres`](../../terraform/modules/rds-postgres/main.tf), [`live/20-data`](../../terraform/live/20-data/main.tf).
 
+### Size history
+Growth has to be followed for longer than the metrics are kept (30 days), and an index can only be called unused after many days of
+counting, while the counters of this database start again every evening (see Consequences). So a snapshot is stored in the database
+itself, in the table `ops.size_history`: **every weekday at 18:30**, half an hour before the evening stop.
+
+| Part | Choice |
+|---|---|
+| Content | One row for the database and one for every table and index: size, estimated and dead rows, how often it was scanned, and since when that is counted (`stats_since`) |
+| Start | EventBridge Scheduler runs a fixed script on the app server through SSM. Its role may run this one script on this one server ([`modules/scheduled-command`](../../terraform/modules/scheduled-command/main.tf)) |
+| Script | [`snapshot.sh`](../../terraform/modules/app-deploy/scripts/snapshot.sh) takes `psql` from the migration image of the running version and works as `shop_migrate`, whose role owns the table. It waits at most 10 s for a lock, so it may run next to a deploy or a load test |
+| A run that fails | The start is tried again for 15 minutes at most, so that it can't happen the next morning instead. The [morning check](../../scripts/morning_check.py) reports a snapshot that failed or is missing |
+
+`stats_since` makes the days addable: the scans of a period are the last snapshot of each counting period, summed.
+
 ## Alternatives considered
 
 | Option | Why not chosen |
@@ -45,6 +59,9 @@ Code: [`modules/rds-postgres`](../../terraform/modules/rds-postgres/main.tf), [`
 | Password in a Terraform variable | It would end up in the state |
 | IAM database authentication | A token per connection; adds overhead to exactly what is measured |
 | 30 GB disk | Not needed for about 8 GB of data |
+| Size snapshot by `pg_cron`, inside the database | A third library to load, which needs a restart; the PostgreSQL image of the tests doesn't have it, so the job could not be tested |
+| Size snapshot by a scheduled GitHub workflow | Starts late at busy times, and would need a login into the account every day |
+| Sizes only as metrics | Kept 30 days, and the database exporter knows neither the size nor the scans of a single index |
 
 ## Consequences
 - **Memory:** the data will be several times larger than memory, so plans and I/O matter.
@@ -71,6 +88,8 @@ Code: [`modules/rds-postgres`](../../terraform/modules/rds-postgres/main.tf), [`
   720 reviews) and changes the status of up to 9,700 orders and their payments, in tables of 0.1 to 15 million rows. So no
   large table reaches either limit within a day: their dead rows and their planner statistics are not maintained automatically.
   `pg_stat_statements` holds at most one working day.
+- **The size history has gaps:** no snapshot on weekends, and none on a day when the servers are stopped before 18:30. What happens
+  between 18:30 and the stop is counted nowhere.
 - **Every reload of the settings,** each morning's start included, logs that RDS's own `unix_socket_permissions` needs a
   restart and that the configuration file "contains errors; unaffected changes were applied". Both come from RDS, not
   from this parameter group, and the other settings apply.
@@ -96,6 +115,12 @@ planted one at a time, all caught. [`db/test.sh`](../../db/test.sh) logs schema 
 server send its log lines to psql (`client_min_messages = log`): a plain `ALTER ROLE` shows up there, the password script's
 statement must not. In the pipeline the planted mistakes "no `SET LOCAL`" and "`SET LOCAL` outside a transaction" were both
 caught (43 of 43 mistakes in `db/`).
+
+The size snapshot: [`db/test.sh`](../../db/test.sh) takes one as the migration login and checks its content on PostgreSQL 18, also that the
+counting starts again after a reset. The server's script runs against stand-ins for Docker and AWS (what it starts, that a failure is
+reported, that no password stays behind), the schedule's module has offline tests, and a test keeps the times of the snapshot, of the
+evening stop and of the morning check together. 26 mistakes planted one at a time in the script, the modules and the morning check: all
+caught. The IAM simulator allows a role with the project's boundary to run `datasite-snapshot`, and refuses it `datasite-migrate`.
 
 In the account:
 - The settings applied at a reload, without a restart; the log lists each changed parameter, and the next plan showed no

@@ -31,6 +31,10 @@ def event(date: str, message: str) -> dict:
     return {"Date": date, "Message": message, "EventCategories": ["notification"]}
 
 
+def snapshot(at: str, status: str = "Success") -> dict:
+    return {"DocumentName": check.SNAPSHOT, "Status": status, "RequestedDateTime": f"{at}:01.120000+01:00"}
+
+
 def healthy() -> dict:
     """A normal morning. The log searches are named here by what they look for."""
     return {
@@ -53,6 +57,7 @@ def healthy() -> dict:
         "ssm list-associations": {
             "Associations": [{"AssociationName": n, "Overview": {"Status": "Success"}} for n in check.INSTALLS]
         },
+        "ssm list-commands": {"Commands": [snapshot("2026-12-14T18:30"), snapshot("2026-12-11T18:30", "Failed")]},
         "rds describe-events": {
             "Events": [
                 event("2026-12-14T15:11:05.870000+00:00", "Backing up DB instance"),
@@ -167,6 +172,11 @@ FAULTS = {
         changed("ssm list-associations", lambda a: a["Associations"][0]["Overview"].update(Status="Failed")),
     ),
     "an install is gone": ("SSM associations", changed("ssm list-associations", lambda a: a["Associations"].pop())),
+    "the size snapshot failed": (
+        "Size snapshot",
+        {"ssm list-commands": {"Commands": [snapshot("2026-12-11T18:30"), snapshot("2026-12-14T18:30", "Failed")]}},
+    ),
+    "no size snapshot yesterday": ("Size snapshot", {"ssm list-commands": {"Commands": [snapshot("2026-12-11T18:30")]}}),
     "a crash yesterday": (
         "Database events",
         changed(
@@ -273,6 +283,20 @@ def test_monday_looks_back_to_friday_morning(morning):
     assert (hours(TUESDAY), hours(MONDAY)) == ([24], [72])
 
 
+@pytest.mark.parametrize(
+    "now, last, result",
+    [
+        ("2026-12-14T08:30", "2026-12-11T18:30", "ok"),  # Monday: Friday evening's
+        ("2026-12-14T08:30", "2026-12-10T18:30", "FINDING"),
+        ("2026-12-15T18:35", "2026-12-14T18:30", "ok"),  # today's may still be running
+        ("2026-12-15T18:45", "2026-12-14T18:30", "FINDING"),
+    ],
+)
+def test_the_size_snapshot_is_expected_from_the_last_weekday_evening(monkeypatch, now, last, result):
+    monkeypatch.setattr(check, "aws", lambda *_: {"Commands": [snapshot(last)]})
+    assert check.size_snapshot(datetime.fromisoformat(now).replace(tzinfo=check.BERLIN)).result == result
+
+
 @pytest.mark.parametrize("now", ["2026-12-19T09:00", "2026-12-15T07:05", "2026-12-15T19:00"])
 def test_outside_the_running_hours_nothing_is_asked(morning, now):
     code, output, asked = morning(now=datetime.fromisoformat(now).replace(tzinfo=check.BERLIN))
@@ -298,3 +322,15 @@ def test_it_expects_every_alarm_that_terraform_makes():
         r'logins_failed = "\$\{local.full_name\}-([a-z-]+)"', text
     )
     assert sorted(check.ALARMS) == sorted(f"{check.DATABASE}-{name}" for name in made)
+
+
+def test_it_looks_for_the_size_snapshot_that_30_app_schedules_before_the_evening_stop():
+    stack = (ROOT / "terraform/live/30-app/main.tf").read_text(encoding="utf-8")
+    prefix = re.search(r'document_prefix\s*=\s*"([^"]+)"', stack).group(1)
+    snapshot_name = re.search(r'resource "aws_ssm_document" "snapshot" \{\s*name\s*=\s*"([^"]+)"', (ROOT / "terraform/modules/app-deploy/main.tf").read_text(encoding="utf-8")).group(1)  # fmt: skip
+    assert check.SNAPSHOT == snapshot_name.replace("${var.document_prefix}", prefix)
+
+    minute, hour = re.search(r'cron\s*=\s*"cron\((\d+) (\d+) \? \* MON-FRI \*\)"', stack).groups()
+    assert check.SNAPSHOT_AT == check.time(int(hour), int(minute))
+    stop_hour = re.search(r'variable "stop_cron" \{.*?cron\(0 (\d+) ', (ROOT / "terraform/modules/scheduler/variables.tf").read_text(encoding="utf-8"), re.DOTALL).group(1)  # fmt: skip
+    assert check.SNAPSHOT_AT < check.time(int(stop_hour)) == check.STOP

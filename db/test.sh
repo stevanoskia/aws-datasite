@@ -160,6 +160,8 @@ refused as_app "$second_password" "drop table shop.added_later"
 [ "$(as_app "$second_password" "select count(*) from public.schema_migrations")" = "$((files + 2))" ] || fail "the app cannot see which migrations exist"
 refused as_app "$second_password" "delete from public.schema_migrations"
 refused as_migrate psql -X -w -c "create role intruder login"
+as_migrate psql -X -q -At -v ON_ERROR_STOP=1 -c "select 'size snapshot: ' || ops.take_size_snapshot() || ' rows'" 2>&1 | grep -q "^size snapshot: [1-9]" \
+  || fail "the migration login cannot take a size snapshot (the daily one runs as this login)"
 psql -X -q -c "drop table shop.added_later" -c "delete from public.schema_migrations where version in ('9998_added_later', '9999_added_index')"
 
 # 6b. the exporter's login: statistics of every session, no table data, at most 2 connections, no long statements

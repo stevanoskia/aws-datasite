@@ -35,6 +35,7 @@ SERVERS = [f"{PROJECT}-{name}" for name in ("nat", "app", "obs")]
 DATABASE = f"{PROJECT}-db"
 ALARMS = [f"{DATABASE}-{name}" for name in ("disk-burst-low", "logins-failed", "reads-slow", "storage-low")]
 INSTALLS = ["datasite-app-stack", "datasite-obs-stack"]
+SNAPSHOT, SNAPSHOT_AT = "datasite-snapshot", time(18, 30)  # weekdays: the sizes and the use of the tables and indexes
 APP_LOG, DATABASE_LOG = "/datasite/app", f"/aws/rds/instance/{DATABASE}/postgresql"
 
 DISK_BURST_MIN = 30  # percent, like the alarm
@@ -170,6 +171,20 @@ def installs(now: datetime) -> Row:
     return Row("SSM associations", FINDING if bad else OK, ", ".join(bad) or f"all {len(INSTALLS)} Success")
 
 
+def size_snapshot(now: datetime) -> Row:
+    due = today_at(now, SNAPSHOT_AT)
+    while due > now - timedelta(minutes=10) or due.weekday() >= 5:
+        due -= timedelta(days=1)
+    runs = aws("ssm", "list-commands", "--filters", f"key=DocumentName,value={SNAPSHOT}")["Commands"]
+    if not runs:
+        return Row("Size snapshot", FINDING, f"never ran, expected {due:%a %H:%M}")
+    last = max(runs, key=lambda run: berlin(run["RequestedDateTime"]))
+    when = berlin(last["RequestedDateTime"])
+    if when < due:
+        return Row("Size snapshot", FINDING, f"last run {when:%a %Y-%m-%d %H:%M}, expected {due:%a %H:%M}")
+    return Row("Size snapshot", OK if last["Status"] == "Success" else FINDING, f"{last['Status']}, {when:%a %H:%M}")
+
+
 def events(now: datetime) -> Row:
     hours = 72 if now.weekday() == 0 else 24  # on Monday back to Friday morning
     source = ["--source-type", "db-instance", "--source-identifier", DATABASE]
@@ -263,6 +278,7 @@ CHECKS = {
     "Database": database,
     "CloudWatch alarms": alarms,
     "SSM associations": installs,
+    "Size snapshot": size_snapshot,
     "Database events": events,
     "App requests": requests,
     "App 5xx after the start": server_errors,

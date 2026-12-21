@@ -12,3 +12,8 @@ output "document_names" {
   description = "SSM documents: deploy, migrate"
   value       = { for key, document in aws_ssm_document.this : key => document.name }
 }
+
+output "snapshot_document_name" {
+  description = "SSM document that saves the sizes of the tables and indexes"
+  value       = aws_ssm_document.snapshot.name
+}
