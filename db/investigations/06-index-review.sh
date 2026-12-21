@@ -36,6 +36,8 @@ table() { q -At -F ' | ' -c "$1" | sed 's/^/| /; s/$/ |/' | while IFS= read -r l
 
 echo "== schema and data ($size)"
 bash migrate.sh > /dev/null
+# The events had their key when this was measured; the migration this review led to removed it
+q -c "alter table shop.events add constraint events_pkey primary key (id)" > /dev/null
 q -c "create schema review" -c "create extension if not exists pgstattuple" \
   -c "create table review.later as
       select i.indexrelid::regclass::text as name, pg_get_indexdef(i.indexrelid) as definition
@@ -73,8 +75,10 @@ note "### Index review, on generated data ($size)"
 # ---------------------------------------------------------------------------------------------------------------------
 # 1. Which statement uses which index. Every statement of the app runs once, in a transaction that is taken back; PostgreSQL's own
 # counters say which indexes it read. The checks of foreign keys count too: they read the key of the table they point to.
+# The planner reads indexes as well, to see the highest value of a column. So each statement is only planned first, and those scans
+# are taken off.
 echo "== use"
-q -c "create table review.seen (n int, statement text, index_name name, scans bigint)" > /dev/null
+q -c "create table review.seen (n int, statement text, step text, index_name name, scans bigint)" > /dev/null
 python3 - "$(value "select max(id) from shop.orders")" > /tmp/statements.sql <<'PY'
 import re, sys
 sys.path.insert(0, "../app/shop")
@@ -92,26 +96,32 @@ special = {"orders_by_status": {"status": "pending"}, "set_order_status": {"stat
            "event_counts": {"start": "2026-10-25"}}
 statements = [s for s in vars(sql).values() if isinstance(s, sql.Query)]
 assert len(statements) > 20, "the app's statements were not found"
-SNAPSHOT = "insert into review.seen select {n}, '{name}', indexrelname, idx_scan from pg_stat_user_indexes where schemaname = 'shop';"
+SNAPSHOT = "insert into review.seen select {n}, '{name}', '{step}', indexrelname, idx_scan from pg_stat_user_indexes where schemaname = 'shop';"
 print("select pg_stat_force_next_flush();")
-print(SNAPSHOT.format(n=0, name="start"))
+print(SNAPSHOT.format(n=0, name="start", step="start"))
 for n, s in enumerate(statements, 1):
     values = common | special.get(s.name, {})
     text = re.sub(r"%\((\w+)\)s", lambda m: "null" if values[m[1]] is None else "'" + values[m[1]] + "'", s.body)
-    print(f"begin;\n{text};\nselect pg_stat_force_next_flush();\nrollback;\n" + SNAPSHOT.format(n=n, name=s.name))
+    for k, step in enumerate(("plan", "run")):
+        print(f"begin;\n{'explain ' if step == 'plan' else ''}{text.strip()};\nselect pg_stat_force_next_flush();\nrollback;")
+        print(SNAPSHOT.format(n=2 * n + k, name=s.name, step=step))
 PY
 q -f /tmp/statements.sql > /dev/null
 q -c "create table review.used as
-  select statement, index_name, scans - lag(scans) over (partition by index_name order by n) as scans from review.seen" > /dev/null
+  select statement, index_name, sum(scans) filter (where step = 'run') - sum(scans) filter (where step = 'plan') as scans,
+    sum(scans) filter (where step = 'plan') as planner_scans
+  from (select n, statement, step, index_name, scans - lag(scans) over (partition by index_name order by n) as scans from review.seen) s
+  where step <> 'start' group by statement, index_name" > /dev/null
 
 note ""
 note "#### 1. Size, filling and use of each index"
 note ""
-note "| Index | Table | Size | Leaf pages filled | Read by these statements |"
-note "|---|---|---|---|---|"
+note "| Index | Table | Size | Leaf pages filled | Read by these statements | Only looked at while planning |"
+note "|---|---|---|---|---|---|"
 table "select i.indexrelname, i.relname, pg_size_pretty(pg_relation_size(i.indexrelid)),
     case when a.amname = 'btree' then (select round(s.avg_leaf_density::numeric) || ' %' from pgstatindex(i.indexrelid::regclass::text) s) else a.amname end,
-    coalesce((select string_agg(u.statement, ', ' order by u.statement) from review.used u where u.index_name = i.indexrelname and u.scans > 0), 'none')
+    coalesce((select string_agg(u.statement, ', ' order by u.statement) from review.used u where u.index_name = i.indexrelname and u.scans > 0), 'none'),
+    coalesce((select string_agg(u.statement, ', ' order by u.statement) from review.used u where u.index_name = i.indexrelname and u.scans = 0 and u.planner_scans > 0), '')
   from pg_stat_user_indexes i join pg_class c on c.oid = i.indexrelid join pg_am a on a.oid = c.relam
   where i.schemaname = 'shop' order by pg_relation_size(i.indexrelid) desc"
 note ""

@@ -84,7 +84,7 @@ erDiagram
         timestamptz created_at
     }
     events {
-        bigint id PK
+        bigint id "no key"
         bigint customer_id "null for anonymous visitors"
         bigint product_id "nullable"
         text event_type
@@ -99,7 +99,7 @@ erDiagram
 | Decision | Reason | Alternative not chosen |
 |---|---|---|
 | The tables started with their primary keys as the only indexes | Every further index is added with a measurement before and after (below) | Indexing up front: the starting point could not be measured |
-| `events` is one table without foreign keys | Inserts stay cheap, and a large time-ordered table suits the BRIN and B-tree comparison | Partitioning by month: it hides the effect of the index itself |
+| `events` is one table without foreign keys and without a primary key (below) | Inserts stay cheap, and a large time-ordered table suits the BRIN and B-tree comparison | Partitioning by month: it hides the effect of the index itself |
 | `unit_price` is copied into `order_items` | A later price change must not change old orders | Reading the product's current price |
 | `orders.total` is stored | Avoids summing the lines on every read | Computing it each time (a stored total can drift from its lines) |
 | Status columns are `text` with a check | Allowed values are visible in the table and easy to extend | Enum types: harder to change |
@@ -137,6 +137,10 @@ lie together in the table. A B-tree on the time would take 107 MB and get slower
 rows move to the end of the table. The application never prepares this statement: one plan for all periods would look up the lines of every
 order one by one, about a million pages for a month. A week now takes 0.7 s instead of 10 s; a quarter is
 still slow, 15 s instead of 27 s: [INV-05](investigations/05-top-products.md).
+
+**No primary key on `events`** ([0015](../db/migrations/0015_events_without_key.sql)): no statement looks an event up by its number and no
+table points to it, but its key took 321 MB, and every new event had to be written into it: one of 3 pages and a third of the WAL. The
+database still gives every event the next number; only its uniqueness is no longer enforced.
 
 ## Views
 
@@ -212,13 +216,15 @@ Measured on 2026-11-25, directly after the full load, before any additional inde
 
 The tables hold 41.7 million rows. The whole database is **4484 MB**, of which indexes take 23%. That is more than four times the instance's
 memory (1 GB), so large queries have to read from disk. `order_items_pkey` is the largest index, although `events` has as many rows,
-because it has two columns.
+because it has two columns. The index of `events` was its primary key, which a later migration removed.
 
 The load took 31 minutes in two runs and used almost all CPU credits of the instance (20 before, less than 1 after).
 
 ## Limits
 - **`email` and `sku` are not unique in the database.** A unique constraint would add an index. The generator creates no duplicates, but the
   application could.
+- **Nothing refuses an event number that is used twice.** The database numbers the events itself, so it takes a number set by hand, or a
+  sequence set back. The generator never sets it back.
 - **Most foreign keys have no index on the referencing side** (`orders.customer_id` has one): deleting a customer or a product still
   scans large tables.
 - **Nothing in the database keeps `orders.total` equal to the sum of its lines;** the application has to.

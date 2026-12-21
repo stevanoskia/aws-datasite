@@ -194,7 +194,15 @@ first="$(fingerprint)"
 [ -n "$first" ] || fail "no fingerprint"
 refused timeout 60 bash seed/seed.sh full # another size on top of existing data
 
+# The same load again while the traffic goes on. Nothing refuses an event number that is used twice, so none may come back
+new_event() { # t: its number is above all others
+  psql -X -q -At -v ON_ERROR_STOP=1 \
+    -c "insert into shop.events (event_type, session_id) values ('login', gen_random_uuid()) returning id > (select max(id) from shop.events)" | tr -d '\r'
+}
+[ "$(new_event)" = "t" ] || fail "an event got a number that was used before"
 quiet bash seed/seed.sh small
+[ "$(new_event)" = "t" ] || fail "after a finished load ran again, an event got a number that was used before"
+psql -X -q -v ON_ERROR_STOP=1 -c "delete from shop.events where id > 15000"
 [ "$(fingerprint)" = "$first" ] || fail "running a finished load again changed the data"
 
 quiet psql -X -q -v ON_ERROR_STOP=1 -f seed/reset.sql

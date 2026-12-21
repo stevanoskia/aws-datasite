@@ -58,7 +58,14 @@ select pg_temp.expect((
   join pg_class t on t.oid = i.indrelid
   join pg_namespace n on n.oid = t.relnamespace
   where n.nspname = 'shop' and t.relkind = 'r' and not i.indisprimary
-), 'the tables have their primary keys and the listed indexes, no others');
+), 'the tables have the listed indexes besides their keys, no others');
+select pg_temp.expect((
+  select array_agg(t.relname::text) = array['events'] from pg_class t
+  where t.relnamespace = 'shop'::regnamespace and t.relkind = 'r' and not exists (select from pg_index i where i.indrelid = t.oid and i.indisprimary)
+), 'every table has a primary key, except the events');
+select pg_temp.expect((
+  select attidentity = 'a' and attnotnull from pg_attribute where attrelid = 'shop.events'::regclass and attname = 'id'
+), 'the database still gives every event its number');
 
 -- size history: one database row, every table and every index of the shop
 select pg_temp.expect(ops.take_size_snapshot() = (
