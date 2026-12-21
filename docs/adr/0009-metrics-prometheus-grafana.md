@@ -17,6 +17,7 @@ app server:  Alloy ── scrapes ──> app /metrics (localhost:8000) and the 
              k6 ── OpenTelemetry (OTLP over HTTP), port 9090 ──┘
 monitoring:  Prometheus ── scrapes ──> postgres_exporter (same server) ── port 5432, TLS ──> database (login shop_monitor)
              Grafana ── HTTPS, the server's role ──> CloudWatch: the database instance's metrics, the app's and the database's log
+             Grafana ── port 5432, TLS ──> database: its statement statistics and the size history (login shop_monitor)
 laptop:      tunnel.ps1 grafana ── SSM port forwarding ──> Grafana
 ```
 
@@ -46,20 +47,23 @@ laptop:      tunnel.ps1 grafana ── SSM port forwarding ──> Grafana
 - **Dashboards:** *Service* (requests per route and status, 5xx share, duration p50/p95/p99, statement duration per query,
   pool wait, failed statements), *Servers* (CPU, memory, disk, network; Prometheus' own memory and intake) and *Load test*
   (k6: requests, unexpected answers, duration and time to first byte per endpoint, virtual users; selectable by profile,
-  [ADR-0010](0010-traffic-generator.md)), and *Database*, *Errors* and *Database log* (below). The `loadgen` workflow checks
-  that every k6 and database metric and label a dashboard uses arrives in Prometheus, and that Grafana loads every file.
+  [ADR-0010](0010-traffic-generator.md)), and *Database*, *Errors*, *Database log*, *Queries* and *Storage and indexes* (below).
+  The `loadgen` workflow checks that every k6 and database metric and label a dashboard uses arrives in Prometheus, that Grafana
+  loads every file, and that every panel that asks the database itself gets the right answer.
 
 **The database exporter.** The app's metrics show its own side of the connections (pool wait, failed statements); who holds the
 database's connections, in which state, and how close that is to the limits ([ADR-0007](0007-application.md), connection budget)
 can only be read inside PostgreSQL:
 
 - **Exporter:** `postgres_exporter` 0.21.1 on the monitoring server, scraped by Prometheus every 30 s inside the compose project's
-  network (no published port). Default collectors only; `pg_stat_statements` is not collected yet.
+  network (no published port). Default collectors only; the figures of single statements and indexes come from the database
+  itself (below).
 - **Login:** `shop_monitor` ([migration 0007](../../db/migrations/0007_monitor_login.sql)), member of `obs_monitor` and so of
-  `pg_monitor`: the statistics of every session and statement, no table data. Limit 2 connections: the exporter keeps one and
-  opens one more for every scrape (its source, 0.21.1: the collectors connect and disconnect per scrape, the older code path keeps
-  a connection). Its statements stop after 5 s, a scrape after 10 s. The migration is applied by the administrator, because
-  creating a login needs a right the migration login does not have.
+  `pg_monitor`: the statistics of every session and statement, no table data. Limit 4 connections, 2 of them for the exporter: it
+  keeps one and opens one more for every scrape (its source, 0.21.1: the collectors connect and disconnect per scrape, the older
+  code path keeps a connection). The other 2 are Grafana's. Its statements stop after 5 s, a scrape after 10 s. The migration, and
+  the later one for the limit ([0014](../../db/migrations/0014_monitor_connection_limit.sql)), need the administrator, because
+  creating or changing a login needs a right the migration login does not have.
 - **Network:** the database's security group accepts 5432 from the monitoring server's group, and that group may send 5432 to it.
   Both rules are made in `40-observability`, the stack after the database's; it finds the database's group by its name, so
   `20-data` needs no new output.
@@ -71,10 +75,10 @@ can only be read inside PostgreSQL:
   it reads the secret and the database's address (the parameter of `20-data`), writes the password, the address and the
   certificate file to `/etc/datasite/postgres-exporter` (password and address readable by root and the exporter's user only, not
   in the folder `install.sh` replaces), and switches on the exporter's compose profile. While the secret has no value, the exporter
-  is not started and the apply goes on; any other problem (no right to read, no address, another checksum) fails the apply. A
-  refused read of the secret or the address is first asked again, every 5 s, 12 times in all (about a minute): the apply that
+  is not started, Grafana finds empty files, and the apply goes on; any other problem (no right to read, no address, another
+  checksum) fails the apply. A refused read of the secret or the address is first asked again, every 5 s, 12 times in all (about a minute): the apply that
   makes the read rights starts the script a second later, and a new IAM right can take seconds to reach every AWS server. The
-  exporter reads its password when it starts: after a new password the association runs once more.
+  exporter and Grafana read the password when they start: after a new password the association runs once more.
 - **Dashboard *Database*:** reachable or not; client connections in use against those usable by logins (`max_connections` minus
   `superuser_reserved_connections` and `reserved_connections`); connections by login and by state; each login's limit; the longest
   open transaction. Only client connections count (parallel workers and background processes take no connection slot). The
@@ -109,8 +113,30 @@ possible causes are on one page, on one time axis:
 - **Read only when somebody looks:** *Errors* and *Database log* open with 3 hours and don't refresh by themselves; *Database*
   refreshes every 5 minutes.
 
+**The database itself in Grafana.** Two questions have no metric: how many pages a statement reads, and how big each index is and
+whether it is used. PostgreSQL answers both, the first in `pg_stat_statements`, the second in its counters and in the daily
+snapshots of `ops.size_history` ([ADR-0005](0005-database.md#size-history)). Grafana asks it directly, when somebody looks:
+
+- **Data source *Database*:** Grafana's own PostgreSQL plugin, part of its image, with the exporter's login `shop_monitor`. It can read
+  statistics and `ops`, no table of the shop, and a statement stops after 5 s. At most 2 connections, none older than
+  10 minutes; [the connection budget's test](../../app/tests/unit/test_connection_budget.py) compares that number
+  with the login's limit and the exporter's need.
+- **Password and address** come from files, which the provisioning file only names (`$__file{…}`). `database_login.sh` writes a copy of
+  both for Grafana's user, next to the exporter's. Grafana refuses to start when a named file is missing. So while the login has
+  no password the script leaves empty files: only the panels that ask the database show an error, every other panel and every alert works.
+- **TLS:** `verify-full` with the same certificate file as the exporter.
+- ***Queries***, from the time to its cause: time spent, calls, average and p95 of each of the app's statements over time (the
+  app's metrics); then everything the database ran since its counters were reset: the work of each login, and the 40 statements with
+  the most time, with pages per call, pages from disk, temporary pages and rows. The app's statements appear by their name
+  ([ADR-0007](0007-application.md)). The database's counters start again every evening, so these tables show the work since the
+  morning, and one panel says since when.
+- ***Storage and indexes***: size of the database, of every table and index, now and day by day; growth in the chosen time; each index with its
+  size and its scans, added up over all days of the chosen time; and the upkeep of each table: new, changed and dead rows, at how many dead rows
+  VACUUM starts, and when it last ran.
+
 Code: [`modules/observability`](../../terraform/modules/observability/main.tf), [`live/40-observability`](../../terraform/live/40-observability/main.tf),
-[`scripts/tunnel.ps1`](../../scripts/tunnel.ps1), [`db/migrations/0007_monitor_login.sql`](../../db/migrations/0007_monitor_login.sql).
+[`scripts/tunnel.ps1`](../../scripts/tunnel.ps1), [`db/migrations/0007_monitor_login.sql`](../../db/migrations/0007_monitor_login.sql),
+[`0014_monitor_connection_limit.sql`](../../db/migrations/0014_monitor_connection_limit.sql).
 
 ## Alternatives considered
 | Option | Pros | Cons | Why not chosen |
@@ -131,6 +157,10 @@ Code: [`modules/observability`](../../terraform/modules/observability/main.tf), 
 | Database Insights, advanced mode | Publishes the same values as CloudWatch metrics, kept for months | A paid mode | The free mode answers the same question for 7 days |
 | Hop limit 2 for the monitoring server | Grafana could stay in the compose network | The role's credentials become readable for every container, also Prometheus and the exporter | Only the container that needs the role gets it |
 | An access key for Grafana's CloudWatch source | Works from any network | A static key to store and rotate | The server already has a role |
+| The exporter's `pg_stat_statements` collector for the statements | Kept 30 days in Prometheus; alerts could use it | A series per statement and login every 30 s, watched or not; it has no page counts, which are the figure to compare before and after a change | The app's metrics already show each statement's time and calls over days |
+| The exporter's own queries (`--extend.query-path`) for sizes and pages | Everything in Prometheus | Marked as deprecated by the exporter; sizes kept 30 days only | The size history is already in the database, without an end |
+| A login of its own for Grafana | Its own limit and password | One more secret (about $0.40 a month) and password to rotate, for the same rights on the same server | The same login, with room for both |
+| Performance Insights for the statements | No connection to the database | Lists only the statements caught in its load samples, so none that became fast; 7 days | The question is asked before and after a change, and after it the statement is fast |
 | Every failed read asked again | Covers short outages too | A missing secret value or a key that can't decrypt would wait a minute before it is reported; the AWS CLI already retries throttling and server errors | Only a refusal can be a right on its way |
 
 ## Consequences
@@ -142,8 +172,8 @@ Code: [`modules/observability`](../../terraform/modules/observability/main.tf), 
 - **Alloy reads the app server's `/proc`, `/sys` and file system** (read-only) for the node metrics, and runs in the host's network.
 - **Apply depends on the servers:** an apply that changes a document waits for the server; outside the schedule it times out.
 - **Grafana can use everything the monitoring server's role may do:** besides the CloudWatch rights, that is reading the exporter's
-  database password (statistics only, no table data) and the SSM agent's rights. Whoever opens the tunnel may open a session on
-  that server anyway; new is that a flaw in Grafana or in one of its plugins would reach this far too.
+  database password (statistics only, no table data; Grafana logs in with it itself) and the SSM agent's rights. Whoever opens
+  the tunnel may open a session on that server anyway; new is that a flaw in Grafana or in one of its plugins would reach this far too.
 - **CloudWatch's prices:** reading metrics costs $0.01 per 1,000 (*Database* asks for 18 at every refresh, *Errors* for 5); log
   searches cost by the data they read, which at 3 hours is a few MB. No metric is copied, so CloudWatch's own retention
   applies, and Prometheus rules can't use these metrics.
@@ -151,6 +181,12 @@ Code: [`modules/observability`](../../terraform/modules/observability/main.tf), 
   newest 24 hours of a longer range. Prometheus rules can't use the values. The right also returns the database's load by
   statement, with the statement's text, which the exporter's login sees too.
 - **A recreated database has a new resource ID:** the two panels say "not authorized" until this stack is applied once more.
+- **Whoever opens Grafana can send the database any statement** as `shop_monitor`: reading only what this login may read (statistics,
+  the size history and the texts of statements, in which the app's values appear as `$1`), 5 s each, two at a time.
+- **Grafana keeps the database password** in its own volume too, encrypted with a key that is on the same disk: as well protected
+  as the files next to it, not better.
+- **The statement names need the new text:** `pg_stat_statements` keeps the text a statement had when it was first counted, so after a
+  change of a name the old text stays until the counters are reset, usually until the next morning.
 - **The exporter:** the monitoring server is a second client of the database on 5432. Its login sees every session's statement
   text (`pg_monitor`), but no table data; root on the monitoring server can read its password. Every scrape is a login (TLS,
   SCRAM) and a few catalogue queries: 120 logins an hour, each logged by the database (log lines: [ADR-0005](0005-database.md)).
@@ -231,6 +267,17 @@ Code: [`modules/observability`](../../terraform/modules/observability/main.tf), 
 - Offline: module tests (the right names the given database only, the dashboard gets its ID, a pattern or the database's name is
   refused) and file tests (only metrics that exist, no ID in the file, only periods the function takes, no panel over another
   one). 25 planted mistakes, all caught.
+- The database in Grafana, offline: [`test_database_login.py`](../../scripts/tests/test_database_login.py) (Grafana's own copy of the login, for
+  its user only; empty files without a password), file tests (the password and the address come from files that are mounted, the
+  server's certificate and name are checked, every column with a unit is one its statement returns, no panel over another one), the
+  connection budget (Grafana's 2 and the exporter's 2 fit into the login's limit) and
+  [`test_database_panels.py`](../../scripts/tests/test_database_panels.py) (the check below names each of 13 wrong figures and a panel without an answer).
+  26 planted mistakes, all caught.
+- The `loadgen` workflow starts the pinned Grafana next to PostgreSQL 18 with TLS and the migrations' `shop_monitor`, and asks it for
+  every panel of the two dashboards that asks the database ([`ci_check_database_panels.py`](../../scripts/ci_check_database_panels.py)). It first adds a made-up earlier day to the
+  size history and an index nobody uses, and then checks the figures against the database: growth, scans added up over two days,
+  the unused index, the app's statements by name, one or two encrypted connections. The live test of the alerts starts the same
+  Grafana with empty login files, as on a server whose login has no password yet: every alert must still fire and recover.
 - First apply: 16 of 17 created. The monitoring server's association succeeded after 2.5 minutes. The app server's association
   failed within a second with AccessDenied, before anything reached the server (the agent log has no trace of it, and the
   command was sent by the SSM service like the successful one). Started once more by hand with `start-associations-once`,
@@ -250,5 +297,5 @@ Code: [`modules/observability`](../../terraform/modules/observability/main.tf), 
 ## Outcome and further improvements
 Prometheus and Grafana run on their own server and receive the app's and the app server's metrics; k6 sends its results to the
 same Prometheus; the database exporter adds the database's connections; Grafana shows them next to the instance's CloudWatch
-metrics and both logs, and sends alerts ([ADR-0013](0013-database-alerts.md)). Recommended next: the `pg_stat_statements` collector for
-the query dashboards, and a node exporter on the monitoring server itself.
+metrics and both logs, asks the database itself for its statements, sizes and index use, and sends alerts
+([ADR-0013](0013-database-alerts.md)). Recommended next: a node exporter on the monitoring server itself.

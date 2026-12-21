@@ -402,13 +402,18 @@ class Stack:
         provisioning = self.folder / "provisioning"
         for name in ("datasources", "alerting"):
             (provisioning / name).mkdir(parents=True)
-        sources = replaced((obs / "grafana/datasources.yaml").read_text(encoding="utf-8"), {"${prometheus_port}": "9090", "${region}": "eu-north-1"})
+        places = {"${prometheus_port}": "9090", "${region}": "eu-north-1", "${monitor_login}": "shop_monitor", "${db_name}": "alerts"}
+        sources = replaced((obs / "grafana/datasources.yaml").read_text(encoding="utf-8"), places)
         (provisioning / "datasources/files.yaml").write_text(sources)
         for name, content in zip(("rules", "notifications"), shortened(RULES, NOTIFICATIONS), strict=True):
             (provisioning / f"alerting/{name}.yaml").write_text(json.dumps(content))  # the same file names as on the server
         settings = grafana_settings((obs / "compose.yaml").read_text(encoding="utf-8"))
         settings |= {"ALERTS_TOPIC_ARN": TOPIC_ARN, "AWS_ACCESS_KEY_ID": "test", "AWS_SECRET_ACCESS_KEY": "test"}  # there: the server's role
         options = [part for name, value in settings.items() for part in ("-e", f"{name}={value}")]
+        # The login of its data source "Database", as on a server whose password is not set yet: empty files. The alerts must work all the same
+        for name in ("db-address", "db-password", "rds-ca.pem"):
+            (self.folder / name).touch()
+            options += ["-v", f"{self.folder}/{name}:/run/secrets/{name}:ro"]
         run("docker", "run", "-d", "--name", "grafana", "--network", "host", *options, "-v", f"{provisioning}:/etc/grafana/provisioning:ro", self.images["grafana"])
         wait_for("Grafana answers", lambda: answers("http://127.0.0.1:3000/api/health"), 90)
 

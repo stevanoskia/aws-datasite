@@ -4,15 +4,17 @@
 #               Alloy, k6 ──remote write :9090──> monitoring server: Prometheus <── Grafana (localhost:3000, through the tunnel only)
 #   monitoring server: Prometheus ──scrapes──> postgres_exporter (same server) ──5432, TLS──> database (login shop_monitor)
 #                      Grafana ──reads──> CloudWatch (the database instance's metrics, the app's log, the database's log),
-#                                         and through it Performance Insights (the instance's swap traffic and processor time)
+#                                         and through it Performance Insights (the instance's swap traffic and processor time),
+#                                     the database itself (same login as the exporter: statistics and the size history)
 #
 # Nothing on the monitoring server accepts a connection except Prometheus' port, and only from the app server's
 # security group. Grafana listens on the server's localhost: the SSM tunnel (operator role, company address) is its door.
 # It is the only container on the server's own network, and so the only one that gets the role's credentials.
 # The exporter opens no port; the database lets in the monitoring server's security group on 5432 (rule made here).
 #
-# The exporter's password is set outside Terraform (db/set_app_password.py --role shop_monitor), into a secret only
-# this server's role may read. Until it is set, the exporter is not started (scripts/database_login.sh says so).
+# The password of the exporter's and Grafana's database login is set outside Terraform (db/set_app_password.py
+# --role shop_monitor), into a secret only this server's role may read. Until it is set, the exporter is not started and
+# Grafana's data source "Database" shows an error (scripts/database_login.sh says so).
 #
 # A load test runs on the app server too (document <prefix>-loadtest, scripts/loadtest.sh): the app can't be reached
 # from outside the VPC. The pipeline starts it with the deploy user; the profiles are the files written by this module.
@@ -32,8 +34,8 @@ data "aws_caller_identity" "current" {}
 
 locals {
   full_name = "${var.name_prefix}-obs"
-  # The exporter's login on the monitoring server (password, address, certificate authorities): outside the folder that
-  # install.sh replaces at every change, readable by root and by the exporter's user only
+  # The database login on the monitoring server (password, address, certificate authorities): outside the folder that
+  # install.sh replaces at every change. The exporter and Grafana have their own copies, each readable by root and by its user only
   login_dir = "/etc/datasite/postgres-exporter"
 
   # Values the files need, filled in by templatefile()
@@ -55,12 +57,14 @@ locals {
     }))
     "prometheus.yml"                              = file("${path.module}/files/obs/prometheus.yml")
     "banner.yaml"                                 = file("${path.module}/files/obs/alerting/banner.yaml")
-    "grafana/provisioning/datasources/files.yaml" = templatefile("${path.module}/files/obs/grafana/datasources.yaml", local.values)
+    "grafana/provisioning/datasources/files.yaml" = templatefile("${path.module}/files/obs/grafana/datasources.yaml", merge(local.values, { db_name = var.db_name, monitor_login = var.monitor_login }))
     "grafana/provisioning/dashboards/files.yaml"  = file("${path.module}/files/obs/grafana/dashboards.yaml")
     "grafana/dashboards/service.json"             = file("${path.module}/files/obs/grafana/service.json")
     "grafana/dashboards/host.json"                = file("${path.module}/files/obs/grafana/host.json")
     "grafana/dashboards/loadtest.json"            = file("${path.module}/files/obs/grafana/loadtest.json")
     "grafana/dashboards/database.json"            = templatefile("${path.module}/files/obs/grafana/database.json", { db_resource_id = var.db_resource_id })
+    "grafana/dashboards/queries.json"             = file("${path.module}/files/obs/grafana/queries.json")
+    "grafana/dashboards/storage.json"             = file("${path.module}/files/obs/grafana/storage.json")
     "grafana/dashboards/dblog.json"               = file("${path.module}/files/obs/grafana/dblog.json")
     "grafana/dashboards/errors.json"              = file("${path.module}/files/obs/grafana/errors.json")
     # Written as JSON, which every test can read, and shipped as YAML, which it also is: Grafana reads its notification
@@ -96,9 +100,10 @@ locals {
     CA_URL               = var.db_ca_bundle.url
     CA_SHA256            = var.db_ca_bundle.sha256
     EXPORTER_UID         = "65534" # "nobody", the user the exporter's image runs as
+    GRAFANA_UID          = "472"   # the user Grafana's image runs as
   }
 
-  # Each server gets: its files (compressed), its preparation (the monitoring server: the exporter's login and the
+  # Each server gets: its files (compressed), its preparation (the monitoring server: the database login and the
   # address of the alerts topic), then install.sh, which starts the compose project
   documents = {
     obs = {
@@ -179,12 +184,12 @@ resource "aws_vpc_security_group_egress_rule" "app_to_prometheus" {
   referenced_security_group_id = aws_security_group.obs.id
 }
 
-# The exporter reaches the database: the only way out of this server besides HTTPS. The database's own security group
+# The exporter and Grafana reach the database: the only way out of this server besides HTTPS. The database's own security group
 # (20-data) gets the matching rule here, because this stack comes later and only reads the lower stacks.
 # (The groups' descriptions stay as they are: a changed description replaces a security group.)
 resource "aws_vpc_security_group_egress_rule" "obs_to_db" {
   security_group_id            = aws_security_group.obs.id
-  description                  = "PostgreSQL to the database (exporter)"
+  description                  = "PostgreSQL to the database (exporter, Grafana)"
   ip_protocol                  = "tcp"
   from_port                    = 5432
   to_port                      = 5432
@@ -193,14 +198,14 @@ resource "aws_vpc_security_group_egress_rule" "obs_to_db" {
 
 resource "aws_vpc_security_group_ingress_rule" "db_from_obs" {
   security_group_id            = var.db_security_group_id
-  description                  = "PostgreSQL from the monitoring server (exporter)"
+  description                  = "PostgreSQL from the monitoring server (exporter, Grafana)"
   ip_protocol                  = "tcp"
   from_port                    = 5432
   to_port                      = 5432
   referenced_security_group_id = aws_security_group.obs.id
 }
 
-# The exporter's password: set by db/set_app_password.py, readable by this server's role only
+# The password of the exporter's and Grafana's login: set by db/set_app_password.py, readable by this server's role only
 module "monitor_secret" {
   source = "../app-secret"
 

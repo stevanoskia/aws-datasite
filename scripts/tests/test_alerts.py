@@ -297,7 +297,7 @@ def test_the_live_test_prepares_every_file_its_containers_get(tmp_path, monkeypa
     assert "--web.enable-remote-write-receiver" in prometheus  # else nothing Alloy sends arrives, as on the server
     mounted = [c[i + 1].rsplit(":", 2)[0] for c in commands for i, part in enumerate(c) if part == "-v" and c[0] == "docker"]
     written = [path for path in mounted if path.startswith(str(tmp_path))]  # the others are the runner's own (/proc, /sys)
-    assert len(written) == 6 and all(Path(path).exists() for path in written), mounted
+    assert len(written) == 9 and all(Path(path).exists() for path in written), mounted
     for name in ("rules", "notifications"):
         assert json.loads((tmp_path / f"provisioning/alerting/{name}.yaml").read_text())["apiVersion"] == 1
     assert "${" not in (tmp_path / "provisioning/datasources/files.yaml").read_text()

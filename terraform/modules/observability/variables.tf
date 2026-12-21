@@ -44,19 +44,19 @@ variable "db_address_parameter" {
 }
 
 variable "db_name" {
-  description = "Database the exporter connects to"
+  description = "Database the exporter and Grafana connect to"
   type        = string
   default     = "shop"
 }
 
 variable "monitor_login" {
-  description = "The exporter's database login (db/migrations/0007_monitor_login.sql); its password is set by db/set_app_password.py"
+  description = "The database login of the exporter and of Grafana (db/migrations/0007_monitor_login.sql); its password is set by db/set_app_password.py"
   type        = string
   default     = "shop_monitor"
 }
 
 variable "db_ca_bundle" {
-  description = "Certificate authorities of the database's region: the exporter checks who it talks to. The same file as in app/Dockerfile"
+  description = "Certificate authorities of the database's region: the exporter and Grafana check who they talk to. The same file as in app/Dockerfile"
   type = object({
     url    = string
     sha256 = string

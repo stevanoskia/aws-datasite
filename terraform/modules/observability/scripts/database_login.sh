@@ -1,9 +1,11 @@
-# Monitoring server only, before install.sh: the database exporter's login. The values above this line come from
+# Monitoring server only, before install.sh: the database login of the exporter and of Grafana's data source "Database", the same
+# one (shop_monitor), in files of their own because the two run as different users. The values above this line come from
 # Terraform. Everything printed stays in AWS (the association's command output); the password is never printed.
 #
 # The password is set outside Terraform (db/set_app_password.py --role shop_monitor). Until then the exporter is not
 # started, and the apply still succeeds; once it is set, this association must run again. Any other failure (no right
-# to read the secret, no address, a changed certificate file) fails the apply.
+# to read the secret, no address, a changed certificate file) fails the apply. Grafana starts without the password too: it
+# also shows and checks everything else.
 export HOME=/root # SSM runs without one
 usual_umask="$(umask)"
 umask 077
@@ -42,15 +44,24 @@ if read_aws "$answer" secretsmanager get-secret-value --region "$REGION" --secre
   curl -fsS --retry 5 -o "$LOGIN_DIR/rds-ca.pem.new" "$CA_URL"
   echo "$CA_SHA256  $LOGIN_DIR/rds-ca.pem.new" | sha256sum --check --quiet
 
+  cp "$LOGIN_DIR/password.new" "$LOGIN_DIR/grafana-password.new"
+  echo "$db_host:5432" > "$LOGIN_DIR/grafana-address.new"
+
   chown "$EXPORTER_UID" "$LOGIN_DIR/password.new" "$LOGIN_DIR/uri.new"
-  chmod 0400 "$LOGIN_DIR/password.new" "$LOGIN_DIR/uri.new"
+  chown "$GRAFANA_UID" "$LOGIN_DIR/grafana-password.new" "$LOGIN_DIR/grafana-address.new"
+  chmod 0400 "$LOGIN_DIR/password.new" "$LOGIN_DIR/uri.new" "$LOGIN_DIR/grafana-password.new" "$LOGIN_DIR/grafana-address.new"
   chmod 0444 "$LOGIN_DIR/rds-ca.pem.new"
-  for file in password uri rds-ca.pem; do mv -f "$LOGIN_DIR/$file.new" "$LOGIN_DIR/$file"; done
+  for file in password uri grafana-password grafana-address rds-ca.pem; do mv -f "$LOGIN_DIR/$file.new" "$LOGIN_DIR/$file"; done
 
   export COMPOSE_PROFILES=database # the exporter's service (compose.yaml)
-  echo "postgres-exporter: login ready"
+  echo "postgres-exporter, grafana: login ready"
 elif grep -q "ResourceNotFoundException" "$problem"; then
   rm -f "$answer" "$problem"
+  # Grafana reads these files when it starts, and stops at a missing one: then no dashboard and no alert would work. Empty, only
+  # the panels that ask the database itself show an error
+  for file in grafana-password grafana-address rds-ca.pem; do
+    if [ ! -f "$LOGIN_DIR/$file" ]; then install -m 0444 /dev/null "$LOGIN_DIR/$file"; fi
+  done
   echo "postgres-exporter: not started, its password is not set yet (db/set_app_password.py --role shop_monitor, then run this association again)"
 else
   fail

@@ -1,7 +1,7 @@
 """Runs terraform/modules/observability/scripts/database_login.sh as the monitoring server's document does, with
 stand-ins for aws, curl and chown.
 
-What would hurt: the exporter started without its login (install.sh then fails the apply), a password that is
+What would hurt: Grafana not starting at all because the login is missing (no dashboard, no alert), the exporter started without its login (install.sh then fails the apply), a password that is
 printed or readable by others, a certificate file nobody checked, or an apply that fails only because the password
 is not set yet, or only because a read right made by the same apply has not reached AWS yet.
 """
@@ -67,7 +67,7 @@ class Server:
         self.values = {"REGION": "eu-north-1", "MONITOR_SECRET": "test/monitor-db", "DB_ADDRESS_PARAMETER": "/test/db/address",
                        "DB_NAME": "shop", "LOGIN_DIR": self.login.as_posix(), "APPLICATION_NAME": "obs-exporter",
                        "CA_URL": "https://ca.example/bundle.pem", "CA_SHA256": hashlib.sha256(CA.encode()).hexdigest(),
-                       "EXPORTER_UID": "65534"}  # fmt: skip
+                       "EXPORTER_UID": "65534", "GRAFANA_UID": "472"}  # fmt: skip
 
     def mark(self, name: str, content: str = "") -> None:
         (self.fake / name).write_text(content, newline="\n")
@@ -117,9 +117,17 @@ def test_with_its_password_the_exporter_starts_with_a_checked_login(server):
     assert uri.startswith("db.internal.example:5432/shop?")
     assert "sslmode=verify-full" in uri and "sslrootcert=/etc/rds-ca.pem" in uri and "application_name=obs-exporter" in uri
     assert server.read("rds-ca.pem") == CA
-    chowned = (server.fake / "chown.log").read_text()
-    assert chowned.startswith("65534 ") and "/password.new" in chowned and "/uri.new" in chowned
     assert not list(server.login.glob("*.new"))
+
+
+def test_grafana_gets_its_own_copy_of_the_login(server):
+    code, output = server.run()
+    assert code == 0, output
+    assert server.read("grafana-password") == PASSWORD
+    assert server.read("grafana-address").strip() == "db.internal.example:5432"
+    # Each file belongs to the user of the one container that reads it
+    owner = {Path(name).name: line.split()[0] for line in (server.fake / "chown.log").read_text().splitlines() for name in line.split()[1:]}
+    assert owner == {"password.new": "65534", "uri.new": "65534", "grafana-password.new": "472", "grafana-address.new": "472"}
 
 
 def test_the_password_is_never_printed_nor_given_as_an_argument(server):
@@ -129,13 +137,13 @@ def test_the_password_is_never_printed_nor_given_as_an_argument(server):
     assert PASSWORD not in (server.fake / "aws.log").read_text()
 
 
-def test_the_secrets_are_readable_by_root_and_the_exporter_only_and_the_umask_is_restored(server):
+def test_the_secrets_are_readable_by_root_and_their_container_only_and_the_umask_is_restored(server):
     code, output = server.run()
     assert code == 0, output
     assert "UMASK=0022" in output  # install.sh writes the compose files next
     if os.name == "nt":
         pytest.skip("file modes are not kept on Windows; checked in the pipeline (Linux)")
-    for name in ("password", "uri"):
+    for name in ("password", "uri", "grafana-password", "grafana-address"):
         assert stat.S_IMODE((server.login / name).stat().st_mode) == 0o400, name
 
 
@@ -147,6 +155,9 @@ def test_without_a_password_yet_the_exporter_waits_and_the_apply_goes_on(server)
     assert "its password is not set yet" in output
     assert not (server.login / "password").exists()
     assert server.calls("get-secret-value") == 1 and not server.pauses(), "nothing to wait for: the value comes later, by hand"
+    # Grafana reads these when it starts: a missing one (Docker would put a folder there) would stop it, and all alerts with it
+    for name in ("grafana-password", "grafana-address", "rds-ca.pem"):
+        assert (server.login / name).is_file() and server.read(name) == "", name
 
 
 @pytest.mark.parametrize(("refused", "operation"), [("secret_refused", "get-secret-value"), ("parameter_refused", "get-parameter")])

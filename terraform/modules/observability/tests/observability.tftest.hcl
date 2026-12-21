@@ -93,7 +93,7 @@ run "only_the_monitoring_server_reaches_the_database" {
 run "the_exporter_login_is_prepared_on_the_monitoring_server_only" {
   assert {
     condition = alltrue([
-      for line in ["MONITOR_SECRET='test/monitor-db'", "DB_ADDRESS_PARAMETER='/test/db/address'", "EXPORTER_UID='65534'"] :
+      for line in ["MONITOR_SECRET='test/monitor-db'", "DB_ADDRESS_PARAMETER='/test/db/address'", "EXPORTER_UID='65534'", "GRAFANA_UID='472'"] :
       contains(jsondecode(aws_ssm_document.stack["obs"].content).mainSteps[0].inputs.runCommand, line)
     ])
     error_message = "The monitoring server's document must prepare the exporter's login from its own secret and 20-data's address."
@@ -277,6 +277,16 @@ run "grafana_s_data_sources_are_filled_in" {
       && strcontains(local.obs_files["compose.yaml"], "GF_SERVER_HTTP_PORT: \"3000\"\n")
     )
     error_message = "Grafana must ask Prometheus on the server's port, CloudWatch in this region, and listen on the port the tunnel uses."
+  }
+
+  assert {
+    condition = (
+      strcontains(local.obs_files["grafana/provisioning/datasources/files.yaml"], "    user: shop_monitor\n")
+      && strcontains(local.obs_files["grafana/provisioning/datasources/files.yaml"], "      database: shop\n")
+      && strcontains(local.obs_files["grafana/provisioning/datasources/files.yaml"], "$__file{/run/secrets/db-password}")
+      && strcontains(local.obs_files["compose.yaml"], "- /etc/datasite/postgres-exporter/grafana-password:/run/secrets/db-password:ro\n")
+    )
+    error_message = "Grafana must log in to the database as the monitoring login, with the password from the file that the server writes."
   }
 }
 

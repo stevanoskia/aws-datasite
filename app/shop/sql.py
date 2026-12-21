@@ -1,7 +1,8 @@
 """Every SQL statement of the application.
 
 Values are always parameters, never part of the text. The name is sent as a comment, so that a statement
-can be recognised in pg_stat_statements and in the server log.
+can be recognised in pg_stat_statements and in the server log. It stands behind the first word: PostgreSQL 18
+leaves a comment in front of a statement out of pg_stat_statements.
 """
 
 from dataclasses import dataclass, field
@@ -15,8 +16,8 @@ class Query:
     text: bytes = field(init=False)
 
     def __post_init__(self) -> None:
-        lines = " ".join(line.strip() for line in self.body.strip().splitlines())
-        object.__setattr__(self, "text", f"/* {self.name} */ {lines}".encode())
+        first, rest = " ".join(line.strip() for line in self.body.strip().splitlines()).split(" ", 1)
+        object.__setattr__(self, "text", f"{first} /* {self.name} */ {rest}".encode())
 
 
 def like_pattern(search: str) -> str:

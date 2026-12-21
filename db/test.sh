@@ -164,7 +164,7 @@ as_migrate psql -X -q -At -v ON_ERROR_STOP=1 -c "select 'size snapshot: ' || ops
   || fail "the migration login cannot take a size snapshot (the daily one runs as this login)"
 psql -X -q -c "drop table shop.added_later" -c "delete from public.schema_migrations where version in ('9998_added_later', '9999_added_index')"
 
-# 6b. the exporter's login: statistics of every session, no table data, at most 2 connections, no long statements
+# 6b. the monitoring login (exporter, Grafana): statistics of every session, no table data, at most 4 connections, no long statements
 as_monitor() { PGUSER=shop_monitor PGPASSWORD="$1" psql -X -q -At -w -v ON_ERROR_STOP=1 -c "$2" 2>&1 | tr -d '\r'; }
 refused as_monitor anything "select 1"
 set_password --role shop_monitor > "$work/out.log" 2>&1 || { cat "$work/out.log" >&2; fail "the exporter login's password could not be set"; }
@@ -172,7 +172,12 @@ grep -q '"username": "shop_monitor"' "$work/stored.json" || fail "the exporter l
 monitor_password="$(stored)"
 [ "$(as_monitor "$monitor_password" "select pg_has_role('pg_read_all_stats', 'member') and pg_has_role('pg_monitor', 'member')")" = "t" ] \
   || fail "the exporter login cannot read the statistics of other sessions (pg_monitor)"
-[ "$(count "select rolconnlimit from pg_roles where rolname = 'shop_monitor'")" = "2" ] || fail "the exporter login is not limited to 2 connections"
+[ "$(count "select rolconnlimit from pg_roles where rolname = 'shop_monitor'")" = "4" ] || fail "the monitoring login is not limited to 4 connections"
+# The migration that raises the limit runs in the pipeline as shop_migrate, which can't change a login: it only passes where an administrator did
+as_migrate psql -X -q -v ON_ERROR_STOP=1 -f migrations/0014_monitor_connection_limit.sql > /dev/null || fail "the migration of the limit fails although the limit is set"
+psql -X -q -c "alter role shop_monitor connection limit 2"
+refused as_migrate psql -X -q -v ON_ERROR_STOP=1 -f migrations/0014_monitor_connection_limit.sql
+psql -X -q -c "alter role shop_monitor connection limit 4"
 [ "$(as_monitor "$monitor_password" "show statement_timeout")" = "5s" ] || fail "the exporter login's statements have no time limit of 5 s"
 refused as_monitor "$monitor_password" "select count(*) from shop.orders"
 refused as_monitor "$monitor_password" "insert into ops.size_history (kind, relation, table_name, bytes) values ('table', 'x', 'x', 0)"

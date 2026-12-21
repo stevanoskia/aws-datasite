@@ -46,7 +46,8 @@ itself, in the table `ops.size_history`: **every weekday at 18:30**, half an hou
 | Script | [`snapshot.sh`](../../terraform/modules/app-deploy/scripts/snapshot.sh) takes `psql` from the migration image of the running version and works as `shop_migrate`, whose role owns the table. It waits at most 10 s for a lock, so it may run next to a deploy or a load test |
 | A run that fails | The start is tried again for 15 minutes at most, so that it can't happen the next morning instead. The [morning check](../../scripts/morning_check.py) reports a snapshot that failed or is missing |
 
-`stats_since` makes the days addable: the scans of a period are the last snapshot of each counting period, summed.
+`stats_since` makes the days addable: the scans of a period are the last snapshot of each counting period, summed. The dashboard
+*Storage and indexes* does that for every index, and shows the sizes day by day ([ADR-0009](0009-metrics-prometheus-grafana.md)).
 
 ## Alternatives considered
 

@@ -9,7 +9,7 @@ The database accepts 78 connections, 5 of them reserved ([ADR-0007](../adr/0007-
 more of them, or doesn't close them. Each also takes memory, of which the instance has 1 GB.
 
 ## Why this threshold
-Normal are fewer than 10: the app 2 to 4, the exporter 1 or 2, AWS 2, and a person's tool a few. The most ever seen were 14, in a load test with
+Normal are fewer than 10: the app 2 to 4, the exporter 1 or 2, Grafana up to 2 while somebody looks at its database panels, AWS 2, and a person's tool a few. The most ever seen were 14, in a load test with
 the app's earlier, larger pool. So 59 is no peak, it is a fault, and the remaining 14 leave time to look.
 
 ## Investigation steps

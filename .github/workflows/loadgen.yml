@@ -5,8 +5,9 @@
 # an expected answer (STRICT=1), the same seed sends the same requests, and the results arrive in Prometheus under the names
 # and labels the dashboards use (listed in the run's summary). The database exporter runs too, as on the monitoring server, with
 # the migrations' login shop_monitor: its metrics must arrive the same way, and every one of its collectors must work.
-# Grafana starts with the servers' settings and files: it must load every dashboard and listen on localhost only. What
-# its CloudWatch panels show can't be tested here (no AWS access): scripts/tests/test_log_dashboards.py checks the searches.
+# Grafana starts with the servers' settings and files: it must load every dashboard and listen on localhost only, and every panel that
+# asks the database itself must get an answer, logged in as on the server (scripts/ci_check_database_panels.py). What its CloudWatch
+# panels show can't be tested here (no AWS access): scripts/tests/test_log_dashboards.py checks the searches.
 
 name: loadgen
 
@@ -23,6 +24,8 @@ on:
       - "terraform/modules/observability/files/obs/prometheus.yml"
       - "terraform/modules/observability/files/obs/grafana/**" # the dashboards' metrics are checked below
       - "terraform/modules/observability/files/obs/compose.yaml" # the exporter's flags (a test compares them), Grafana's settings
+      - "scripts/ci_check_database_panels.py"
+      - "db/migrations/**" # the statistics and the size history the dashboards read, and the login they are read with
       - ".github/workflows/loadgen.yml"
   workflow_dispatch:
 
@@ -66,6 +69,29 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
+
+      # As on RDS: every statement is counted (pg_stat_statements), and the server has a certificate. Its authority is known to this
+      # job only. Both need a restart, so before anything uses the database
+      - name: Database settings as on RDS
+        env:
+          DATABASE: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=throwaway" -addext "subjectAltName=IP:127.0.0.1" \
+            -keyout "$RUNNER_TEMP/server.key" -out "$RUNNER_TEMP/server.pem" 2> /dev/null
+          for file in server.key server.pem; do docker cp -q "$RUNNER_TEMP/$file" "$DATABASE:/var/lib/postgresql/$file"; done
+          docker exec -u root "$DATABASE" sh -c "cd /var/lib/postgresql && chown postgres server.key server.pem && chmod 0600 server.key"
+          psql -X -q -d postgres -v ON_ERROR_STOP=1 -c "alter system set shared_preload_libraries = 'pg_stat_statements'" \
+            -c "alter system set ssl_cert_file = '/var/lib/postgresql/server.pem'" -c "alter system set ssl_key_file = '/var/lib/postgresql/server.key'" \
+            -c "alter system set ssl = on"
+          docker restart "$DATABASE" > /dev/null
+          for _ in $(seq 1 30); do
+            if [ "$(PGSSLMODE=require psql -X -At -d postgres -c "show shared_preload_libraries" 2> /dev/null)" = pg_stat_statements ]; then exit 0; fi
+            sleep 1
+          done
+          docker logs "$DATABASE" 2>&1 | tail -20
+          echo "::error::the database did not come back with its settings"
+          exit 1
 
       - name: Database with the small data set
         run: |
@@ -334,7 +360,7 @@ jobs:
               for panel in json.load(open(path))["panels"]:
                   for target in panel.get("targets", []):  # a row is only a heading
                       if "expr" not in target:
-                          continue  # a CloudWatch panel
+                          continue  # a panel that asks CloudWatch or the database
                       expr = target["expr"]
                       used = {label.strip() for group in re.findall(r"\b(?:by|without) \(([^)]*)\)", expr) for label in group.split(",")}
                       used |= set(re.findall(r"([a-z_]+)=~?\"", expr))
@@ -371,7 +397,15 @@ jobs:
           mkdir -p "$provisioning/datasources" "$provisioning/dashboards"
           cp "$files/grafana/dashboards.yaml" "$provisioning/dashboards/files.yaml"
           # What Terraform fills in on the server
-          sed -e 's/${prometheus_port}/9090/' -e 's/${region}/eu-north-1/' "$files/grafana/datasources.yaml" > "$provisioning/datasources/files.yaml"
+          sed -e 's/${prometheus_port}/9090/' -e 's/${region}/eu-north-1/' -e 's/${monitor_login}/shop_monitor/' -e 's/${db_name}/loadgen/' \
+            "$files/grafana/datasources.yaml" > "$provisioning/datasources/files.yaml"
+          # Its database login, as scripts/database_login.sh writes it on the server
+          login="$RUNNER_TEMP/grafana-login"
+          mkdir -p "$login"
+          printf throwaway > "$login/db-password"
+          echo "127.0.0.1:5432" > "$login/db-address"
+          cp "$RUNNER_TEMP/server.pem" "$login/rds-ca.pem"
+          chmod 0444 "$login"/* # Grafana runs as its own user
           python3 - "$files/compose.yaml" > "$RUNNER_TEMP/grafana.env" <<'PY'
           import re, sys
           service = open(sys.argv[1]).read().split("\n  grafana:\n", 1)[1].split("\n  postgres-exporter:\n", 1)[0]
@@ -383,7 +417,8 @@ jobs:
 
           ss -ltnH | awk '{print $4}' | sort -u > "$RUNNER_TEMP/before.txt"
           docker run -d --name grafana --network host --env-file "$RUNNER_TEMP/grafana.env" \
-            -v "$provisioning:/etc/grafana/provisioning:ro" -v "$files/grafana:/var/lib/grafana/dashboards:ro" "$GRAFANA_IMAGE" > /dev/null
+            -v "$provisioning:/etc/grafana/provisioning:ro" -v "$files/grafana:/var/lib/grafana/dashboards:ro" -v "$login:/run/secrets:ro" \
+            "$GRAFANA_IMAGE" > /dev/null
           for _ in $(seq 1 60); do
             if curl -fsS http://127.0.0.1:3000/api/health > /dev/null 2>&1; then break; fi
             sleep 1
@@ -403,23 +438,30 @@ jobs:
           if wanted != loaded:
               problems.append(f"dashboards in Git {sorted(wanted)}, loaded {sorted(loaded)}")
           sources = {s["uid"]: s for s in get("datasources")}
-          if set(sources) != {"prometheus", "cloudwatch"} or not all(s["readOnly"] for s in sources.values()):
+          if set(sources) != {"prometheus", "cloudwatch", "database"} or not all(s["readOnly"] for s in sources.values()):
               problems.append(f"data sources: {sorted(sources)}")
           health = get("datasources/uid/prometheus/health")  # through Grafana, with the provisioned address
           if health["status"] != "OK":
               problems.append(f"Grafana does not reach Prometheus: {health}")
           # Without its plugin a panel only says "datasource not found"
-          plugin = get("plugins/cloudwatch/settings")["info"]["version"]
+          plugins = ", ".join(f"{name} {get(f'plugins/{name}/settings')['info']['version']}" for name in ("cloudwatch", "grafana-postgresql-datasource"))
           before = set(open(sys.argv[2]).read().split())
           after = subprocess.run("ss -ltnH | awk '{print $4}'", shell=True, check=True, capture_output=True, text=True).stdout.split()
           opened = sorted(set(after) - before)
           if "127.0.0.1:3000" not in opened or [a for a in opened if not a.startswith(("127.0.0.1:", "[::1]:"))]:
               problems.append(f"Grafana opened {opened}: only localhost is allowed")
-          print(f"- Grafana: {len(loaded)} dashboards, {len(sources)} data sources, CloudWatch plugin {plugin}, listens on {', '.join(opened)}")
+          print(f"- Grafana: {len(loaded)} dashboards, {len(sources)} data sources, plugins {plugins}, listens on {', '.join(opened)}")
           for problem in problems:
               print(f"::error::{problem}")
           raise SystemExit(1 if problems else 0)
           PY
+
+      - name: Every panel that asks the database itself gets an answer, and the right one
+        env:
+          PGDATABASE: loadgen
+        run: |
+          set -euo pipefail
+          python3 scripts/ci_check_database_panels.py | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Logs on failure
         if: failure()

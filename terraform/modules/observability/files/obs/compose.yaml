@@ -63,6 +63,10 @@ services:
     volumes:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
       - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      # For the data source "Database" (scripts/database_login.sh writes them; empty while the login has no password)
+      - ${login_dir}/grafana-address:/run/secrets/db-address:ro
+      - ${login_dir}/grafana-password:/run/secrets/db-password:ro
+      - ${login_dir}/rds-ca.pem:/run/secrets/rds-ca.pem:ro
       - grafana-data:/var/lib/grafana
     mem_limit: 350m
     restart: unless-stopped

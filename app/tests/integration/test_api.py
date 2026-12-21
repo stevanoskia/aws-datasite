@@ -431,7 +431,7 @@ def test_prepared_statements_follow_the_setting(make_settings, threshold, prepar
     with database.session() as session:
         session.one(ORDER, order_id=4000)
         found = session.one(
-            Query("check", "select count(*) as n from pg_prepared_statements where statement like '/* order */%%'")
+            Query("check", "select count(*) as n from pg_prepared_statements where statement like 'select /* order */%%'")
         )
     database.close()
     assert (found["n"] == 1) is prepared

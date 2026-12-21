@@ -148,7 +148,7 @@ DASHBOARDS = {path.name: json.loads(path.read_text(encoding="utf-8")) for path i
 
 def datasources() -> dict[str, str]:
     """The provisioned data sources: the text of each one, by its uid."""
-    text = (FILES / "obs/grafana/datasources.yaml").read_text(encoding="utf-8")
+    text = re.sub(r"^ *#.*\n", "", (FILES / "obs/grafana/datasources.yaml").read_text(encoding="utf-8"), flags=re.MULTILINE)
     blocks = re.split(r"^  - name: ", text, flags=re.MULTILINE)[1:]
     return {re.search(r"^    uid: (\S+)$", block, re.MULTILINE).group(1): block for block in blocks}
 
@@ -199,14 +199,40 @@ def test_dashboards_use_the_app_s_metrics():
 
 def test_grafana_s_datasources_hold_no_key_and_are_fixed():
     known = datasources()
-    assert set(known) == {"prometheus", "cloudwatch"}
+    assert set(known) == {"prometheus", "cloudwatch", "database"}
     assert all("    editable: false\n" in block for block in known.values())
     # Grafana is not on the compose network, where Prometheus has a name: it uses the port on the server itself
     assert "    url: http://127.0.0.1:${prometheus_port}\n" in known["prometheus"]
     # "default": the server's role, whose credentials change by themselves. No key may ever be written here
     assert "      authType: default\n" in known["cloudwatch"] and "      defaultRegion: ${region}\n" in known["cloudwatch"]
-    for word in ("secureJsonData", "accessKey", "secretKey", "assumeRoleArn", "password"):
-        assert word.lower() not in (FILES / "obs/grafana/datasources.yaml").read_text(encoding="utf-8").lower(), word
+    for name in ("prometheus", "cloudwatch"):
+        for word in ("secureJsonData", "accessKey", "secretKey", "assumeRoleArn", "password"):
+            assert word.lower() not in known[name].lower(), f"{name}: {word}"
+
+
+def test_grafana_s_database_login_comes_from_files_and_checks_the_server():
+    source = datasources()["database"]
+    assert re.findall(r"^    secureJsonData:\n((?:      .*\n)+)", source, re.MULTILINE) == ["      password: $__file{/run/secrets/db-password}\n"]
+    assert "    url: $__file{/run/secrets/db-address}\n" in source and "    user: ${monitor_login}\n" in source
+    assert re.search(r"^      sslmode: verify-full\b", source, re.MULTILINE), "the password would go to any server that answers"
+    # Grafana does not start when one of these files is missing: every one it reads has to be put into its container
+    read = set(re.findall(r"\$__file\{([^}]+)\}", source)) | set(re.findall(r"sslRootCertFile: (\S+)", source))
+    mounted = dict(re.findall(r"- \$\{login_dir\}/(\S+):(/run/secrets/\S+):ro\n", services(OBS)["grafana"]))
+    assert set(mounted.values()) == read
+    script = (ROOT / "terraform/modules/observability/scripts/database_login.sh").read_text(encoding="utf-8")
+    assert f"for file in {' '.join(sorted(mounted, key=['grafana-password', 'grafana-address', 'rds-ca.pem'].index))}; do" in script
+
+
+def test_panels_format_only_columns_their_statement_returns():
+    # A unit for a misspelt column is ignored without a word: 1073741824 instead of 1 GiB
+    asked = list(queries("database"))
+    assert len({name for name, _, _ in asked}) == 2, "queries.json and storage.json ask the database"
+    for name, dashboard in DASHBOARDS.items():
+        for panel in panels(dashboard):
+            if panel["datasource"]["uid"] == "database":
+                returned = set(re.findall(r' as "([^"]+)"', panel["targets"][0]["rawSql"]))
+                for override in panel["fieldConfig"]["overrides"]:
+                    assert override["matcher"]["options"] in returned, f"{name}, {panel['title']}: no column {override['matcher']['options']!r}"
 
 
 # What RDS reports for this instance (aws cloudwatch list-metrics). A wrong name gives an empty panel, not an error

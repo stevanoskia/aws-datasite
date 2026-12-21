@@ -24,3 +24,23 @@ datasources:
       authType: default
       defaultRegion: ${region}
       logsTimeout: 2m # a log search that takes longer is given up
+
+  # The database itself, for what Prometheus has no figures of: pages per statement, and the size history (ops.size_history).
+  # Statistics only: the exporter's login, which can't read the shop's tables and may run a statement for 5 seconds.
+  # The password and the address come from files (compose.yaml), never from here. Grafana reads them when it starts
+  - name: Database
+    uid: database
+    type: grafana-postgresql-datasource
+    access: proxy
+    url: $__file{/run/secrets/db-address}
+    user: ${monitor_login}
+    editable: false
+    secureJsonData:
+      password: $__file{/run/secrets/db-password}
+    jsonData:
+      database: ${db_name}
+      sslmode: verify-full # the server's certificate and its name are checked
+      tlsConfigurationMethod: file-path
+      sslRootCertFile: /run/secrets/rds-ca.pem
+      maxOpenConns: 2 # the login's limit is 4, and the exporter needs 2 of them (app/tests/unit/test_connection_budget.py)
+      connMaxLifetime: 600 # seconds: nobody looks, no connection stays

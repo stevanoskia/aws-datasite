@@ -63,12 +63,13 @@ def line(text: str, login: str = "shop_app", app: str = "shop-app", sqlstate: st
 
 
 SLOW = line(
-    "LOG:  duration: 509.877 ms  plan:\n\tQuery Text: /* product_search */ select p.id from shop.products p\n"
+    "LOG:  duration: 509.877 ms  plan:\n\tQuery Text: select /* product_search */ p.id from shop.products p\n"
     "\tLimit  (cost=0.58..40.44 rows=20 width=123)\n\t  ->  Seq Scan on products p  (cost=0.29..6050.29 rows=5766 width=109)"
 )
+SLOW_OLDER = SLOW.replace("select /* product_search */", "/* product_search */ select")  # as written until 2026-12-21, kept 90 days
 SLOW_WITHOUT_NAME = line("LOG:  duration: 7507.2 ms  plan:\n\tQuery Text: select count(*) from shop.orders", "dbadmin", "DBeaver 26.3.0 - Main <shop>")
 READY = line("LOG:  connection ready: setup total=66.706 ms, fork=0.382 ms, authentication=2.630 ms", "shop_monitor", "obs-exporter")
-TIMEOUT = line("STATEMENT:  /* top_products */ select i.product_id from shop.orders o", sqlstate="57014")
+TIMEOUT = line("STATEMENT:  with /* top_products */ bounds as materialized (select 1) select i.product_id from shop.orders o", sqlstate="57014")
 REFUSED = line('FATAL:  password authentication failed for user "dbadmin"', "dbadmin", "[unknown]", "28P01")
 CHECKPOINT = line("LOG:  checkpoint starting: time", session=False)
 LINES = [SLOW, SLOW_WITHOUT_NAME, READY, TIMEOUT, REFUSED, CHECKPOINT]
@@ -118,8 +119,10 @@ def test_a_log_panel_shows_the_whole_line():
 
 def test_a_slow_statement_is_found_with_its_duration_and_name():
     [pattern] = {p for _, t in searches(DB_GROUP) for p in patterns(t["expression"])[1:] if "duration" in p}
-    named, unnamed = re.search(pattern, SLOW), re.search(pattern, SLOW_WITHOUT_NAME)
-    assert (named.group("ms"), named.group("statement")) == ("509.877", "product_search")
+    for text in (SLOW, SLOW_OLDER):
+        named = re.search(pattern, text)
+        assert (named.group("ms"), named.group("statement")) == ("509.877", "product_search")
+    unnamed = re.search(pattern, SLOW_WITHOUT_NAME)
     # A statement typed by a person has no name comment: it must still be counted
     assert unnamed.group("ms") == "7507.2" and not unnamed.group("statement")
 

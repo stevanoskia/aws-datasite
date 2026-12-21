@@ -16,7 +16,7 @@ Statements that normally take milliseconds take more than 30 seconds. PostgreSQL
 1. Grafana (`.\scripts\tunnel.ps1 grafana`), dashboard *Errors*, "Error answers per minute, by route": one route (its query) or all of them
    (the database as a whole)?
 2. Dashboard *Database log*: "Statements stopped before they finished" shows which, "Latest slow statements, with their plans" why.
-   `Seq Scan` on a large table: no index fits.
+   `Seq Scan` on a large table: no index fits. Dashboard *Queries* shows whether that statement was slow before, too.
 3. Dashboard *Database*: "Disk burst left" near 0 %? Then everything is slow: [db-disk-burst-low](db-disk-burst-low.md). "Longest open
    transaction" high? Then it may be a lock: [db-long-transaction](db-long-transaction.md).
 4. Is a load test running (dashboard *Load test*)? The profiles contain heavy queries on purpose.

@@ -268,7 +268,7 @@
               "arn": ""
             }
           ],
-          "expression": "parse @message /^\\S+ \\S+ UTC:[^:]*:(?<login>[^@:]*)@[^:]*:\\[\\d+\\]:\\d+:(?<sqlstate>[0-9A-Z]{5}):\\S+ \\S+ UTC:[^:]*:\\d+:[0-9a-f]+\\.[0-9a-f]+:(?<app>.*?):?(?<severity>LOG|INFO|NOTICE|WARNING|ERROR|FATAL|PANIC|STATEMENT|DETAIL|HINT|CONTEXT|QUERY):\\s+(?<text>.*)/ | parse @message /duration: (?<ms>[\\d.]+) ms  plan:\\s+Query Text: (?:\\/\\* (?<statement>\\w+) \\*\\/)?/ | filter ispresent(ms) | stats count(*) as times, avg(ms) as average_ms, max(ms) as slowest_ms by statement, login | sort times desc | limit 50",
+          "expression": "parse @message /^\\S+ \\S+ UTC:[^:]*:(?<login>[^@:]*)@[^:]*:\\[\\d+\\]:\\d+:(?<sqlstate>[0-9A-Z]{5}):\\S+ \\S+ UTC:[^:]*:\\d+:[0-9a-f]+\\.[0-9a-f]+:(?<app>.*?):?(?<severity>LOG|INFO|NOTICE|WARNING|ERROR|FATAL|PANIC|STATEMENT|DETAIL|HINT|CONTEXT|QUERY):\\s+(?<text>.*)/ | parse @message /duration: (?<ms>[\\d.]+) ms  plan:\\s+Query Text: (?:\\w+ )?(?:\\/\\* (?<statement>\\w+) \\*\\/)?/ | filter ispresent(ms) | stats count(*) as times, avg(ms) as average_ms, max(ms) as slowest_ms by statement, login | sort times desc | limit 50",
           "statsGroups": []
         }
       ],

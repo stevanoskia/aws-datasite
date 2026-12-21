@@ -1,0 +1,899 @@
+{
+  "uid": "storage",
+  "title": "Storage and indexes",
+  "description": "How the tables and indexes grow, which indexes are used, and what the tables' upkeep looks like",
+  "tags": [
+    "aws-datasite"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 41,
+  "version": 1,
+  "editable": false,
+  "graphTooltip": 1,
+  "refresh": "1h",
+  "time": {
+    "from": "now-90d",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Database now",
+      "description": "All tables and indexes, PostgreSQL's own catalogues included.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "database"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "select pg_database_size(current_database()) as \"size\""
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Growth in the chosen time",
+      "description": "Newest snapshot minus the oldest one.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "database"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "select (array_agg(bytes order by taken_at desc))[1] - (array_agg(bytes order by taken_at))[1] as \"growth\"\nfrom ops.size_history\nwhere kind = 'database' and $__timeFilter(taken_at)"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Indexes now",
+      "description": "All indexes of the shop's tables.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "database"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "select sum(pg_relation_size(indexrelid)) as \"size\" from pg_stat_user_indexes where schemaname = 'shop'"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Last snapshot",
+      "description": "Taken every weekday at 18:30, before the database stops (ops.take_size_snapshot). Older than a weekend: look at the schedule of 30-app.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "database"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dateTimeFromNow",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "select extract(epoch from max(taken_at)) * 1000 as \"last snapshot\" from ops.size_history"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Tables, day by day",
+      "description": "Without their indexes. One point per snapshot.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "database"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 12,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "always",
+            "pointSize": 5
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "select taken_at as time, relation as metric, bytes as value\nfrom ops.size_history\nwhere kind = 'table' and $__timeFilter(taken_at)\norder by taken_at, relation"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Indexes, day by day",
+      "description": "One point per snapshot. An index that begins later was made later.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "database"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 4,
+        "w": 12,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "always",
+            "pointSize": 5
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "select taken_at as time, relation as metric, bytes as value\nfrom ops.size_history\nwhere kind = 'index' and $__timeFilter(taken_at)\norder by taken_at, relation"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Database, day by day",
+      "description": "One point per snapshot.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "database"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "always",
+            "pointSize": 5
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "select taken_at as time, relation as metric, bytes as value\nfrom ops.size_history\nwhere kind = 'database' and $__timeFilter(taken_at)\norder by taken_at, relation"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Free disk",
+      "description": "Of 20 GB, the lowest value of each hour (CloudWatch). It also falls by what is no table: write-ahead log and temporary files.",
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "cloudwatch"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 13,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryMode": "Metrics",
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "id": "",
+          "region": "default",
+          "namespace": "AWS/RDS",
+          "metricName": "FreeStorageSpace",
+          "dimensions": {
+            "DBInstanceIdentifier": "aws-datasite-db"
+          },
+          "matchExact": true,
+          "statistic": "Minimum",
+          "period": "3600",
+          "expression": "",
+          "sqlExpression": "",
+          "label": "free"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 9,
+      "type": "table",
+      "title": "Growth of each table and index",
+      "description": "Between the first and the newest snapshot of the chosen time.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "database"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 21,
+        "w": 24,
+        "h": 10
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Name"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 300
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Size"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Growth"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Growth per day"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "with snapshots as (\n  select kind, relation, table_name, bytes, taken_at,\n    first_value(bytes) over (partition by kind, relation order by taken_at) as first_bytes,\n    first_value(taken_at) over (partition by kind, relation order by taken_at) as first_at,\n    row_number() over (partition by kind, relation order by taken_at desc) as newest\n  from ops.size_history\n  where kind in ('table', 'index') and $__timeFilter(taken_at)\n)\nselect relation as \"Name\", kind as \"Kind\", table_name as \"Table\",\n  bytes as \"Size\",\n  bytes - first_bytes as \"Growth\",\n  (bytes - first_bytes) / nullif(extract(epoch from taken_at - first_at) / 86400, 0) as \"Growth per day\",\n  first_at as \"First snapshot\"\nfrom snapshots\nwhere newest = 1\norder by bytes - first_bytes desc, bytes desc"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    },
+    {
+      "id": 10,
+      "type": "row",
+      "title": "Indexes: what they cost and whether they are used",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 31,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 11,
+      "type": "table",
+      "title": "Size and use of each index",
+      "description": "Scans: how often PostgreSQL used the index in the chosen time, all days added up (its counters start again every evening, the daily snapshot keeps them). Never used: it only costs disk space and a write for every new row, if the chosen time contains every kind of work, load tests included. A primary key can't be dropped, used or not.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "database"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 24,
+        "h": 13
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Index"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 300
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Size"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Scans"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Since the last reset"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Days counted"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Purpose"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "never used": {
+                        "color": "orange"
+                      },
+                      "invalid": {
+                        "color": "red"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "text"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "with counters as (\n  select greatest(w.stats_reset, d.stats_reset) as since\n  from pg_stat_wal w, pg_stat_database d\n  where d.datname = current_database()\n), counted as (\n  select relation, stats_since, index_scans\n  from ops.size_history\n  where kind = 'index' and stats_since is not null and $__timeFilter(taken_at)\n  union all\n  select i.indexrelname, c.since, i.idx_scan\n  from pg_stat_user_indexes i, counters c\n  where i.schemaname = 'shop'\n), periods as (\n  select relation, stats_since, max(index_scans) as scans\n  from counted\n  group by relation, stats_since\n), used as (\n  select relation, sum(scans) as scans, count(*) as periods\n  from periods\n  group by relation\n)\nselect i.indexrelname as \"Index\", i.relname as \"Table\",\n  pg_relation_size(i.indexrelid) as \"Size\",\n  u.scans as \"Scans\",\n  i.idx_scan as \"Since the last reset\",\n  u.periods as \"Days counted\",\n  case\n    when x.indisprimary then 'primary key'\n    when x.indisunique then 'keeps values unique'\n    when not x.indisvalid then 'invalid'\n    when u.scans = 0 then 'never used'\n    else 'used'\n  end as \"Purpose\"\nfrom pg_stat_user_indexes i\njoin pg_index x on x.indexrelid = i.indexrelid\njoin used u on u.relation = i.indexrelname\nwhere i.schemaname = 'shop'\norder by u.scans, pg_relation_size(i.indexrelid) desc"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    },
+    {
+      "id": 12,
+      "type": "row",
+      "title": "Upkeep: old row versions, VACUUM and ANALYZE",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 45,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 13,
+      "type": "table",
+      "title": "Upkeep of each table",
+      "description": "Counted since the last reset (usually this morning), whatever time is chosen above; only Rows is older: PostgreSQL's estimate of its last VACUUM or ANALYZE. Dead rows: old versions that VACUUM has to remove. It starts by itself at the number in \"VACUUM starts at\", which a large table doesn't reach within a day. Full reads: how often the whole table was read. Updates without index work: the new version stayed on its page, so no index had to be written.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "database"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 46,
+        "w": 24,
+        "h": 12
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Table"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 170
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Rows"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Inserted"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Updated"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Deleted"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Dead rows"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "VACUUM starts at"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Changed since ANALYZE"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Full reads"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Rows read by them"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Index reads"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Updates without index work"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "select t.relname as \"Table\",\n  greatest(c.reltuples, 0)::bigint as \"Rows\",\n  t.n_tup_ins as \"Inserted\", t.n_tup_upd as \"Updated\", t.n_tup_del as \"Deleted\",\n  t.n_tup_hot_upd::float8 / nullif(t.n_tup_upd, 0) as \"Updates without index work\",\n  t.n_dead_tup as \"Dead rows\",\n  (current_setting('autovacuum_vacuum_threshold')::float8\n    + current_setting('autovacuum_vacuum_scale_factor')::float8 * greatest(c.reltuples, 0))::bigint as \"VACUUM starts at\",\n  t.n_mod_since_analyze as \"Changed since ANALYZE\",\n  greatest(t.last_vacuum, t.last_autovacuum) as \"Last VACUUM\",\n  greatest(t.last_analyze, t.last_autoanalyze) as \"Last ANALYZE\",\n  t.seq_scan as \"Full reads\",\n  t.seq_tup_read as \"Rows read by them\",\n  t.idx_scan as \"Index reads\"\nfrom pg_stat_user_tables t\njoin pg_class c on c.oid = t.relid\nwhere t.schemaname = 'shop'\norder by pg_table_size(t.relid) desc"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    }
+  ]
+}

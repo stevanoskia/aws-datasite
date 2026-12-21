@@ -21,6 +21,7 @@ HEAVY_AT_ONCE = 4
 SPARE = 2  # connections the app's login keeps beyond the pool: old ones the server has not yet seen closed
 # The database exporter (postgres_exporter 0.21) keeps one connection and opens another one for every scrape
 EXPORTER_CONNECTIONS = 2
+DATA_SOURCES = ROOT / "terraform/modules/observability/files/obs/grafana/datasources.yaml"
 
 LOGIN = re.compile(r"create role (\w+)\s+(?:with\s+)?login(?:\s+connection limit (-?\d+))?", re.IGNORECASE)
 CHANGED = re.compile(r"alter role (\w+)\s+(?:with\s+)?connection limit (-?\d+)", re.IGNORECASE)
@@ -62,8 +63,10 @@ def test_the_pool_stays_below_the_apps_login_limit():
 
 
 def test_the_monitoring_login_leaves_room_for_the_exporter():
-    # One less, and every scrape is refused while the exporter's own connection is open: the dashboards go empty
-    assert login_limits()["shop_monitor"] >= EXPORTER_CONNECTIONS
+    # Grafana logs in as shop_monitor too. One connection less, and an open dashboard gets a scrape refused: the alert "database
+    # not reachable" would fire although the database is fine
+    [grafana] = re.findall(r"^      maxOpenConns: (\d+)", DATA_SOURCES.read_text(encoding="utf-8"), re.MULTILINE)
+    assert login_limits()["shop_monitor"] >= EXPORTER_CONNECTIONS + int(grafana)
 
 
 def test_the_pool_runs_no_more_heavy_statements_than_the_memory_allows():

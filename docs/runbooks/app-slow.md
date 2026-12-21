@@ -24,7 +24,7 @@ The app answers, but slowly. The time is the app's own, from a request's arrival
    - "Statement duration p95, by query": high means the database itself is slow.
 2. Is a load test running? Dashboard *Load test*, or the latest runs of the `loadtest` workflow.
 3. Slow statements: dashboard *Database log*, "Slow statements, by name" and "Latest slow statements, with their plans" (the database
-   logs every statement over 0.5 seconds).
+   logs every statement over 0.5 seconds). Which one takes the most time, and how many pages it reads: dashboard *Queries*.
 4. The instance: dashboard *Database*, "CPU busy", "CPU credits", "Disk burst left", "Disk: requests waiting". A disk out of burst
    credit makes every read slow ([db-disk-burst-low](db-disk-burst-low.md)).
 

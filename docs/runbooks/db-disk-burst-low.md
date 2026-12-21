@@ -29,7 +29,8 @@ tests: no alarm. A limit of 50 % would have warned 5 to 35 minutes earlier, but 
 1. Grafana (`.\scripts\tunnel.ps1 grafana`), dashboard *Database*: "Disk burst left" (how fast it falls) and "Disk: read and written"
    (more than 11 MB/s?).
 2. Dashboard *Database log*: "Slow statements, by name" and "Latest slow statements, with their plans". Look for `Seq Scan` on
-   `orders`, `order_items`, `events`, `customers`, `payments` or `reviews`.
+   `orders`, `order_items`, `events`, `customers`, `payments` or `reviews`. Dashboard *Queries*, "Heaviest statements": sort by the pages
+   read from disk.
 3. In the database (`.\scripts\tunnel.ps1 db`):
    ```sql
    -- running now, longest first

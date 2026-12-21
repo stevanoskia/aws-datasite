@@ -10,7 +10,7 @@ database, behave correctly under parallel requests, and run on a small server.
 | Area | Choice | Reason |
 |---|---|---|
 | SQL | All statements in [one file](../../app/shop/sql.py), values only as parameters | Each statement can be read, copied into `EXPLAIN` and improved on its own |
-| Names | Every statement starts with a comment such as `/* order_history */` | It can be recognised in `pg_stat_statements` and in the server log |
+| Names | Every statement carries its name as a comment behind the first word: `select /* order_history */ …` | It can be recognised in `pg_stat_statements` and in the server log. In front of the statement it would be missing in `pg_stat_statements`: PostgreSQL 18 leaves such a comment out of the text it keeps |
 | Connections | Pool of 2 to 4, borrowed only after the input is known to be valid, each one checked before it is lent | The instance has memory for only a few heavy statements at once (see Connection budget); a bad request must not use a connection; a connection closed while it waited is replaced, not used |
 | Prepared statements | After 5 executions, adjustable or off; never for a statement that needs a different plan for some values (`orders_by_status`) | Saves parsing and planning. But PostgreSQL may keep one plan for all values, and that plan can't use an index that leaves some of them out ([INV-03](../investigations/03-orders-by-status.md)) |
 | Transactions | Reads run without one; writes use one explicitly | Fewer round trips; a failed order leaves nothing behind |
@@ -127,7 +127,7 @@ connections free:
 | Roles with `pg_use_reserved_connections` | 2 (`reserved_connections`) | A way in when everything else is full |
 | `shop_app` | Limit 60, pool of 2 to 4 | The pool decides; the limit stays above it, so a full pool waits in the app (`pool_exhausted`) instead of being refused by the database (`connection_limit_role`) |
 | `shop_migrate` | Limit 3 | Migrations |
-| `shop_monitor` | Limit 2 | The database exporter: one connection it keeps, one per scrape ([ADR-0009](0009-metrics-prometheus-grafana.md)) |
+| `shop_monitor` | Limit 4 | The database exporter: one connection it keeps, one per scrape. Grafana, for the dashboards that ask the database itself: at most 2 ([ADR-0009](0009-metrics-prometheus-grafana.md)) |
 
 **Memory, not the number of connections, is the limit.** A statement that reads a whole table sorts and hashes in its own memory, and so
 does each of its parallel workers. With about 10 of the app's connections busy with such statements the database ran out of memory and
@@ -140,8 +140,8 @@ The same load test with the pool of 4 (ADR-0011): 4 connections instead of 14, n
 statements that read whole tables already use the disk fully. Only indexes make them cheaper.
 
 [A test](../../app/tests/unit/test_connection_budget.py) reads the limits from the migrations and the pool from the settings: every login
-has a limit, all limits and the reserved connections fit into 78, the pool stays two below its login's limit and at most 4, and the deploy
-sets no other pool size.
+has a limit, all limits and the reserved connections fit into 78, the pool stays two below its login's limit and at most 4, the deploy
+sets no other pool size, and Grafana's connections and the exporter's fit into the limit of `shop_monitor`.
 
 ## Alternatives considered
 

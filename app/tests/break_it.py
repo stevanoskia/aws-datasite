@@ -103,7 +103,7 @@ MISTAKES = [
     (S, "wildcards in the search text", "replace(\"%\", \"\\\\%\")", "replace(\"%\", \"%\")"),
     (S, "cancelled orders are sales", "and o.status not in ('cancelled', 'returned')", ""),
     (S, "last day included", "where created_at >= %(start)s and created_at < %(end)s\n    group by event_type", "where created_at >= %(start)s and created_at <= %(end)s + interval '1 day'\n    group by event_type"),
-    (S, "statements without name", 'f"/* {self.name} */ {lines}"', "lines"),
+    (S, "statements without name", 'f"{first} /* {self.name} */ {rest}"', 'f"{first} {rest}"'),
     (D, "password read only once", "kwargs=settings.connection_kwargs,", "kwargs=settings.connection_kwargs(),"),
     (D, "app waits for the database", "self.pool.open(wait=False)", "self.pool.open(wait=True, timeout=5)"),
     (D, "errors not counted", "self.metrics.query_errors.labels(query.name, error.sqlstate or \"none\").inc()", "pass"),

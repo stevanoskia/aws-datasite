@@ -95,7 +95,8 @@ finished. Otherwise the migration still runs with the old script.
 
 **Changes that create roles** (like `0005`, `0006` and `0007`) need the administrator: run them through the tunnel with
 `bash db/migrate.sh` as `dbadmin` before the push that needs them, or before approving its migration (the migration login can't create
-roles: its transaction fails and leaves nothing behind).
+roles: its transaction fails and leaves nothing behind). The same goes for a change of a role. `0014` only checks the connection limit of
+`shop_monitor` when it is already right, so there one statement as `dbadmin` is enough: `alter role shop_monitor connection limit 4;`.
 
 **Going back after a migration:**
 
@@ -110,10 +111,10 @@ roles: its transaction fails and leaves nothing behind).
 ```
 python db/set_app_password.py                      # the app's login
 python db/set_app_password.py --role shop_migrate  # the migration login
-python db/set_app_password.py --role shop_monitor  # the database exporter's login
+python db/set_app_password.py --role shop_monitor  # the login of the database exporter and of Grafana
 ```
 Then deploy again, so that the server writes the new password for the app. The migration login reads its password at every migration.
-The exporter reads its password when it starts: run the monitoring server's association (`datasite-obs-stack`) once more.
+The exporter and Grafana read theirs when they start: run the monitoring server's association (`datasite-obs-stack`) once more.
 
 ## The infrastructure
 

@@ -12,6 +12,7 @@ M10 = "migrations/0010_orders_by_status_index.sql"
 M11 = "migrations/0011_events_created_at_index.sql"
 M12 = "migrations/0012_orders_created_at_index.sql"
 M13 = "migrations/0013_size_history_since.sql"
+M14 = "migrations/0014_monitor_connection_limit.sql"
 F = "seed/functions.sql"
 MISTAKES = [
     (T, "orders without foreign key", "bigint not null references shop.customers (id),\n  status", "bigint not null,\n  status"),
@@ -67,7 +68,8 @@ MISTAKES = [
     (P, "password statement in the server log", "begin;\\nset local log_statement = 'none';\\n", ""),
     (P, "logging switched off outside a transaction", "begin;\\nset local log_statement", "set local log_statement"),
     (P, "database changed before the secret is checked", 'stop_if_failed(aws("describe-secret", "--secret-id", SECRET)', 'print(aws("describe-secret", "--secret-id", SECRET).returncode'),
-    (M7, "exporter login without connection limit", "login connection limit 2", "login"),
+    (M14, "monitoring login without connection limit", "connection limit 4;", "connection limit -1;"),
+    (M14, "limit set again although it is right", "if (select rolconnlimit from pg_roles where rolname = 'shop_monitor') is distinct from 4 then", "if true then"),
     (M7, "exporter login without statistics", "grant obs_monitor to shop_monitor;", ""),
     (M7, "exporter login reads shop data", "grant obs_monitor to shop_monitor;", "grant obs_monitor, app_ro to shop_monitor;"),
     (M7, "exporter statements without time limit", "alter role shop_monitor set statement_timeout = '5s';", "select 1;"),

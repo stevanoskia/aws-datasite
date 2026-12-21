@@ -154,7 +154,7 @@ readers are not blocked.
 | Schema | Contents |
 |---|---|
 | `shop` | The tables and views above |
-| `ops` | `size_history`: size and use of every table and index, one set of rows per snapshot. One is taken every weekday evening ([ADR-0005](adr/0005-database.md#size-history)) |
+| `ops` | `size_history`: size and use of every table and index, one set of rows per snapshot. One is taken every weekday evening ([ADR-0005](adr/0005-database.md#size-history)); the dashboard *Storage and indexes* shows them |
 | `gen` | Settings and progress of the data generator |
 
 | Role (cannot log in) | May |
@@ -164,7 +164,7 @@ readers are not blocked.
 | `obs_monitor` | Read server statistics (`pg_monitor`) and `ops`; no table data in `shop` |
 
 The application's login `shop_app` is a member of `app_rw` ([ADR-0006](adr/0006-application-database-login.md)); the database exporter's
-login `shop_monitor` is a member of `obs_monitor`, limited to 2 connections and 5 s per statement ([ADR-0009](adr/0009-metrics-prometheus-grafana.md)).
+login `shop_monitor`, which Grafana uses too, is a member of `obs_monitor`, limited to 4 connections and 5 s per statement ([ADR-0009](adr/0009-metrics-prometheus-grafana.md)).
 
 ## Generated data
 
