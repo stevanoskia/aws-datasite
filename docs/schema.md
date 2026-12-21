@@ -114,6 +114,7 @@ erDiagram
 | `payments_order_id_idx` on `payments (order_id)` ([0009](../db/migrations/0009_payments_order_index.sql)) | The payments of one order: shown with the order, changed with its status | 47,837 (the whole table) → 4 | 107 MB |
 | `orders_status_created_at_id_idx` on `orders (status, created_at, id) where status <> 'delivered'` ([0010](../db/migrations/0010_orders_by_status_index.sql)) | The oldest orders of a status: open, cancelled or returned ones | 51,796 (the whole table) → 6 to 20 | 5 MB |
 | `events_created_at_idx`, BRIN on `events (created_at)`, 128 pages per range, `autosummarize` ([0011](../db/migrations/0011_events_created_at_index.sql)) | The event counts of a time window, a week for the report | 188,507 (the whole table) → 2,640 | 72 kB |
+| `orders_created_at_idx`, BRIN on `orders (created_at)`, 128 pages per range, `autosummarize` ([0012](../db/migrations/0012_orders_created_at_index.sql)) | The top products of a period, together with a statement that reads only the period's order lines | 180,397 (all orders and all order lines) → about 18,000 for a month, 52,000 for a quarter (on a copy of the data) | 32 kB |
 
 **Order history:** under load a call reads 14.5 pages on average. Why this index, and the three others that were tried:
 [INV-01](investigations/01-order-history.md).
@@ -129,6 +130,13 @@ index would take about 220 MB. The application never prepares this statement, so
 and never changed. A B-tree would take 323 MB and read more pages from a week up. `autosummarize` lets autovacuum summarize each new range as
 soon as the next one starts; without it, every query would also read all rows added since the build. Under load a week reads 2,640 pages:
 [INV-04](investigations/04-event-counts.md).
+
+**Orders by time:** the index alone doesn't help the report of top products, because the order lines have no time and were still read in
+full. The statement therefore asks for the lowest and highest order number of the period first and reads only the lines between them, which
+lie together in the table. A B-tree on the time would take 107 MB and get slower with every change of an order's status, because the changed
+rows move to the end of the table. The application never prepares this statement: one plan for all periods would look up the lines of every
+order one by one, about a million pages for a month. For a week PostgreSQL does choose that way: about 240,000 page visits, of which only
+about 250 had to be read from the disk.
 
 ## Views
 

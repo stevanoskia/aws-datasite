@@ -22,6 +22,8 @@ note() { echo "$*"; echo "$*" >> "$summary"; }
 
 echo "== schema and generated events"
 bash migrate.sh > /dev/null
+# The index this trial led to is a migration now: removed, so that "none" means none
+q -c "drop index if exists shop.events_created_at_idx" > /dev/null
 started=$(date +%s)
 PGOPTIONS="-c synchronous_commit=off -c work_mem=32MB -c client_min_messages=warning" q -f seed/functions.sql \
   -c "select gen.init('full')" -c "call gen.load_events()" > /dev/null

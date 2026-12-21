@@ -25,6 +25,8 @@ seconds() { awk -v a="$1" -v b="$(date +%s.%N)" 'BEGIN { printf "%.1f s", b - a 
 
 echo "== schema and generated orders"
 bash migrate.sh > /dev/null
+# The index this trial led to is a migration now: removed, so that "none" means none
+q -c "drop index if exists shop.orders_created_at_idx" > /dev/null
 started=$(date +%s.%N)
 PGOPTIONS="-c synchronous_commit=off -c work_mem=32MB -c client_min_messages=warning" q -f seed/functions.sql \
   -c "select gen.init('full')" -c "call gen.load_dimensions()" -c "call gen.load_orders()" > /dev/null

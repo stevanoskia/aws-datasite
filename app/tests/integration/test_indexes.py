@@ -16,14 +16,42 @@ STATEMENTS = [
 ]
 
 
-@pytest.mark.parametrize(("query", "values", "index"), STATEMENTS, ids=[query.name for query, _, _ in STATEMENTS])
-def test_the_statement_uses_its_index(admin, query, values, index):
+def plan_of(admin, query, values) -> str:
     # Reading these small tables in full is cheap. Switched off, the plan shows whether the index fits the statement at all
     with admin.transaction():
         admin.execute("set local enable_seqscan = off")
         rows = admin.execute(b"explain " + query.text, values).fetchall()
-    plan = "\n".join(row["QUERY PLAN"] for row in rows)
+    return "\n".join(row["QUERY PLAN"] for row in rows)
+
+
+@pytest.mark.parametrize(("query", "values", "index"), STATEMENTS, ids=[query.name for query, _, _ in STATEMENTS])
+def test_the_statement_uses_its_index(admin, query, values, index):
+    plan = plan_of(admin, query, values)
     assert index in plan and "Seq Scan" not in plan, plan
+
+
+def test_the_top_products_read_only_the_order_lines_of_the_period(admin):
+    with admin.transaction(force_rollback=True):
+        # It holds the time as well, and on so few orders PostgreSQL may choose either
+        admin.execute("drop index shop.orders_customer_id_created_at_idx")
+        plan = plan_of(admin, sql.TOP_PRODUCTS, {"start": "2026-10-25", "end": "2026-11-01", "limit": 10})
+    ends = plan.partition("CTE bounds")[2].partition("InitPlan")[0]
+    assert "orders_created_at_idx" in ends, f"the lowest and highest order are not found through the time index\n{plan}"
+    assert "order_id >= " in plan and "order_id <= " in plan, f"the lines are not limited to the period's orders\n{plan}"
+    assert "Seq Scan" not in plan, plan
+
+
+def test_the_top_products_are_planned_for_their_own_period(make_settings):
+    """One plan for all periods looks up the lines of every order one by one: a million pages for a month."""
+    period = {"start": "2026-10-25", "end": "2026-11-01"}
+    with psycopg.connect(**make_settings().connection_kwargs()) as connection, connection.transaction():
+        session = Session(connection, Metrics())
+        for _ in range(10):  # prepared after 5 executions
+            session.all(sql.TOP_PRODUCTS, **period, limit=10)
+            session.all(sql.EVENT_COUNTS, **period)
+        prepared = str(connection.execute("select statement from pg_prepared_statements").fetchall())
+    assert "/* event_counts */" in prepared, "nothing was prepared: this test proves nothing"
+    assert "/* top_products */" not in prepared
 
 
 def test_many_lists_of_delivered_orders_do_not_slow_down_the_others(make_settings):

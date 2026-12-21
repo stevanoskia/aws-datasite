@@ -110,23 +110,47 @@ def test_product_detail(client, admin):
     assert ids(product["reviews"]) == ids(newest)
 
 
-def test_top_products(client, admin):
-    expected = admin.execute("""
+@pytest.mark.parametrize(
+    ("start", "end", "count"),
+    [
+        ("2026-10-31", "2026-11-01", 5),
+        ("2026-01-01", "2026-03-01", 5),
+        ("2025-10-31", "2026-11-01", 5),  # the longest period allowed
+        ("2023-01-01", "2023-02-01", 0),  # before the first order
+    ],
+)
+def test_top_products(client, admin, start, end, count):
+    expected = admin.execute(
+        """
         with sold as (
-          select i.product_id, i.quantity * i.unit_price as revenue from shop.order_items i
+          select i.product_id, i.quantity, i.quantity * i.unit_price as revenue from shop.order_items i
           where i.order_id in (
             select id from shop.orders
-            where created_at >= '2026-01-01 00:00+00' and created_at < '2026-03-01 00:00+00'
+            where created_at >= %s::timestamp at time zone 'utc' and created_at < %s::timestamp at time zone 'utc'
               and status in ('pending', 'paid', 'shipped', 'delivered'))
         )
-        select product_id, sum(revenue) as revenue from sold group by 1 order by 2 desc, 1 limit 5
-    """).fetchall()
-    period = {"start": "2026-01-01", "end": "2026-03-01", "limit": 5}
-    rows = client.get("/reports/top-products", params=period).json()
-    assert len(rows) == 5
-    assert [(row["product_id"], money(row["revenue"])) for row in rows] == [
-        (row["product_id"], row["revenue"]) for row in expected
-    ]
+        select product_id, (select name from shop.products where id = product_id) as name, sum(quantity) as units,
+          sum(revenue) as revenue
+        from sold group by 1 order by revenue desc, 1 limit 5
+        """,
+        (start, end),
+    ).fetchall()
+    rows = client.get("/reports/top-products", params={"start": start, "end": end, "limit": 5}).json()
+    assert len(rows) == count
+    assert [{**row, "revenue": money(row["revenue"])} for row in rows] == expected
+
+
+def test_top_products_find_an_order_whose_number_does_not_fit_its_time(client, admin, new_products):
+    """Order numbers usually grow with time, and the statement reads only a range of them: it must not miss the others."""
+    product = new_products(1)[0]
+    with admin.transaction():
+        order = admin.execute("""
+            insert into shop.orders (customer_id, status, total, created_at)
+            values (1, 'paid', 200000, '2026-02-10 12:00+00') returning id
+        """).fetchone()["id"]
+        admin.execute("insert into shop.order_items values (%s, 1, %s, 2, 100000)", (order, product))
+    top = client.get("/reports/top-products", params={"start": "2026-02-01", "end": "2026-03-01"}).json()[0]
+    assert (top["product_id"], top["units"], money(top["revenue"])) == (product, 2, Decimal("200000.00"))
 
 
 def test_daily_sales(client, admin):

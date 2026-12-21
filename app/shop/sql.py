@@ -152,19 +152,34 @@ PRODUCT_REVIEWS = Query(
 
 # --- Reports -------------------------------------------------------------------------------
 
+# The order lines have no time. Order numbers grow with it, so the lines of a period lie together: only those between its
+# lowest and highest order number are read, instead of all. The result doesn't depend on that, only the speed.
+# "offset 0" keeps the inner select apart: without it PostgreSQL looks for the lowest number by walking all orders from
+# number 1. The names are looked up last, for the few products that are shown.
+# Never prepared: one plan for all periods would look up the lines of every order one by one
 TOP_PRODUCTS = Query(
     "top_products",
     """
-    select i.product_id, p.name, sum(i.quantity) as units, sum(i.quantity * i.unit_price) as revenue
-    from shop.orders o
-    join shop.order_items i on i.order_id = o.id
-    join shop.products p on p.id = i.product_id
-    where o.created_at >= %(start)s and o.created_at < %(end)s
-      and o.status not in ('cancelled', 'returned')
-    group by i.product_id, p.name
-    order by revenue desc, i.product_id
-    limit %(limit)s
+    with bounds as materialized (
+      select min(id) as low, max(id) as high
+      from (select id from shop.orders where created_at >= %(start)s and created_at < %(end)s offset 0) placed
+    )
+    select t.product_id, p.name, t.units, t.revenue
+    from (
+      select i.product_id, sum(i.quantity) as units, sum(i.quantity * i.unit_price) as revenue
+      from shop.orders o
+      join shop.order_items i on i.order_id = o.id
+      where o.created_at >= %(start)s and o.created_at < %(end)s
+        and o.status not in ('cancelled', 'returned')
+        and i.order_id between (select low from bounds) and (select high from bounds)
+      group by i.product_id
+      order by revenue desc, i.product_id
+      limit %(limit)s
+    ) t
+    join shop.products p on p.id = t.product_id
+    order by t.revenue desc, t.product_id
     """,
+    prepare=False,
 )
 
 DAILY_SALES = Query(
