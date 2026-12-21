@@ -140,7 +140,8 @@ still slow, 15 s instead of 27 s: [INV-05](investigations/05-top-products.md).
 
 **No primary key on `events`** ([0015](../db/migrations/0015_events_without_key.sql)): no statement looks an event up by its number and no
 table points to it, but its key took 321 MB, and every new event had to be written into it: one of 3 pages and a third of the WAL. The
-database still gives every event the next number; only its uniqueness is no longer enforced.
+database still gives every event the next number; only its uniqueness is no longer enforced. Which statement reads which index, and what
+each one adds to a write: [INV-06](investigations/06-index-review.md).
 
 ## Views
 
@@ -237,7 +238,7 @@ The load took 31 minutes in two runs and used almost all CPU credits of the inst
 | Migrations on an empty PostgreSQL 18.7, twice; a changed and a failing migration; one without a transaction that fails halfway, runs again, or meets another run | A second run changes nothing; a changed file is refused; a failing file leaves nothing behind, or isn't recorded and runs again; the second of two runs stops at once |
 | Tables, roles and views ([tests](../db/tests/schema.sql)) | Pass |
 | Generated data, small size ([checks](../db/seed/checks.sql)): totals, skew, time order, repeatability, continuing after a stop | Pass |
-| Deliberate mistakes in the SQL and in the migration script ([list](../db/tests/break_it.py)) | 68 of 68 caught |
+| Deliberate mistakes in the SQL and in the migration script ([list](../db/tests/break_it.py)) | 74 of 74 caught |
 | Full load on RDS | All batches loaded, no error in the database log; order status as designed |
 
 ## Outcome and further improvements
