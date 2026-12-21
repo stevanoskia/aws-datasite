@@ -101,7 +101,7 @@ them, and every list starts by reading past them. Pages for a list of 20 orders,
 - **The server shows the same:** 13.3 pages per list on 2026-12-17, 31.7 on 2026-12-21, after about 12,000 changes. That is still fast, about 1 ms.
 - **Autovacuum doesn't come:** it starts at about 500,000 dead rows in `orders`. The traffic leaves about 9,000 a day, and the counters start at zero
   after every evening stop ([ADR-0005](../adr/0005-database.md)).
-- **A `VACUUM` is enough.** A `REINDEX` makes the index smaller, but a list then reads only 1 or 2 pages less.
+- **A `VACUUM` is enough** ([INV-07](07-cleanup.md) lets autovacuum do it). A `REINDEX` makes the index smaller, but a list then reads only 1 or 2 pages less.
 
 ## 5. Change applied
 The key was removed by migration [`0015`](../../db/migrations/0015_events_without_key.sql):
@@ -133,7 +133,7 @@ number of generated events instead, and never sets the counter back.
 - **The key can come back without stopping the writes:** the two statements are in the migration's comment.
 - **When this choice would no longer be right:** if a table pointed to single events, if the app changed or showed one, or if events were
   imported from outside with their own numbers.
-- **Recommended improvement:** a daily `VACUUM` of `orders`, because the index of the open orders wears and autovacuum doesn't come.
+- **The wear of the index of the open orders** was solved separately, with a limit for autovacuum: [INV-07](07-cleanup.md).
 
 ## 8. SQL used
 

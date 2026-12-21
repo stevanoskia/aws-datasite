@@ -87,7 +87,8 @@ itself, in the table `ops.size_history`: **every weekday at 18:30**, half an hou
 - **Autovacuum counts from zero each day:** it decides by those counters. RDS vacuums a table when a tenth of its rows are dead, and
   analyzes it when a twentieth changed. The background traffic adds about 6,300 rows a day (4,500 events, 1,000 orders,
   720 reviews) and changes the status of up to 9,700 orders and their payments, in tables of 0.1 to 15 million rows. So no
-  large table reaches either limit within a day: their dead rows and their planner statistics are not maintained automatically.
+  large table reaches either limit within a day. `orders` therefore has a limit of its own, 2,000 dead rows
+  ([INV-07](../investigations/07-cleanup.md)). The other large tables, and the planner statistics of all of them, are not maintained automatically.
   `pg_stat_statements` holds at most one working day.
 - **The size history has gaps:** no snapshot on weekends, and none on a day when the servers are stopped before 18:30. What happens
   between 18:30 and the stop is counted nowhere.
@@ -143,5 +144,5 @@ In the account:
 
 ## Outcome and further improvements
 The database is private, encrypted and ready for the investigations. Recommended improvements: clients verify the server's certificate
-(`sslmode=verify-full`), longer backup retention on a paid plan, and maintenance that doesn't depend on one day's counters (a scheduled
-`VACUUM (ANALYZE)` of the large tables, or lower limits per table), chosen with measurements in the query investigations.
+(`sslmode=verify-full`), longer backup retention on a paid plan, and planner statistics that are renewed regularly (a scheduled `ANALYZE` of the
+large tables).

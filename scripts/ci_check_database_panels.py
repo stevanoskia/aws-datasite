@@ -93,7 +93,9 @@ def wrong_figures(answers: dict[str, Answer]) -> list[str]:
         "a statement's pages are counted": statements.get("order_history", {}).get("Pages per call", 0) >= 1,
         "the app and the monitoring are told apart": {"shop_app", "shop_monitor"} <= set(logins),
         "the shares add up to the whole": abs(sum(row["Share of the time"] for row in logins.values()) - 1) < 0.001,
-        "the rows of a table are known": upkeep["orders"]["Rows"] > 0 and upkeep["orders"]["VACUUM starts at"] > 50,
+        "the rows of a table are known": upkeep["orders"]["Rows"] > 0,
+        "a table's own limit for VACUUM is shown": upkeep["orders"]["VACUUM starts at"] == 2000,
+        "a table without one shows the server's": upkeep["products"]["VACUUM starts at"] == 50 + round(0.2 * upkeep["products"]["Rows"]),
     }
     return [f"not so: {name}" for name, right in checks.items() if not right]
 

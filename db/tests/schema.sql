@@ -66,6 +66,11 @@ select pg_temp.expect((
 select pg_temp.expect((
   select attidentity = 'a' and attnotnull from pg_attribute where attrelid = 'shop.events'::regclass and attname = 'id'
 ), 'the database still gives every event its number');
+-- the counter of dead rows starts again every evening: a share of a large table is never reached
+select pg_temp.expect((
+  select array_agg(o.option_name || '=' || o.option_value order by o.option_name) = array['autovacuum_vacuum_scale_factor=0', 'autovacuum_vacuum_threshold=2000']
+  from pg_options_to_table((select reloptions from pg_class where oid = 'shop.orders'::regclass)) o
+), 'autovacuum cleans the orders after 2,000 dead rows, however large the table is');
 
 -- size history: one database row, every table and every index of the shop
 select pg_temp.expect(ops.take_size_snapshot() = (

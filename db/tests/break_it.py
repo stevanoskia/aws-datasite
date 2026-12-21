@@ -14,6 +14,7 @@ M12 = "migrations/0012_orders_created_at_index.sql"
 M13 = "migrations/0013_size_history_since.sql"
 M14 = "migrations/0014_monitor_connection_limit.sql"
 M15 = "migrations/0015_events_without_key.sql"
+M16 = "migrations/0016_orders_autovacuum.sql"
 F = "seed/functions.sql"
 MISTAKES = [
     (T, "orders without foreign key", "bigint not null references shop.customers (id),\n  status", "bigint not null,\n  status"),
@@ -52,6 +53,8 @@ MISTAKES = [
     (M15, "events keep their key", "alter table shop.events drop constraint events_pkey;", "select 1;"),
     (M15, "another table loses its key too", "drop constraint events_pkey;", "drop constraint events_pkey;\nalter table shop.reviews drop constraint reviews_pkey;"),
     (M15, "events without a number from the database", "drop constraint events_pkey;", "drop constraint events_pkey, alter column id drop identity;"),
+    (M16, "a share of the orders on top of the limit", "autovacuum_vacuum_scale_factor = 0, ", ""),
+    (M16, "a limit that a day of traffic never reaches", "autovacuum_vacuum_threshold = 2000", "autovacuum_vacuum_threshold = 20000"),
     (L, "app login may create roles", "login connection", "login createrole connection"),
     (L, "app login without connection limit", " connection limit 60", ""),
     (L, "app login without rights", "grant app_rw to shop_app;", ""),

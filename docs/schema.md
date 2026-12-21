@@ -124,7 +124,9 @@ erDiagram
 
 **Orders by status:** a partial index. The delivered orders, 98 of 100, are left out: a list of them still reads the whole table. With them the
 index would take about 220 MB. The application never prepares this statement, so that PostgreSQL always knows which status is asked for:
-[INV-03](investigations/03-orders-by-status.md).
+[INV-03](investigations/03-orders-by-status.md). Every order that moves on leaves a dead entry at the start of this index. Autovacuum removes them
+after 2,000 dead rows ([0016](../db/migrations/0016_orders_autovacuum.sql)); by the server's setting it would never come:
+[INV-07](investigations/07-cleanup.md).
 
 **Events by time:** a BRIN index keeps only the lowest and highest time of each 128 pages. It fits because events are written in time order
 and never changed. A B-tree would take 323 MB and read more pages from a week up. `autosummarize` lets autovacuum summarize each new range as

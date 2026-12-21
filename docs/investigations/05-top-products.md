@@ -213,7 +213,8 @@ On the copy a quarter took 1.8 s with the same joins: the pipeline's machine has
 - **It depends on order numbers that grow with time.** If old orders were imported with new numbers, the result would stay right, but the
   range could grow to the whole table.
 - **The ranges get wider with time.** Orders that changed their status lie at the end of the table, next to new ones. If a `VACUUM` frees space in the
-  old pages, changed orders are written there as well, and a range of pages then covers a longer time.
+  old pages, changed orders are written there as well, and a range of pages then covers a longer time. Autovacuum does that since
+  [INV-07](07-cleanup.md), which measured what it costs this report.
 - **PostgreSQL still guesses the lines wrong.** For a range between two results it assumes 0.5 % of the table, 75,000 lines. A quarter has 2.3 million. It
   therefore chooses to sort them, on disk.
 - **For a fast quarter,** two ways are open. Neither was measured on the server:

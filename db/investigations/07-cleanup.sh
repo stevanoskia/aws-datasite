@@ -42,7 +42,9 @@ psql -X -q -v ON_ERROR_STOP=1 -d postgres -c "create database trial_base" \
 echo "== schema and data ($size)"
 started=$SECONDS
 export PGOPTIONS="-c synchronous_commit=off -c work_mem=32MB -c maintenance_work_mem=256MB -c client_min_messages=warning"
-( export PGDATABASE=trial_base; bash migrate.sh > /dev/null; q -f seed/functions.sql -c "select gen.init('$size')" > /dev/null )
+( export PGDATABASE=trial_base; bash migrate.sh > /dev/null; q -f seed/functions.sql -c "select gen.init('$size')" > /dev/null
+  # The limit this trial led to is a migration now: removed, so that "today's settings" means the server's
+  q -c "alter table shop.orders reset (autovacuum_vacuum_scale_factor, autovacuum_vacuum_threshold)" )
 psql -X -q -v ON_ERROR_STOP=1 -d postgres -c "create database trial_orders template trial_base" -c "create database trial_events template trial_base"
 
 load_orders() {

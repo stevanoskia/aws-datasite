@@ -23,7 +23,10 @@ GOOD = {
         {"Statement": "SELECT 1", "Pages per call": 0},
     ],
     "Who uses the database": [{"Login": "shop_app", "Share of the time": 0.9}, {"Login": "shop_monitor", "Share of the time": 0.1}],
-    "Upkeep of each table": [{"Table": "orders", "Rows": 5000, "VACUUM starts at": 1050}],
+    "Upkeep of each table": [
+        {"Table": "orders", "Rows": 5000, "VACUUM starts at": 2000},
+        {"Table": "products", "Rows": 200, "VACUUM starts at": 90},
+    ],
 }
 
 
@@ -52,6 +55,8 @@ def test_right_figures_pass():
         ("Who uses the database", 1, "Login", "postgres"),
         ("Who uses the database", 0, "Share of the time", 1),
         ("Upkeep of each table", 0, "Rows", 0),
+        ("Upkeep of each table", 0, "VACUUM starts at", 1050),  # the server's setting, although the table has its own
+        ("Upkeep of each table", 1, "VACUUM starts at", 2000),  # the limit of the orders for every table
     ],
 )
 def test_a_wrong_figure_is_named(title, number, column, value):
