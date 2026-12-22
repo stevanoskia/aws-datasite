@@ -42,6 +42,7 @@ started=$SECONDS
 PGOPTIONS="-c synchronous_commit=off -c work_mem=32MB -c client_min_messages=warning" q -f seed/functions.sql \
   -c "select gen.init('$size')" -c "call gen.load_dimensions()" -c "call gen.load_reviews()" \
   -c "select setval(pg_get_serial_sequence('shop.reviews', 'id'), (select max(id) from shop.reviews))" \
+  -c "select setval(pg_get_serial_sequence('shop.customers', 'id'), (select max(id) from shop.customers))" \
   -c "vacuum (analyze) shop.customers" -c "vacuum (analyze) shop.reviews" > /dev/null
 echo "loaded in $((SECONDS - started)) s"
 
@@ -74,7 +75,7 @@ request() {
   text=$(q -At -c "$prepare" -c "set plan_cache_mode = $mode" -c "explain (analyze, buffers) execute lookup($values)" | tr -d '\r')
   echo "--- $label, lookup($values), $mode"; echo "$text"
   pages=$(echo "$text" | pages_of); nodes=$(echo "$text" | nodes_of)
-  expected=$(echo "$text" | grep -E 'Scan' | grep -m1 -o ' rows=[0-9]*' | cut -d= -f2)
+  expected=$(echo "$text" | awk '/Scan/ && match($0, / rows=[0-9]+/) { print substr($0, RSTART + 6, RLENGTH - 6); exit }')
 }
 
 # The mean, median and highest pages of many requests; the values come from a query that returns one list of values per row
