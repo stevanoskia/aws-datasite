@@ -115,8 +115,8 @@ erDiagram
 | `orders_status_created_at_id_idx` on `orders (status, created_at, id) where status <> 'delivered'` ([0010](../db/migrations/0010_orders_by_status_index.sql)) | The oldest orders of a status: open, cancelled or returned ones | 51,796 (the whole table) → 6 to 20 | 5 MB |
 | `events_created_at_idx`, BRIN on `events (created_at)`, 128 pages per range, `autosummarize` ([0011](../db/migrations/0011_events_created_at_index.sql)) | The event counts of a time window, a week for the report | 188,507 (the whole table) → 2,640 | 72 kB |
 | `orders_created_at_idx`, BRIN on `orders (created_at)`, 128 pages per range, `autosummarize` ([0012](../db/migrations/0012_orders_created_at_index.sql)) | The top products of a period, together with a statement that reads only the period's order lines | 180,397 (all orders and all order lines) → 28,904 on average, half of the calls for a quarter | 32 kB |
-| `reviews_product_id_created_at_idx` on `reviews (product_id, created_at)` ([0017](../db/migrations/0017_product_reviews_index.sql)) | The 10 newest reviews of a product, shown with the product | 18,536 (the whole table) → 12 on average | 30 MB |
-| `customers_lower_email_idx`, unique, on `customers (lower(email))` ([0018](../db/migrations/0018_customer_email_index.sql)) | A customer by email address, however it is written; no second account with the same address | 5,561 (the whole table) → 4 | 19 MB |
+| `reviews_product_id_created_at_idx` on `reviews (product_id, created_at)` ([0017](../db/migrations/0017_product_reviews_index.sql)) | The 10 newest reviews of a product, shown with the product | 18,536 (the whole table) → 11.5 | 30 MB |
+| `customers_lower_email_idx`, unique, on `customers (lower(email))` ([0018](../db/migrations/0018_customer_email_index.sql)) | A customer by email address, however it is written; no second account with the same address | 5,637 (the whole table) → 3.7 | 19 MB |
 
 **Order history:** under load a call reads 14.5 pages on average. Why this index, and the three others that were tried:
 [INV-01](investigations/01-order-history.md).
@@ -145,11 +145,11 @@ still slow, 15 s instead of 27 s: [INV-05](investigations/05-top-products.md).
 **A product's newest reviews:** the time belongs to the index because of the popular products. One of them has 21,000 reviews, and an index on
 the product alone would read all of them to find the newest 10. The review's own number, which decides between two reviews of the same moment,
 is left out: it would save less than one page per call and take 9 MB more. An index that also holds the texts is not possible: PostgreSQL
-refuses entries of more than 2,704 bytes, and a review may have 5,000 characters.
+refuses entries of more than 2,704 bytes, and a review may have 5,000 characters: [INV-08](investigations/08-lookups.md).
 
 **A customer by email:** the index holds the address in small letters, because the application compares it that way; an index on the address
 as it is stored is not used. It is unique, so nobody can have a second account whose address differs only in capitals. A hash index would
-read two pages less, but can't enforce that.
+read two pages less, but can't enforce that: [INV-08](investigations/08-lookups.md).
 
 **No primary key on `events`** ([0015](../db/migrations/0015_events_without_key.sql)): no statement looks an event up by its number and no
 table points to it, but its key took 321 MB, and every new event had to be written into it: one of 3 pages and a third of the WAL. The
@@ -251,7 +251,7 @@ The load took 31 minutes in two runs and used almost all CPU credits of the inst
 | Migrations on an empty PostgreSQL 18.7, twice; a changed and a failing migration; one without a transaction that fails halfway, runs again, or meets another run | A second run changes nothing; a changed file is refused; a failing file leaves nothing behind, or isn't recorded and runs again; the second of two runs stops at once |
 | Tables, roles and views ([tests](../db/tests/schema.sql)) | Pass |
 | Generated data, small size ([checks](../db/seed/checks.sql)): totals, skew, time order, repeatability, continuing after a stop | Pass |
-| Deliberate mistakes in the SQL and in the migration script ([list](../db/tests/break_it.py)) | 76 of 76 caught |
+| Deliberate mistakes in the SQL and in the migration script ([list](../db/tests/break_it.py)) | 82 of 82 caught |
 | Full load on RDS | All batches loaded, no error in the database log; order status as designed |
 
 ## Outcome and further improvements

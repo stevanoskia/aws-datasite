@@ -42,6 +42,7 @@ answers the same questions: what, why, how, alternatives, why this one, drawback
 | [INV-05](investigations/05-top-products.md) | The top products of a period read all orders and all order lines: a statement that reads only the period's range of order numbers, with a BRIN index of 32 kB on the time |
 | [INV-06](investigations/06-index-review.md) | Three large indexes were read by no statement: the key of `events` (323 MB) was removed; what every other index costs and why it stays |
 | [INV-07](investigations/07-cleanup.md) | The list of open orders read more pages every day, because nothing cleaned up behind the moved orders: a limit of its own for autovacuum |
+| [INV-08](investigations/08-lookups.md) | A product's newest reviews and a customer by email read whole tables: an index in the order of the time, a unique one on the address in small letters, and what the read-heavy traffic still fails on |
 
 ## Runbooks
 
