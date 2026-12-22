@@ -98,8 +98,8 @@ Code: the rule, its topic and the alarm are in the module [`observability`](../.
 
 - **One Grafana rule always fires** (`heartbeat`). It goes the way of every alert: Prometheus answers its query, Grafana works it out, and the
   message leaves with the server's role through the NAT server. Whatever stops the alerts on that way stops the heartbeat too.
-- **It has a topic of its own,** `aws-datasite-heartbeat`, to which nobody subscribes: about one message a minute, and no email. SNS counts the
-  messages of every topic in CloudWatch by itself.
+- **It has a topic of its own,** `aws-datasite-heartbeat`, to which nobody subscribes: one message a minute, and no email. SNS counts the messages
+  of every topic in CloudWatch by itself.
 - **The alarm fires after three periods of 5 minutes without a single message.** A changed file restarts Grafana for about a minute, which
   leaves no period empty for long.
 - **No figures count as no message** (`FILL`). A topic that gets nothing has no figures at all, and that is what a stopped server looks like.
@@ -157,6 +157,8 @@ Code: the rule, its topic and the alarm are in the module [`observability`](../.
 - **An email at most every 5 minutes,** holding everything that fires, and what ended in the last 15 minutes. An alert that begins shortly after
   another one is therefore mailed up to 5 minutes later.
 - **Every change of the files restarts Grafana and Prometheus.** For about a minute nothing is evaluated.
+- **Changed routes hold from the second minute after Grafana's start:** it begins with those it saved last. So the very first heartbeat, whose
+  route was new, was mailed once.
 - **Not seen by these alerts:** charged CPU credits, and maintenance falling behind. Slow means slow inside the app: the way to the user is
   not measured.
 - **The app's alerts are quiet for 10 minutes after the database is back.** A new problem in those minutes is reported up to 10 minutes later.
@@ -220,6 +222,13 @@ Code: the rule, its topic and the alarm are in the module [`observability`](../.
   get; a subscriber; a right to any topic; delivered messages instead of sent ones, an average, a single empty period, a limit of 0, no figures
   not counted as silence; Berlin's hours, a Saturday, an evening counted as silence or as a heartbeat; no email, no link, another runbook; a
   morning check that doesn't know the alarm; a live test that shortens the heartbeat.
+- The workflow [`alerts`](../../.github/workflows/alerts.yml) runs the heartbeat at the servers' own times. Its first run: 12 heartbeats, each
+  60 s after the one before, while all nine alerts fired and recovered. Without Prometheus none came any more, and `db-down` was mailed. They
+  were back 39 s after Prometheus' start, and 37 s after a restart of Grafana, which sent no email.
+- After the apply, Grafana started with all 10 rules and a heartbeat arrived every 60 s. The alarm was OK a minute after it was made.
+- In the account, caused on purpose on 22 December: Grafana stopped at 16:00:02, and the alarm fired at 16:15:21, 15 min 19 s later. It was
+  started at 16:18:37; the first heartbeat came 33 s after that, and the alarm was over at 16:20:21. Both emails were delivered, and Grafana's
+  start sent none.
 
 ### Inside the database, the app, and the monitoring's sources
 - The limits replayed over the app's log of 1 to 11 December. After the morning starts, requests failed for want of a connection in the two

@@ -1,7 +1,7 @@
 # Runbook: the monitoring has fallen silent
 
 - **Trigger:** CloudWatch alarm `aws-datasite-obs-silent`: no heartbeat from Grafana for 15 minutes, on a working day between 07:00 and
-  19:00. The heartbeat is a Grafana rule (`heartbeat`) that always fires and sends about one message a minute to a topic without any email
+  19:00. The heartbeat is a Grafana rule (`heartbeat`) that always fires and sends one message a minute to a topic without any email
 - **Severity:** warning: the shop may be fine, but nobody would be told if it weren't. Grafana's alerts about the database and the app don't
   reach anybody, and the shop's banner comes only by its switch. The CloudWatch alarms about the database instance still work
 
@@ -63,3 +63,6 @@ The workflow `alerts` stops Prometheus, and then Grafana, whenever the rules cha
 |---|---|---|---|---|
 | 2026-12-22 | The alarm's formula over real figures of 9 to 22 December that come once a minute while the server runs | not at all | | 144 values on every working day, none at night or on a weekend; no alarm is right |
 | 2026-12-22 | The same formula over a topic that has never sent anything, as if the server didn't start | 15 min | | No figures count as no message |
+| 2026-12-22 | Workflow `alerts`, at the servers' own times: Prometheus stopped | | 39 s after Prometheus' start | There is no CloudWatch in the workflow: it counts the heartbeats, and none came any more. `db-down` was mailed |
+| 2026-12-22 | Workflow `alerts`: Grafana stopped and started | | 37 s after Grafana's start | The start sent no email |
+| 2026-12-22 | On the server: Grafana's container stopped for 18 minutes | 15 min 19 s | 1 min 44 s after its start | One email when it fired, one when it was over |
