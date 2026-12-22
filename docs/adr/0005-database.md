@@ -141,6 +141,8 @@ In the account:
   seconds. The database shut down cleanly, without a crash recovery. The app answered 64 requests with 503 and reconnected by itself.
   The rows written that morning before the upgrade match the app's log exactly (1,244 events, 263 orders, 263 payments, 212 reviews).
   No alert fired, and the next plan showed no changes.
+- The first size snapshot ran on 21 December at 18:30 Berlin time, started by the schedule: 8 seconds, 27 rows (the database, every
+  table and every index). The morning check reads its result.
 
 ## Outcome and further improvements
 The database is private, encrypted and ready for the investigations. Recommended improvements: clients verify the server's certificate

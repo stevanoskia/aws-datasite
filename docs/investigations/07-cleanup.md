@@ -2,7 +2,7 @@
 
 **Result:** the list of the oldest open orders read more pages every day, because nothing removed the dead entries at the start of its index.
 Autovacuum now cleans `orders` after 2,000 dead rows instead of about 500,000. On a copy, a list then stays at 20 to 25 pages; without it, it
-went from 24 to 198 in ten days. Lists and cleanups together read half as many pages as the lists alone did before.
+went from 24 to 198 in ten days. On the server a list read 18 pages the next morning, after 32 the day before. Lists and cleanups together read half as many pages as the lists alone did before.
 
 - **Measured:** 2026-12-21, PostgreSQL 18.7
 - **Query:** the 20 oldest orders of a status ([INV-03](03-orders-by-status.md)). The background traffic asks for it before it moves orders on, about 1,800
@@ -19,6 +19,7 @@ index. The list starts at the oldest order of its status, and those are the orde
 |---|---|---|
 | Pages per list, index just built | 13.3 | 10 |
 | After about a day and a half of traffic (13,000 changes) | 31.7 | 24 on the first day, 41 on the second |
+| With the limit | 18.3 the next morning; 17.9 in 9 minutes after that | 20 to 25 |
 
 ## 2. Why nothing cleaned it
 
@@ -83,6 +84,15 @@ alter table shop.orders set (autovacuum_vacuum_scale_factor = 0, autovacuum_vacu
 ```
 The column *VACUUM starts at* in the dashboard *Storage and indexes* knew only the server's setting. It now shows a table's own limit first.
 
+On the server, 21 and 22 December (UTC):
+
+| | |
+|---|---|
+| Setting changed | 21 December 15:30:34 |
+| First autovacuum of `orders` | 4 seconds later: 9.4 s, 4.1 s of it in pauses. 2,999 of 51,804 pages of the table and its 4 indexes read, 14,357 old entries removed; the index of the open orders freed 82 of its 729 pages |
+| The next morning | Once, after 2,000 changes, at 08:36: less than a second, so not in the log (it shows runs longer than a second) |
+| Pages per list, 22 December | 18.3 on average from the morning start to 09:11; 17.9 from 09:12 to 09:21 (17 lists), about 0.5 ms |
+
 **`events` was looked at and left as it is.** A range of its time index stays unfinished only if the server stops in the seconds before
 autovacuum takes the work ([INV-04](04-event-counts.md)). A new range starts about every second day.
 
@@ -92,7 +102,7 @@ autovacuum takes the work ([INV-04](04-event-counts.md)). A new range starts abo
   of pages then covers a longer time, and a report of new orders reads more of them: 2,698 instead of 262 pages of `orders` on the copy, a month 2,698 instead of 2,822. It
   stays at that, because space is freed only where open orders were. The report of top products reads about 29,000 pages in all
   ([INV-05](05-top-products.md)).
-- **A cleanup can meet a load test.** With the indexes it reads about 300 MB, up to 7 s on the copy. Reads and writes go on meanwhile. The database log
+- **A cleanup can meet a load test.** With the indexes it reads about 300 MB, up to 7 s on the copy; the first one on the server took 9.4 s. Reads and writes go on meanwhile. The database log
   shows every run longer than a second.
 - **Payments don't need it:** 80 % of their changes stay on their page, where no index has to follow, and nothing lists them in order.
 - **When this choice would no longer be right:** if the traffic grew much, the limit would be reached many times a day. A share of the table
