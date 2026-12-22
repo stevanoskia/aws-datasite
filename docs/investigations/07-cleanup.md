@@ -2,7 +2,8 @@
 
 **Result:** the list of the oldest open orders read more pages every day, because nothing removed the dead entries at the start of its index.
 Autovacuum now cleans `orders` after 2,000 dead rows instead of about 500,000. On a copy, a list then stays at 20 to 25 pages; without it, it
-went from 24 to 198 in ten days. On the server a list read 18 pages the next morning, after 32 the day before. Lists and cleanups together read half as many pages as the lists alone did before.
+went from 24 to 198 in ten days, and lists and cleanups together read half as many pages as the lists alone did before. On the server a list read 18 pages
+the next morning, after 32 the day before.
 
 - **Measured:** 2026-12-21, PostgreSQL 18.7
 - **Query:** the 20 oldest orders of a status ([INV-03](03-orders-by-status.md)). The background traffic asks for it before it moves orders on, about 1,800
