@@ -1,12 +1,15 @@
-"""The morning check with stand-in answers from AWS: what is normal passes, each fault is found by the check it belongs to,
-and a check without an answer never ends in PASS.
+"""The morning check with stand-in answers from AWS and Docker Hub: what is normal passes, each fault is found by the check it
+belongs to, and a check without an answer never ends in PASS.
 
-The stand-in answers have the form of the real ones (read on 2026-12-15); whether AWS still does is seen when it runs.
+The stand-in answers have the form of the real ones (read on 2026-12-15 and 22); whether they still do is seen when it runs.
 """
 
 import copy
+import io
 import re
+import subprocess
 import sys
+import urllib.error
 from datetime import datetime
 from pathlib import Path
 
@@ -18,6 +21,8 @@ import morning_check as check  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 TUESDAY, MONDAY = datetime(2026, 12, 15, 8, 30, tzinfo=check.BERLIN), datetime(2026, 12, 14, 8, 30, tzinfo=check.BERLIN)
 ACCOUNT = "123456789012"
+VERSION = "c0ffee" + "1" * 34
+OLD, NEW = "sha256:" + "a" * 64, "sha256:" + "b" * 64
 
 
 def server(name: str, number: int) -> dict:
@@ -33,6 +38,14 @@ def event(date: str, message: str) -> dict:
 
 def snapshot(at: str, status: str = "Success") -> dict:
     return {"DocumentName": check.SNAPSHOT, "Status": status, "RequestedDateTime": f"{at}:01.120000+01:00"}
+
+
+def scan(critical: int = 0, high: int = 0, status: str = "COMPLETE") -> dict:
+    counts = {name: n for name, n in (("CRITICAL", critical), ("HIGH", high), ("MEDIUM", 4)) if n}  # AWS leaves out the zeros
+    return {
+        "imageScanStatus": {"status": status},
+        "imageScanFindings": {"imageScanCompletedAt": "2026-12-14T11:05:40+01:00", "findingSeverityCounts": counts},
+    }
 
 
 def healthy() -> dict:
@@ -58,6 +71,11 @@ def healthy() -> dict:
             "Associations": [{"AssociationName": n, "Overview": {"Status": "Success"}} for n in check.INSTALLS]
         },
         "ssm list-commands": {"Commands": [snapshot("2026-12-14T18:30"), snapshot("2026-12-11T18:30", "Failed")]},
+        "running version": [{"running": VERSION}],
+        "dockerfile": f"# Two images\nFROM python:3.14-slim@{OLD} AS app\nRUN x\n\nFROM postgres:18.7@{OLD} AS migrate\n",
+        "ecr describe-image-scan-findings": scan(),
+        # A tag leads to a digest, and a digest to the ARM image behind it
+        "docker hub": {"python:3.14-slim": OLD, "postgres:18.7": OLD, OLD: "arm image 1", NEW: "arm image 2"},
         "rds describe-events": {
             "Events": [
                 event("2026-12-14T15:11:05.870000+00:00", "Backing up DB instance"),
@@ -83,7 +101,7 @@ def healthy() -> dict:
 
 
 class Aws:
-    """Stands in for check.aws: answers from a table and keeps what was asked."""
+    """Stands in for check.aws, check.hub and check.dockerfile: answers from a table and keeps what was asked."""
 
     def __init__(self, answers: dict):
         self.answers, self.asked = answers, []
@@ -99,9 +117,12 @@ class Aws:
         if command == "logs start-query":
             query = args[args.index("--query-string") + 1]
             return {
-                "queryId": {check.REQUESTS: "requests", check.LATE_ERRORS: "late errors", check.DATABASE_LINES: "database lines"}[
-                    query
-                ]
+                "queryId": {
+                    check.REQUESTS: "requests",
+                    check.RUNNING: "running version",
+                    check.LATE_ERRORS: "late errors",
+                    check.DATABASE_LINES: "database lines",
+                }[query]
             }
         if command == "logs get-query-results":
             rows = self.answer(args[args.index("--query-id") + 1])
@@ -113,6 +134,17 @@ class Aws:
             return {"Datapoints": [{statistic: v} for v in self.answer(args[args.index("--metric-name") + 1])]}
         return self.answer(command)
 
+    def hub(self, name: str, reference: str, method: str = "GET"):
+        self.asked.append(("docker hub", method, name, reference))
+        known = self.answer("docker hub")
+        digest = known.get(f"{name}:{reference}", reference)
+        images = {"amd64": f"another one for {digest}", "arm64": known[digest]}
+        return digest, {"manifests": [{"digest": d, "platform": {"architecture": a}} for a, d in images.items()]}
+
+    def dockerfile(self, version: str):
+        self.asked.append(("git", "show", version))
+        return self.answer("dockerfile")
+
 
 @pytest.fixture
 def morning(monkeypatch, capsys):
@@ -122,6 +154,8 @@ def morning(monkeypatch, capsys):
     def run(changes: dict | None = None, now: datetime = TUESDAY):
         aws = Aws(copy.deepcopy(healthy()) | (changes or {}))
         monkeypatch.setattr(check, "aws", aws)
+        monkeypatch.setattr(check, "hub", aws.hub)
+        monkeypatch.setattr(check, "dockerfile", aws.dockerfile)
         code = check.main(now)
         return code, capsys.readouterr().out, aws.asked
 
@@ -177,6 +211,10 @@ FAULTS = {
         {"ssm list-commands": {"Commands": [snapshot("2026-12-11T18:30"), snapshot("2026-12-14T18:30", "Failed")]}},
     ),
     "no size snapshot yesterday": ("Size snapshot", {"ssm list-commands": {"Commands": [snapshot("2026-12-11T18:30")]}}),
+    "the base image of the migrations was built anew": (
+        "Image scan",
+        changed("docker hub", lambda a: a.update({"postgres:18.7": NEW})),
+    ),
     "a crash yesterday": (
         "Database events",
         changed(
@@ -273,9 +311,19 @@ def test_the_start_is_left_out_of_the_error_searches_in_winter_and_summer(mornin
             for a in asked
         }
 
-    assert starts(TUESDAY) == {check.REQUESTS: "06:00", check.LATE_ERRORS: "06:06", check.DATABASE_LINES: "06:06"}
+    assert starts(TUESDAY) == {
+        check.REQUESTS: "06:00",
+        check.RUNNING: "06:00",
+        check.LATE_ERRORS: "06:06",
+        check.DATABASE_LINES: "06:06",
+    }
     summer = datetime(2027, 4, 6, 8, 30, tzinfo=check.BERLIN)
-    assert starts(summer) == {check.REQUESTS: "05:00", check.LATE_ERRORS: "05:06", check.DATABASE_LINES: "05:06"}
+    assert starts(summer) == {
+        check.REQUESTS: "05:00",
+        check.RUNNING: "05:00",
+        check.LATE_ERRORS: "05:06",
+        check.DATABASE_LINES: "05:06",
+    }
 
 
 def test_monday_looks_back_to_friday_morning(morning):
@@ -295,6 +343,91 @@ def test_monday_looks_back_to_friday_morning(morning):
 def test_the_size_snapshot_is_expected_from_the_last_weekday_evening(monkeypatch, now, last, result):
     monkeypatch.setattr(check, "aws", lambda *_: {"Commands": [snapshot(last)]})
     assert check.size_snapshot(datetime.fromisoformat(now).replace(tzinfo=check.BERLIN)).result == result
+
+
+def test_vulnerabilities_without_a_newer_base_image_are_shown_but_no_finding(morning):
+    code, output, _ = morning({"ecr describe-image-scan-findings": scan(critical=2, high=5)})
+    assert code == 0 and results(output)["Image scan"] == "note"
+    assert "app 2 critical, 5 high; migrate 2 critical, 5 high (scanned 2026-12-14)" in output
+
+
+def test_a_newer_base_image_is_a_finding_that_names_the_build_to_take(morning):
+    # Also with an old scan that found nothing: it was made right after the push, and never again
+    code, output, _ = morning(changed("docker hub", lambda a: a.update({"python:3.14-slim": NEW})))
+    assert code == 1 and f"newer base image: python:3.14-slim@{NEW}; now app 0 critical" in output
+
+
+def test_a_base_image_that_was_built_anew_only_for_other_processors_is_no_finding(morning):
+    code, output, _ = morning(changed("docker hub", lambda a: a.update({"python:3.14-slim": NEW, NEW: a[OLD]})))
+    assert code == 0 and results(output)["Image scan"] == "ok"
+
+
+@pytest.mark.parametrize("status", ["IN_PROGRESS", "FAILED"])
+def test_a_scan_that_is_not_complete_is_no_result(morning, status):
+    code, output, _ = morning({"ecr describe-image-scan-findings": scan(status=status)})
+    assert code == 2 and results(output)["Image scan"] == "NOT CHECKED"
+
+
+def test_the_images_and_the_dockerfile_are_those_of_the_running_version(morning):
+    asked = morning()[2]
+    assert sorted(a[-1] for a in asked if a[1] == "describe-image-scan-findings") == [
+        f"imageTag={VERSION}",
+        f"imageTag=migrate-{VERSION}",
+    ]
+    assert ("git", "show", VERSION) in asked
+    # As long as nothing is new, Docker Hub is only asked in the way that doesn't count as a pull
+    assert {a[1] for a in asked if a[0] == "docker hub"} == {"HEAD"}
+
+
+def test_the_dockerfile_is_the_one_the_version_was_built_from(monkeypatch, tmp_path):
+    git = ["git", "-C", str(tmp_path), "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"]
+    dockerfile = tmp_path / "app/Dockerfile"
+    dockerfile.parent.mkdir()
+    dockerfile.write_text("as built", encoding="utf-8")
+    for command in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "a version"]):
+        subprocess.run([*git, *command], check=True)
+    dockerfile.write_text("changed since then", encoding="utf-8")
+    monkeypatch.setattr(check, "ROOT", tmp_path)
+    assert check.dockerfile("HEAD") == "as built"
+    with pytest.raises(check.NoAnswer, match="git fetch"):
+        check.dockerfile("0" * 40)
+
+
+class Answer(io.BytesIO):
+    headers = {"Docker-Content-Digest": NEW}
+
+
+def test_docker_hub_is_asked_as_told(monkeypatch):
+    asked = []
+
+    def urlopen(request, timeout):
+        asked.append(request)
+        return Answer(b'{"token": "x"}' if isinstance(request, str) else b'{"manifests": []}')
+
+    monkeypatch.setattr(check.urllib.request, "urlopen", urlopen)
+    assert check.hub("python", "3.14-slim", "HEAD") == (NEW, {}) and check.hub("python", OLD) == (NEW, {"manifests": []})
+    assert [(r.get_method(), r.full_url.rpartition("/")[2]) for r in asked[1::2]] == [("HEAD", "3.14-slim"), ("GET", OLD)]
+
+
+@pytest.mark.parametrize(
+    "problem", [urllib.error.HTTPError("https://x", 429, "Too Many Requests", {}, None), TimeoutError("timed out")]
+)
+def test_docker_hub_without_an_answer_is_not_checked(monkeypatch, problem):
+    def refuse(*_, **__):
+        raise problem
+
+    monkeypatch.setattr(check.urllib.request, "urlopen", refuse)
+    with pytest.raises(check.NoAnswer, match="Docker Hub gave no answer about python: .*(Too Many|timed out)"):
+        check.hub("python", "3.14-slim", "HEAD")
+
+
+def test_it_looks_at_the_images_that_the_pipeline_builds():
+    dockerfile = (ROOT / "app/Dockerfile").read_text(encoding="utf-8")
+    assert re.findall(r"^FROM .* AS (\w+)$", dockerfile, re.MULTILINE) == list(check.IMAGES)
+    assert [target for *_, target in check.BASE.findall(dockerfile)] == list(check.IMAGES)
+    pipeline = (ROOT / ".github/workflows/app.yml").read_text(encoding="utf-8")
+    assert f"for target in {' '.join(check.IMAGES)}; do" in pipeline
+    assert f'tag="{check.IMAGES["migrate"]}$GITHUB_SHA"' in pipeline and f'/{check.REGISTRY}:$tag"' in pipeline
 
 
 @pytest.mark.parametrize("now", ["2026-12-19T09:00", "2026-12-15T07:05", "2026-12-15T19:00"])

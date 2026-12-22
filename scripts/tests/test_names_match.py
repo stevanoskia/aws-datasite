@@ -115,6 +115,16 @@ def test_a_migration_pauses_the_traffic_that_40_observability_starts():
     assert re.search(r"^  traffic:$", (module / "files/app/compose.yaml").read_text(encoding="utf-8"), re.MULTILINE)
 
 
+def test_every_postgresql_image_is_the_same_build_in_the_version_of_the_database():
+    # Renewing the build means changing it in six places: the tests run against it, and the migrations run in it
+    module = (ROOT / "terraform/modules/rds-postgres/variables.tf").read_text(encoding="utf-8")
+    version = re.search(r'variable "engine_version" \{.*?default\s*=\s*"([\d.]+)"', module, re.DOTALL).group(1)
+    files = [ROOT / "app/Dockerfile", *(ROOT / ".github/workflows").glob("*.yml")]
+    pinned = re.findall(r"\bpostgres(?::([\d.]+))?@(sha256:[0-9a-f]{64})(?: # ([\d.]+))?", "".join(p.read_text(encoding="utf-8") for p in files))
+    assert len(pinned) >= 6 and len({digest for _, digest, _ in pinned}) == 1
+    assert {tag or comment for tag, _, comment in pinned} == {version}
+
+
 def test_no_ssm_name_is_reserved_by_aws():
     for name in (PREFIX, PARAMETER.lstrip("/"), PROMETHEUS.lstrip("/")):
         assert not re.match(r"(aws|amazon|amzn|ssm)", name, re.IGNORECASE), name

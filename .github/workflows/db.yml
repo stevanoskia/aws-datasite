@@ -31,7 +31,7 @@ jobs:
     runs-on: ubuntu-24.04
     services:
       postgres:
-        image: postgres@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328 # 18.7
+        image: postgres@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579 # 18.7
         env:
           POSTGRES_PASSWORD: throwaway # exists only inside this job
         ports:
@@ -62,7 +62,7 @@ jobs:
     timeout-minutes: 60
     services:
       postgres:
-        image: postgres@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328 # 18.7, as the shop's database
+        image: postgres@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579 # 18.7, as the shop's database
         env:
           POSTGRES_PASSWORD: throwaway # exists only inside this job
         ports:

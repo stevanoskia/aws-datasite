@@ -4,7 +4,7 @@
 # Base images are pinned by digest and the database's certificates by checksum: the same file always builds the same thing.
 
 # --- The app ------------------------------------------------------------------------------
-FROM python:3.14-slim@sha256:22eafb370920ad8b429e0aec3fff433e0669968519f5d60469d83729c138b28b AS app
+FROM python:3.14-slim@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76 AS app
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 WORKDIR /app
@@ -26,7 +26,7 @@ EXPOSE 8000
 CMD ["python", "-m", "shop.server"]
 
 # --- The migrations -----------------------------------------------------------------------
-FROM postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328 AS migrate
+FROM postgres:18.7@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579 AS migrate
 
 ADD --checksum=sha256:8d8dc42958c7b9351846609d552b4b38f3b19c92c9d4816b2f814fd148fe18be \
     https://truststore.pki.rds.amazonaws.com/eu-north-1/eu-north-1-bundle.pem /db/rds-ca.pem

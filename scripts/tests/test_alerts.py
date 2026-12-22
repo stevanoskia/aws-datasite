@@ -344,11 +344,6 @@ def test_the_live_test_uses_the_servers_prometheus_and_grafana():
     assert {"grafana", "prometheus", "postgres_exporter", "alloy"} <= set(live.images())
 
 
-def test_the_live_test_s_database_is_the_pipeline_s():
-    images = [re.search(r"postgres@sha256:[0-9a-f]{64}", (ROOT / f".github/workflows/{name}.yml").read_text()).group(0) for name in ("alerts", "loadgen")]
-    assert images[0] == images[1]
-
-
 NOW = datetime(2026, 12, 11, 14, 30)
 ALARM_TEXT = f"ALARM: Database down (since 11 Dec 14:28)\n{RULES['db-down']['annotations']['summary']}\nWhat to do: {live.RUNBOOKS}db-down.md\n\n"
 OK_TEXT = "OK again: Long transaction (from 11 Dec 14:10 to 14:25)\n\n"

@@ -1,4 +1,4 @@
-"""The morning check of the account: servers, database, alarms, errors since the start, resources, credits (read-only).
+"""The morning check of the account: servers, database, alarms, images, errors since the start, resources, credits (read-only).
 
     app/.venv/Scripts/python scripts/morning_check.py          needs an AWS login (AWS_PROFILE) and AWS_REGION
 
@@ -9,6 +9,7 @@ For weekdays after 07:10 Berlin time: the servers and the database start at 07:0
 
 Prints a verdict and one line per check. Exits with 0 = PASS, 1 = FINDING, 2 = NOT CHECKED (something gave no answer).
 A check without an answer is never shown as ok. Times are Berlin time. Account IDs are not printed.
+Besides AWS it asks Docker Hub, without a login, which build of the two public base images is the newest.
 """
 
 import json
@@ -18,12 +19,15 @@ import shutil
 import subprocess
 import sys
 import time as clock
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
+from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 PROJECT = "aws-datasite"
+ROOT = Path(__file__).resolve().parents[1]
 try:
     BERLIN = ZoneInfo("Europe/Berlin")
 except ZoneInfoNotFoundError:
@@ -36,6 +40,9 @@ DATABASE = f"{PROJECT}-db"
 ALARMS = [f"{DATABASE}-{name}" for name in ("disk-burst-low", "logins-failed", "reads-slow", "storage-low")]
 INSTALLS = ["datasite-app-stack", "datasite-obs-stack"]
 SNAPSHOT, SNAPSHOT_AT = "datasite-snapshot", time(18, 30)  # weekdays: the sizes and the use of the tables and indexes
+REGISTRY = f"{PROJECT}/app"
+# The targets of app/Dockerfile, and what stands before the commit in their tags. The size snapshot runs in the second one
+IMAGES = {"app": "", "migrate": "migrate-"}
 APP_LOG, DATABASE_LOG = "/datasite/app", f"/aws/rds/instance/{DATABASE}/postgresql"
 
 DISK_BURST_MIN = 30  # percent, like the alarm
@@ -49,6 +56,7 @@ START_EVENTS = re.compile(r"recovery|restarted|shutdown", re.IGNORECASE)
 BAD_EVENTS = re.compile(r"critically low|failover|failed|failure|storage.*(full|exhausted|run out)|incompatible", re.IGNORECASE)
 
 REQUESTS = 'filter message = "request" | stats count(*) as n, max(@timestamp) as last by status, error | sort n desc'
+RUNNING = 'filter message = "request" | stats latest(version) as running'  # the commit that answers now
 LATE_ERRORS = (
     'filter message = "request" and status >= 500'
     " | stats count(*) as n, min(@timestamp) as first, max(@timestamp) as last by status, error | sort n desc"
@@ -59,12 +67,18 @@ DATABASE_LINES = (
     " | stats count(*) as n, min(@timestamp) as first, max(@timestamp) as last by level, login, text | sort n desc | limit 1000"
 )
 
+# A base image in the Dockerfile: name, tag, digest, target
+BASE = re.compile(r"^FROM ([a-z]+):(\S+)@(sha256:[0-9a-f]{64}) AS (\w+)$", re.MULTILINE)
+HUB = "https://registry-1.docker.io/v2/library"
+HUB_LOGIN = "https://auth.docker.io/token?service=registry.docker.io&scope=repository:library"
+INDEX = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json"
+
 AWS = [shutil.which("aws") or "aws"]  # the command that runs the AWS CLI
 OK, NOTE, FINDING, NOT_CHECKED = "ok", "note", "FINDING", "NOT CHECKED"
 
 
 class NoAnswer(Exception):
-    """AWS gave no usable answer: the check that needed it was not done."""
+    """No usable answer from AWS (or Git, or Docker Hub): the check that needed it was not done."""
 
 
 @dataclass(frozen=True)
@@ -94,6 +108,31 @@ def search(group: str, start: datetime, end: datetime, query: str) -> list[dict]
             raise NoAnswer(f"the search in {group} ended as {answer['status']}")
         clock.sleep(1)
     raise NoAnswer(f"the search in {group} took longer than a minute")
+
+
+def dockerfile(version: str) -> str:
+    """The Dockerfile a version was built from. The one in the working folder may be newer than what runs."""
+    shown = subprocess.run(
+        ["git", "-C", str(ROOT), "show", f"{version}:app/Dockerfile"], capture_output=True, text=True, encoding="utf-8"
+    )
+    if shown.returncode != 0:
+        raise NoAnswer(f"the running version {version[:7]} is not in this copy of the repository, run git fetch")
+    return shown.stdout
+
+
+def hub(name: str, reference: str, method: str = "GET") -> tuple[str, dict]:
+    """An official image on Docker Hub, by tag or digest: its digest, and its image for each architecture.
+
+    HEAD gives only the digest, and unlike GET it doesn't count as a pull (they are limited per hour and address).
+    """
+    try:
+        with urllib.request.urlopen(f"{HUB_LOGIN}/{name}:pull", timeout=10) as answer:
+            headers = {"Authorization": f"Bearer {json.load(answer)['token']}", "Accept": INDEX}
+        request = urllib.request.Request(f"{HUB}/{name}/manifests/{reference}", method=method, headers=headers)
+        with urllib.request.urlopen(request, timeout=10) as answer:
+            return answer.headers["Docker-Content-Digest"], json.load(answer) if method == "GET" else {}
+    except (OSError, ValueError) as problem:
+        raise NoAnswer(f"Docker Hub gave no answer about {name}: {problem}") from problem
 
 
 def berlin(moment: str | datetime) -> datetime:
@@ -183,6 +222,46 @@ def size_snapshot(now: datetime) -> Row:
     if when < due:
         return Row("Size snapshot", FINDING, f"last run {when:%a %Y-%m-%d %H:%M}, expected {due:%a %H:%M}")
     return Row("Size snapshot", OK if last["Status"] == "Success" else FINDING, f"{last['Status']}, {when:%a %H:%M}")
+
+
+def newer_build(name: str, tag: str, pinned: str) -> str | None:
+    """What the tag of a base image leads to now, if that is another ARM image than the pinned one."""
+    newest, _ = hub(name, tag, "HEAD")
+    if newest == pinned:
+        return None
+    # The digest covers all architectures, and each is built at its own time: only the one of our servers counts
+    ours, theirs = (
+        next(image["digest"] for image in hub(name, digest)[1]["manifests"] if image["platform"]["architecture"] == "arm64")
+        for digest in (pinned, newest)
+    )
+    return f"{name}:{tag}@{newest}" if ours != theirs else None
+
+
+def image_scan(now: datetime) -> Row:
+    """What the registry found in the images of the running version, and whether anything can be done about it.
+
+    There are nearly always known vulnerabilities without a fix, and the scan doesn't say which have one. A fix reaches
+    our images with a newer build of their base image: that is the finding. The numbers alone are a note.
+    """
+    version = search(APP_LOG, today_at(now, START), now, RUNNING)[0]["running"]
+    bases = {target: base for *base, target in BASE.findall(dockerfile(version))}
+
+    def look(target: str) -> tuple[int, int, datetime, str | None]:
+        image = ["--repository-name", REGISTRY, "--image-id", f"imageTag={IMAGES[target]}{version}"]
+        scan = aws("ecr", "describe-image-scan-findings", *image)
+        if scan["imageScanStatus"]["status"] != "COMPLETE":
+            raise NoAnswer(f"the scan of the image {target} is {scan['imageScanStatus']['status']}")
+        counts = scan["imageScanFindings"]["findingSeverityCounts"]
+        scanned = berlin(scan["imageScanFindings"]["imageScanCompletedAt"])
+        return counts.get("CRITICAL", 0), counts.get("HIGH", 0), scanned, newer_build(*bases[target])
+
+    with ThreadPoolExecutor() as pool:
+        critical, high, scanned, newer = zip(*pool.map(look, IMAGES), strict=True)
+    numbers = "; ".join(f"{target} {c} critical, {h} high" for target, c, h in zip(IMAGES, critical, high, strict=True))
+    numbers += f" (scanned {min(scanned):%Y-%m-%d})"
+    if any(newer):
+        return Row("Image scan", FINDING, f"newer base image: {', '.join(filter(None, newer))}; now {numbers}")
+    return Row("Image scan", NOTE if sum(critical + high) else OK, f"{numbers}; the base images are the newest")
 
 
 def events(now: datetime) -> Row:
@@ -279,6 +358,7 @@ CHECKS = {
     "CloudWatch alarms": alarms,
     "SSM associations": installs,
     "Size snapshot": size_snapshot,
+    "Image scan": image_scan,
     "Database events": events,
     "App requests": requests,
     "App 5xx after the start": server_errors,
@@ -295,7 +375,7 @@ def run(name: str, now: datetime) -> Row:
     except NoAnswer as problem:
         return Row(name, NOT_CHECKED, str(problem))
     except (KeyError, IndexError, TypeError, ValueError) as problem:
-        return Row(name, NOT_CHECKED, f"unexpected answer from AWS ({type(problem).__name__})")
+        return Row(name, NOT_CHECKED, f"unexpected answer ({type(problem).__name__})")
 
 
 def verdict(rows: list[Row]) -> tuple[str, int]:
