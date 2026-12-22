@@ -107,6 +107,14 @@ def test_every_database_alert_has_the_runbook_its_email_links():
     assert url.endswith("/aws-datasite/blob/main/docs/runbooks")
 
 
+def test_the_alarm_on_silence_has_the_runbook_its_email_links():
+    module = (ROOT / "terraform/modules/observability/main.tf").read_text(encoding="utf-8")
+    assert re.findall(r"\$\{var\.runbooks_url\}/([a-z-]+)\.md", module) == ["monitoring-silent"]
+    assert "`aws-datasite-obs-silent`" in (ROOT / "docs/runbooks/monitoring-silent.md").read_text(encoding="utf-8")
+    places = [value(f"terraform/live/{stack}/main.tf", "runbooks_url") for stack in ("20-data", "40-observability")]
+    assert places[0] == places[1]
+
+
 def test_a_migration_pauses_the_traffic_that_40_observability_starts():
     # A wrong name fails nowhere: the migration would just run next to the traffic
     module = ROOT / "terraform/modules/observability"

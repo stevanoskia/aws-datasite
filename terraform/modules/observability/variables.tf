@@ -119,6 +119,11 @@ variable "alerts_topic_name" {
   }
 }
 
+variable "runbooks_url" {
+  description = "Folder of the runbooks; the email about a silent monitoring server links its own there"
+  type        = string
+}
+
 variable "permissions_boundary_arn" {
   description = "Permissions boundary every project IAM role must carry"
   type        = string

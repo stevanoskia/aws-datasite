@@ -11,11 +11,13 @@
   connection. Prometheus does.
 - A slow app that still answers, server errors that aren't about the database, and a collector or exporter that stopped showed only on
   a dashboard. A stopped exporter also silences every alert that reads its figures.
+- Grafana's alerts are sent by the monitoring server. When that server, Grafana or Prometheus stops, or nothing gets out of the network,
+  no alert comes, and that looks exactly like a healthy day.
 - An alert is useful only if it comes early enough, stays quiet on healthy days, and says what to do.
 
 ## Decision
 **CloudWatch and EventBridge watch the database instance, Grafana watches the inside of the database and the app's way to it. Both send
-their emails through the existing SNS topic.**
+their emails through the existing SNS topic. And CloudWatch watches Grafana: it mails when Grafana's heartbeat stops.**
 
 ### The instance: CloudWatch and EventBridge
 Code: module [`db-alerts`](../../terraform/modules/db-alerts/main.tf), used by [`live/20-data`](../../terraform/live/20-data/main.tf).
@@ -87,6 +89,27 @@ Files: [`alerting/rules.json`](../../terraform/modules/observability/files/obs/a
   `shop:banner_level` is 1 while one of them fires, 2 after three incidents within an hour, otherwise 0. Incidents are counted, not alerts:
   one failure often fires several of them, so what fires again within 5 minutes belongs to the same incident.
 
+### The monitoring itself: a heartbeat
+Code: the rule, its topic and the alarm are in the module [`observability`](../../terraform/modules/observability/main.tf).
+
+| Alert | Fires | Runbook |
+|---|---|---|
+| `aws-datasite-obs-silent` | no heartbeat from Grafana for 15 minutes, on working days between 07:00 and 19:00 | [monitoring-silent](../runbooks/monitoring-silent.md) |
+
+- **One Grafana rule always fires** (`heartbeat`). It goes the way of every alert: Prometheus answers its query, Grafana works it out, and the
+  message leaves with the server's role through the NAT server. Whatever stops the alerts on that way stops the heartbeat too.
+- **It has a topic of its own,** `aws-datasite-heartbeat`, to which nobody subscribes: about one message a minute, and no email. SNS counts the
+  messages of every topic in CloudWatch by itself.
+- **The alarm fires after three periods of 5 minutes without a single message.** A changed file restarts Grafana for about a minute, which
+  leaves no period empty for long.
+- **No figures count as no message** (`FILL`). A topic that gets nothing has no figures at all, and that is what a stopped server looks like.
+- **Outside the working hours there is no value** (the formula divides by 0), and the alarm keeps its state: the evening stop mails nothing,
+  and a failure in the afternoon isn't reported as over at 19:00.
+- **Without Prometheus the heartbeat stops as well:** the rule then counts as OK, which sends nothing. `db-down` fires at the same time, so
+  both emails together mean the monitoring, not the database.
+- **The heartbeat's end is not sent** (`disableResolveMessage`): that message would count as one more sign of life.
+- **What no route takes is mailed:** an alert in a new folder reaches the emails, not the silent topic.
+
 ## Alternatives considered
 | Option | Pros | Cons | Why not chosen |
 |---|---|---|---|
@@ -110,15 +133,26 @@ Files: [`alerting/rules.json`](../../terraform/modules/observability/files/obs/a
 | The alerts' states in Prometheus only | One place | Grafana can't read them back: the history on an alert's page stays empty | Grafana can write to both |
 | Counting each alert that starts for the banner's level | One rule less | One failure fires up to four alerts, so three incidents would be reached at the first one | Incidents are what a visitor notices |
 | One notification policy per rule, inside the rule | No separate policy file | Grafana then always groups by alert name: one email per alert | The policy groups them into one email |
+| For the monitoring server: an alarm on EC2's status checks | Built in, no heartbeat | Sees the machine only, not a stopped Grafana; a server that never started reports nothing | The heartbeat covers the machine and everything on it |
+| An alarm on missing lines in Grafana's log | No second topic | Grafana goes on writing while its messages are refused | The heartbeat is sent the way an alert is |
+| Switching the alarm off in the evening with a schedule | No clock in the formula | Two schedules and a role more; an alarm that already rings mails nothing when it is switched on again | The formula knows the hours |
+| A composite alarm with the hours as a second alarm | Each part is easy to read | $0.50 a month, for the same emails | One alarm can do both |
+| A service outside AWS that waits for the heartbeat | Also notices a failure of AWS itself | One more account and a secret address; data leaves the network | CloudWatch doesn't run on the server it watches, which is enough here |
 
 ## Consequences
-- **Cost:** 4 of the 10 free alarms and 1 of the 10 free metrics of their own; events of AWS services and the few emails are free.
+- **Cost:** 5 of the 10 free alarms and 1 of the 10 free metrics of their own; events of AWS services and the few emails are free. The
+  heartbeat is about 16,000 messages a month, of 1 million free ones.
 - **An OK can follow a crash:** a restart fills the burst credit up and makes reads fast, so both alarms report a recovery. The runbooks say
   how to tell.
 - **The slow reads alarm can be late:** it would have come 2 to 39 minutes before the crashes, before CloudWatch's own delay of a few minutes.
   The burst credit is the early one.
 - **The limits fit this instance size and this disk.** A larger instance has another baseline and needs a new look.
-- **Grafana's alerts depend on the monitoring server.** When it is down, they are silent; the CloudWatch alarms are not.
+- **Grafana's alerts depend on the monitoring server.** When it is down, they are silent; the CloudWatch alarms are not, and one of them
+  reports the silence.
+- **The heartbeat's hours are in UTC,** which CloudWatch counts in, and right in winter. From the change to summer time on, both must be one
+  less (`heartbeat_hours`), else the alarm rings every evening at about 19:15.
+- **The way from the topic to the mailbox isn't watched:** the alarm uses the same one as every alert.
+- **One rule in Grafana always shows as firing.** Its text says that this is no problem.
 - **No email outside the working hours,** not even a recovery: if an alert ends after 19:00, the email about its end may never come.
 - **An email at most every 5 minutes,** holding everything that fires, and what ended in the last 15 minutes. An alert that begins shortly after
   another one is therefore mailed up to 5 minutes later.
@@ -170,6 +204,22 @@ Files: [`alerting/rules.json`](../../terraform/modules/observability/files/obs/a
   period, missing values keeping the state, no recovery email, another runbook, a limit of 0, the alarm not listed, autovacuum switched
   off, after a reboot or never logged, a deadlock rule with another runbook or job or speaking without data, a live test that causes no
   deadlock or changes its limit or window, runbooks that don't name their alert.
+
+### The heartbeat
+- Module tests with a mocked provider: the alarm counts the messages sent to the heartbeat's topic, per 5 minutes; it needs three empty
+  periods; the formula gives 0 without messages in the working hours and no value at any other time; alarm and recovery go to the topic with
+  the emails; the server's role may publish to these two topics only.
+- Script tests ([`test_alerts.py`](../../scripts/tests/test_alerts.py)): the heartbeat always fires, reaches its own topic only, comes more
+  than once in each of the alarm's periods, and doesn't report its end; every alert reaches the emails; the alarm's hours are the servers'
+  schedule in UTC; nobody subscribes to the topic; Grafana gets every address its contact points name.
+- The alarm's formula, taken from Terraform's plan, over real figures of 9 to 22 December that come once a minute while the server runs: 144
+  values on every working day (07:00 to 18:55), none at night or on a weekend, and no alarm. Over a topic that has never sent anything: an
+  alarm after 15 minutes.
+- 64 deliberate mistakes in this part, each planted alone in a copy, all caught: a heartbeat with the alerts' folder or the banner's label, one
+  that goes on without Prometheus, comes too rarely, is mailed, or reports its end; alerts sent to the silent topic; an address Grafana doesn't
+  get; a subscriber; a right to any topic; delivered messages instead of sent ones, an average, a single empty period, a limit of 0, no figures
+  not counted as silence; Berlin's hours, a Saturday, an evening counted as silence or as a heartbeat; no email, no link, another runbook; a
+  morning check that doesn't know the alarm; a live test that shortens the heartbeat.
 
 ### Inside the database, the app, and the monitoring's sources
 - The limits replayed over the app's log of 1 to 11 December. After the morning starts, requests failed for want of a connection in the two
@@ -240,6 +290,6 @@ Files: [`alerting/rules.json`](../../terraform/modules/observability/files/obs/a
 
 ## Outcome and further improvements
 The database instance reports by email before it crashes, and Grafana reports when the database or the app's way to it fails, each with the
-steps to follow; so do refused logins and deadlocks, slow answers, server errors, and a source of the monitoring that stops. Recommended
-next: an alarm in CloudWatch on the monitoring server itself, since Grafana's alerts are silent without it, and alerts on the
-maintenance of the large tables once it is scheduled.
+steps to follow; so do refused logins and deadlocks, slow answers, server errors, and a source of the monitoring that stops. When Grafana
+itself falls silent, CloudWatch says so. Recommended next: an alarm on the database's processor, figures of the monitoring and the NAT
+server (processor, memory, disk), and alerts on the maintenance of the large tables once it is scheduled.

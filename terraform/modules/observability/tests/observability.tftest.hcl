@@ -39,6 +39,7 @@ variables {
   db_resource_id           = "db-TEST0000000000000000000000"
   grafana_log_groups       = ["/test/app", "/test/database"]
   alerts_topic_name        = "test-alerts"
+  runbooks_url             = "https://example.com/runbooks"
   # The real traffic files, so that the document test below covers them too
   loadgen_files = { for name in fileset("../../../loadgen", "*.{js,json}") : name => file("../../../loadgen/${name}") }
 }
@@ -207,18 +208,85 @@ run "rejects_the_database_s_name_instead_of_its_id" {
   expect_failures = [var.db_resource_id]
 }
 
-run "grafana_may_only_send_to_the_alerts_topic" {
+run "grafana_may_only_send_to_its_two_topics" {
   assert {
     condition = (
       aws_iam_role_policy.grafana_alerts.role == module.host.role_name
       && jsondecode(aws_iam_role_policy.grafana_alerts.policy).Statement == [{
-        Sid      = "SendToTheAlertsTopic"
-        Effect   = "Allow"
-        Action   = "sns:Publish"
-        Resource = "arn:aws:sns:eu-north-1:123456789012:test-alerts"
+        Sid    = "SendAlertsAndTheHeartbeat"
+        Effect = "Allow"
+        Action = "sns:Publish"
+        Resource = [
+          "arn:aws:sns:eu-north-1:123456789012:test-alerts",
+          "arn:aws:sns:eu-north-1:123456789012:test-heartbeat",
+        ]
       }]
     )
-    error_message = "The monitoring server may publish to the alerts topic and nothing else."
+    error_message = "The monitoring server may publish to the alerts topic and the heartbeat's topic, and nothing else."
+  }
+}
+
+# --- The heartbeat --------------------------------------------------------------------------
+
+run "an_alarm_mails_when_the_heartbeat_stops" {
+  assert {
+    # The messages Grafana sent, not what was delivered: nobody subscribes to this topic
+    condition = [
+      for query in aws_cloudwatch_metric_alarm.silent.metric_query : [
+        one(query.metric).namespace, one(query.metric).metric_name, one(query.metric).stat, tostring(one(query.metric).period),
+        jsonencode(one(query.metric).dimensions),
+      ] if query.id == "messages"
+    ] == [["AWS/SNS", "NumberOfMessagesPublished", "Sum", "300", jsonencode({ TopicName = "test-heartbeat" })]]
+    error_message = "The alarm must count the messages sent to the heartbeat's topic, per 5 minutes."
+  }
+
+  assert {
+    # Less than one message in three periods in a row: a restart of Grafana takes a minute
+    condition = (
+      aws_cloudwatch_metric_alarm.silent.comparison_operator == "LessThanThreshold"
+      && aws_cloudwatch_metric_alarm.silent.threshold == 1
+      && aws_cloudwatch_metric_alarm.silent.evaluation_periods == 3
+      && aws_cloudwatch_metric_alarm.silent.datapoints_to_alarm == 3
+    )
+    error_message = "The alarm must fire after 15 minutes without a single message, and not earlier."
+  }
+
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.silent.actions_enabled
+      && toset(aws_cloudwatch_metric_alarm.silent.alarm_actions) == toset(["arn:aws:sns:eu-north-1:123456789012:test-alerts"])
+      && toset(aws_cloudwatch_metric_alarm.silent.ok_actions) == toset(["arn:aws:sns:eu-north-1:123456789012:test-alerts"])
+    )
+    error_message = "Silence and its end must go to the topic with the emails, not to the heartbeat's own."
+  }
+
+  assert {
+    condition     = endswith(aws_cloudwatch_metric_alarm.silent.alarm_description, " What to do: https://example.com/runbooks/monitoring-silent.md")
+    error_message = "The email must end with the link to its runbook."
+  }
+}
+
+run "a_server_that_is_off_is_silence_in_working_hours_only" {
+  assert {
+    # A topic without messages has no figures at all, which must count as 0
+    condition = {
+      for query in aws_cloudwatch_metric_alarm.silent.metric_query : query.id => query.expression if query.id != "messages"
+      } == {
+      filled     = "FILL(messages, 0)"
+      heartbeats = "IF(DAY(filled) < 6 AND HOUR(filled) >= 6 AND HOUR(filled) < 18, filled, filled / 0)"
+    }
+    error_message = "Monday to Friday from 06:00 to 18:00 UTC no message must count as 0; at any other time there must be no value (a division by 0)."
+  }
+
+  assert {
+    condition     = [for query in aws_cloudwatch_metric_alarm.silent.metric_query : query.id if query.return_data == true] == ["heartbeats"]
+    error_message = "The alarm must judge the figure that knows the working hours."
+  }
+
+  assert {
+    # Counted as healthy, the evening would mail an OK in the middle of a failure; counted as bad, every evening would ring
+    condition     = aws_cloudwatch_metric_alarm.silent.treat_missing_data == "ignore"
+    error_message = "Outside the working hours the alarm must keep its state."
   }
 }
 
@@ -242,10 +310,10 @@ run "the_alert_files_reach_the_server_without_the_account_s_number" {
   # After "new" is made, and before install.sh moves the folder and starts Grafana
   assert {
     condition = (
-      length(regexall("(?s)new=.*ALERTS_TOPIC='test-alerts'.*get-caller-identity.*mv ..[$]new", aws_ssm_document.stack["obs"].content)) == 1
-      && !strcontains(aws_ssm_document.stack["app"].content, "ALERTS_TOPIC")
+      length(regexall("(?s)new=.*ALERTS_TOPIC='test-alerts'.*HEARTBEAT_TOPIC='test-heartbeat'.*get-caller-identity.*mv ..[$]new", aws_ssm_document.stack["obs"].content)) == 1
+      && !strcontains(aws_ssm_document.stack["app"].content, "_TOPIC")
     )
-    error_message = "The monitoring server (only) must write the topic's address before its containers start."
+    error_message = "The monitoring server (only) must write the addresses of both topics before its containers start."
   }
 }
 

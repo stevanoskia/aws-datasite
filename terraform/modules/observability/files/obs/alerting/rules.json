@@ -277,6 +277,39 @@
           }
         }
       ]
+    },
+    {
+      "orgId": 1,
+      "name": "heartbeat",
+      "folder": "Heartbeat",
+      "interval": "30s",
+      "rules": [
+        {
+          "uid": "heartbeat",
+          "title": "Heartbeat",
+          "condition": "B",
+          "data": [
+            {
+              "refId": "A",
+              "datasourceUid": "prometheus",
+              "relativeTimeRange": { "from": 600, "to": 0 },
+              "model": { "refId": "A", "instant": true, "expr": "vector(1)" }
+            },
+            {
+              "refId": "B",
+              "datasourceUid": "__expr__",
+              "model": { "refId": "B", "type": "threshold", "expression": "A", "conditions": [{ "evaluator": { "type": "gt", "params": [0] } }] }
+            }
+          ],
+          "for": "0s",
+          "noDataState": "OK",
+          "execErrState": "OK",
+          "annotations": {
+            "summary": "No problem: this rule always fires, and its messages go to a topic that mails nobody. When they stop, an alarm in CloudWatch mails.",
+            "runbook_url": "https://github.com/stevanoskia/aws-datasite/blob/main/docs/runbooks/monitoring-silent.md"
+          }
+        }
+      ]
     }
   ]
 }

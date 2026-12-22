@@ -2,7 +2,8 @@
 them out in the pipeline (scripts/ci_test_alerts.py).
 
 What would hurt: an alert that can never fire or reaches nobody, an email without instructions, emails every morning while
-the servers start, the account's number in a file that goes through a public pipeline log, or a banner that never shows.
+the servers start, the account's number in a file that goes through a public pipeline log, a banner that never shows, or a
+heartbeat that goes on without what it stands for, or is mailed every minute.
 """
 
 import fnmatch
@@ -13,9 +14,10 @@ import sys
 import urllib.parse
 import urllib.request
 from contextlib import nullcontext
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 from test_deploy_scripts import shell_path
@@ -29,6 +31,7 @@ import ci_test_alerts as live  # noqa: E402
 MODULE = ROOT / "terraform/modules/observability"
 RULES = {rule["uid"]: rule for group in live.RULES["groups"] for rule in group["rules"]}
 TITLES = {rule["title"]: uid for uid, rule in RULES.items()}
+MAIN = (MODULE / "main.tf").read_text(encoding="utf-8")
 
 
 def expression(uid: str) -> str:
@@ -38,6 +41,24 @@ def expression(uid: str) -> str:
 def seconds(duration: str) -> int:
     number, unit = re.fullmatch(r"(\d+)(s|m|h)", duration).groups()
     return int(number) * {"s": 1, "m": 60, "h": 3600}[unit]
+
+
+def receiver(name: str) -> dict:
+    (contact,) = [contact for contact in live.NOTIFICATIONS["contactPoints"] if contact["name"] == name]
+    (only,) = contact["receivers"]
+    return only
+
+
+def route(name: str) -> dict:
+    (only,) = [route for route in live.NOTIFICATIONS["policies"][0]["routes"] if route["receiver"] == name]
+    return only
+
+
+def server_hours() -> tuple[int, int, str]:
+    """When the servers start and stop on a working day, and on whose clock (module scheduler)."""
+    scheduler = (ROOT / "terraform/modules/scheduler/variables.tf").read_text(encoding="utf-8")
+    start, stop = (int(re.search(rf"cron\(0 (\d+) {rest}", scheduler).group(1)) for rest in (r"\? \* MON-FRI", r"\* \* \?"))
+    return start, stop, re.search(r'variable "timezone" \{.*?default\s*=\s*"([^"]+)"', scheduler, re.DOTALL).group(1)
 
 
 # --- The rules -------------------------------------------------------------------------------
@@ -54,8 +75,9 @@ def test_every_rule_compares_its_query_with_its_limit():
 
 def test_every_alert_has_the_runbook_its_email_links():
     for uid, rule in RULES.items():
-        assert rule["annotations"]["runbook_url"] == f"{live.RUNBOOKS}{uid}.md", uid
-        runbook = ROOT / f"docs/runbooks/{uid}.md"
+        name = "monitoring-silent" if uid == live.HEARTBEAT else uid  # the heartbeat mails nothing: the runbook of its alarm
+        assert rule["annotations"]["runbook_url"] == f"{live.RUNBOOKS}{name}.md", uid
+        runbook = ROOT / f"docs/runbooks/{name}.md"
         assert runbook.is_file(), f"{uid}: no runbook"
         assert f"`{uid}`" in runbook.read_text(encoding="utf-8"), f"{runbook.name} doesn't name its alert"
         assert len(rule["annotations"]["summary"]) > 40, f"{uid}: the email wouldn't say what happened"
@@ -103,7 +125,7 @@ def test_the_connection_alert_counts_every_way_to_get_no_connection():
 
 
 def test_only_the_database_alert_speaks_when_nothing_is_known():
-    # No data or no Prometheus: one email, not five
+    # No data or no Prometheus: one email, not five. The heartbeat must stop then: it says that alerts can be worked out
     for uid, rule in RULES.items():
         wanted = "Alerting" if uid == "db-down" else "OK"
         assert (rule["noDataState"], rule["execErrState"]) == (wanted, wanted), uid
@@ -162,22 +184,24 @@ def test_an_incident_starts_once():
 # --- Where they go ---------------------------------------------------------------------------
 
 
-def test_every_rule_reaches_the_topic():
-    (contact,), (policy,) = live.NOTIFICATIONS["contactPoints"], live.NOTIFICATIONS["policies"]
-    (receiver,), (route,) = contact["receivers"], policy["routes"]
-    assert policy["receiver"] == route["receiver"] == contact["name"]
-    folders = {group["folder"] for group in live.RULES["groups"]}
-    assert route["object_matchers"] == [["grafana_folder", "=", folder] for folder in folders]
-    assert receiver["type"] == "sns" and receiver["disableResolveMessage"] is False  # the recovery is mailed too
+def test_every_alert_reaches_the_topic_with_the_emails_and_the_heartbeat_never_does():
+    (policy,) = live.NOTIFICATIONS["policies"]
+    folders = {rule["uid"]: group["folder"] for group in live.RULES["groups"] for rule in group["rules"]}
+    assert folders == {uid: "Heartbeat" if uid == live.HEARTBEAT else "Alerts" for uid in RULES}
+    assert {r["receiver"]: r["object_matchers"] for r in policy["routes"]} == {
+        "alerts-topic": [["grafana_folder", "=", "Alerts"]],
+        "heartbeat-topic": [["grafana_folder", "=", "Heartbeat"]],
+    }
+    assert policy["receiver"] == "alerts-topic"  # what no route takes (a new folder) is mailed, not lost
+    assert receiver("alerts-topic")["type"] == "sns" and receiver("alerts-topic")["disableResolveMessage"] is False  # the recovery is mailed too
 
 
 def test_the_emails_keep_to_the_servers_hours():
     (hours,) = live.NOTIFICATIONS["muteTimes"]
-    assert live.NOTIFICATIONS["policies"][0]["routes"][0]["active_time_intervals"] == [hours["name"]]
+    assert route("alerts-topic")["active_time_intervals"] == [hours["name"]]
     ((interval,), (span,)) = hours["time_intervals"], hours["time_intervals"][0]["times"]
-    scheduler = (ROOT / "terraform/modules/scheduler/variables.tf").read_text(encoding="utf-8")
-    start, stop = (int(re.search(rf'cron\(0 (\d+) {rest}', scheduler).group(1)) for rest in (r"\? \* MON-FRI", r"\* \* \?"))
-    assert f'"{interval["location"]}"' in scheduler and interval["weekdays"] == ["monday:friday"]
+    start, stop, clock = server_hours()
+    assert interval["location"] == clock and interval["weekdays"] == ["monday:friday"]
     # The database needs up to 6 minutes after the start, and the app fails until then
     assert f"{start:02}:07" <= span["start_time"] <= f"{start:02}:30" and span["end_time"] == f"{stop:02}:00"
 
@@ -186,16 +210,64 @@ def test_nobody_gets_the_same_email_again_and_again():
     # Grafana sends what is over again for 15 minutes, each rule every 30 to 60 s. Emails in shorter steps would each hold
     # another part of it, so each would count as news
     for notifications in (live.NOTIFICATIONS, live.shortened(live.RULES, live.NOTIFICATIONS)[1]):
-        assert seconds(notifications["policies"][0]["routes"][0]["group_interval"]) >= 60
+        (mailed,) = [route for route in notifications["policies"][0]["routes"] if route["receiver"] == "alerts-topic"]
+        assert seconds(mailed["group_interval"]) >= 60
 
 
 def test_no_key_and_no_account_in_the_files():
     text = json.dumps([live.RULES, live.NOTIFICATIONS])
     assert "arn:" not in text and not re.search(r"\d{12}|access_key|secret_key", text)
-    settings = live.NOTIFICATIONS["contactPoints"][0]["receivers"][0]["settings"]
-    assert settings["topic_arn"] == "$ALERTS_TOPIC_ARN" and settings["sigv4"] == {"region": "eu-north-1"}
-    # Grafana fills in $NAME from its environment there, and only there: any other $ would be emptied
-    assert (settings["subject"] + settings["message"]).count("$") == 0
+    for name, topic in (("alerts-topic", "$ALERTS_TOPIC_ARN"), ("heartbeat-topic", "$HEARTBEAT_TOPIC_ARN")):
+        settings = receiver(name)["settings"]
+        assert settings["topic_arn"] == topic and settings["sigv4"] == {"region": "eu-north-1"}
+        # Grafana fills in $NAME from its environment there, and only there: any other $ would be emptied
+        assert (settings["subject"] + settings["message"]).count("$") == 0
+
+
+# --- The heartbeat: messages that stop when Grafana can't send alerts any more ---------------
+
+
+def alarm_on_silence() -> str:
+    """The alarm in CloudWatch that counts the heartbeats, as written in Terraform."""
+    return re.search(r'^resource "aws_cloudwatch_metric_alarm" "silent" \{\n.*?^\}', MAIN, re.MULTILINE | re.DOTALL).group(0)
+
+
+def test_the_heartbeat_always_fires():
+    rule = RULES[live.HEARTBEAT]
+    assert expression(live.HEARTBEAT) == "vector(1)" and rule["for"] == "0s"
+    assert rule["data"][1]["model"]["conditions"][0]["evaluator"] == {"type": "gt", "params": [0]}
+
+
+def test_only_the_heartbeat_itself_counts_as_one():
+    # Grafana also tells a topic when an alert is over: that message would count as one more beat, just when they stop
+    beats = receiver("heartbeat-topic")
+    assert beats["type"] == "sns" and beats["disableResolveMessage"] is True
+    # SNS refuses a subject with other characters, or more than 100: then no beat arrives at all
+    subject = beats["settings"]["subject"]
+    assert subject.isascii() and 0 < len(subject) <= 100 and "{{" not in subject + beats["settings"]["message"]
+
+
+def test_the_alarm_hears_more_than_one_beat_in_each_of_its_periods():
+    # Grafana repeats a message at the first round (group_interval) after repeat_interval: with both the same, that is every
+    # second round. No hours for this route: the alarm knows when the server runs
+    beats, period = route("heartbeat-topic"), int(re.search(r"^      period += (\d+)$", alarm_on_silence(), re.MULTILINE).group(1))
+    assert 2 * (seconds(beats["group_interval"]) + seconds(beats["repeat_interval"])) <= period
+    assert not beats.keys() & {"active_time_intervals", "mute_time_intervals"}
+    assert seconds(beats["group_wait"]) <= 30
+
+
+def test_the_alarm_listens_while_the_servers_run():
+    # CloudWatch's clock is UTC. The servers' is Berlin's, here in winter: summer time begins after the project's end
+    start, stop, clock = server_hours()
+    winter = [datetime(2027, 1, 15, hour, tzinfo=ZoneInfo(clock)).astimezone(UTC).hour for hour in (start, stop)]
+    hours = re.search(r"^  heartbeat_hours\s*= \{ from = (\d+), until = (\d+) \}$", MAIN, re.MULTILINE).groups()
+    assert [int(hour) for hour in hours] == winter
+
+
+def test_nobody_subscribes_to_the_heartbeat():
+    # About 700 messages a day
+    for folder in (MODULE, ROOT / "terraform/live/40-observability"):
+        assert all("aws_sns_topic_subscription" not in path.read_text(encoding="utf-8") for path in folder.glob("*.tf"))
 
 
 SERVER_SCRIPT = (MODULE / "scripts/alerts_topic.sh").read_text(encoding="utf-8")
@@ -205,17 +277,24 @@ def on_the_server(folder: Path, answer: str) -> tuple[int, str, Path]:
     (folder / "aws").write_text(f'#!/usr/bin/env bash\necho "$*" >> "{folder.as_posix()}/calls"\n{answer}\n', newline="\n")
     (folder / "aws").chmod(0o755)
     (folder / "new").mkdir()
-    head = f"set -euo pipefail\nPATH=\"{shell_path(folder)}:$PATH\"\nnew='{(folder / 'new').as_posix()}'\nREGION=eu-north-1\nALERTS_TOPIC=test-alerts\n"
+    head = f"set -euo pipefail\nPATH=\"{shell_path(folder)}:$PATH\"\nnew='{(folder / 'new').as_posix()}'\nREGION=eu-north-1\nALERTS_TOPIC=test-alerts\nHEARTBEAT_TOPIC=test-heartbeat\n"
     (folder / "script.sh").write_text(head + SERVER_SCRIPT + "\necho went-on\n", newline="\n")
     done = subprocess.run([BASH, (folder / "script.sh").as_posix()], capture_output=True, text=True, check=False)
     return done.returncode, done.stdout + done.stderr, folder / "new/.env"
 
 
-def test_the_server_puts_the_topic_s_address_together(tmp_path):
+def test_the_server_puts_the_topics_addresses_together(tmp_path):
     code, output, env = on_the_server(tmp_path, "echo 123456789012")
     assert code == 0, output
-    assert env.read_text() == "ALERTS_TOPIC_ARN=arn:aws:sns:eu-north-1:123456789012:test-alerts\n"
-    assert "ALERTS_TOPIC_ARN: " in (MODULE / "files/obs/compose.yaml").read_text(encoding="utf-8")
+    addresses = dict(line.split("=", 1) for line in env.read_text().splitlines())
+    assert addresses == {
+        "ALERTS_TOPIC_ARN": "arn:aws:sns:eu-north-1:123456789012:test-alerts",
+        "HEARTBEAT_TOPIC_ARN": "arn:aws:sns:eu-north-1:123456789012:test-heartbeat",
+    }
+    # Every address that a contact point names is there, and Grafana gets it: else it is empty, and nothing is sent there
+    named = {contact["receivers"][0]["settings"]["topic_arn"].removeprefix("$") for contact in live.NOTIFICATIONS["contactPoints"]}
+    given = re.findall(r'^      ([A-Z_]+): "\$\$\{\1:\?', (MODULE / "files/obs/compose.yaml").read_text(encoding="utf-8"), re.MULTILINE)
+    assert named == set(given) == addresses.keys()
 
 
 @pytest.mark.parametrize("answer", ["echo None", "echo", "echo denied >&2; exit 254"])
@@ -239,10 +318,18 @@ def test_the_live_test_changes_only_times():
                 assert short["data"][1] == real["data"][1], short["uid"]
             without_times = [re.sub(r"\d+[sm]\b", "", text) for text in (short["data"][0]["model"]["expr"], expression(short["uid"]))]
             assert without_times[0] == without_times[1], short["uid"]
-    settings, real = (n["contactPoints"][0]["receivers"][0]["settings"] for n in (notifications, live.NOTIFICATIONS))
-    assert {name: value for name, value in settings.items() if name != "api_url"} == real
+    for short, real in zip(notifications["contactPoints"], live.NOTIFICATIONS["contactPoints"], strict=True):
+        assert short["receivers"][0]["settings"].pop("api_url") == f"http://127.0.0.1:{live.TOPIC_PORT}"
+        assert short == real
     assert notifications["muteTimes"][0] == live.NOTIFICATIONS["muteTimes"][0]  # loaded, so Grafana checks it
-    assert live.NOTIFICATIONS["policies"][0]["routes"][0]["group_wait"] == "30s", "the original was changed"
+    assert route("alerts-topic")["group_wait"] == "30s", "the original was changed"
+
+
+def test_the_live_test_measures_the_heartbeat_at_the_servers_own_times():
+    # Shortened, its messages would come often enough there, and say nothing about the servers
+    rules, notifications = live.shortened(live.RULES, live.NOTIFICATIONS)
+    (group,) = [group for group in live.RULES["groups"] if group["folder"] == "Heartbeat"]
+    assert group in rules["groups"] and route("heartbeat-topic") in notifications["policies"][0]["routes"]
 
 
 def test_the_live_test_changes_only_times_of_the_banner_s_rules():
@@ -261,7 +348,7 @@ def test_the_made_up_alerts_show_every_level_and_every_alert(tmp_path):
 
 def test_the_live_test_causes_every_alert():
     # A rule it doesn't cause would reach the servers untried: its query, its metric and its email never seen working
-    caused = live.WITH_THE_DATABASE_UP | live.WITHOUT_THE_DATABASE | live.SOURCES
+    caused = live.WITH_THE_DATABASE_UP | live.WITHOUT_THE_DATABASE | live.SOURCES | {live.HEARTBEAT}
     assert {uid.split(":")[0] for uid in caused} == set(RULES)
     # A source that answers 0, and one that sends nothing at all, are two different parts of the query
     assert {uid.split(":")[1] for uid in live.SOURCES} == {"shop", "node"}
@@ -390,7 +477,11 @@ def test_the_stand_in_for_sns_keeps_what_it_gets():
     body = urllib.parse.urlencode(mail("ALARM: Database down.", ALARM_TEXT)).encode()
     with urllib.request.urlopen(f"http://127.0.0.1:{topic.server.server_address[1]}/", data=body, timeout=5) as answer:
         assert answer.status == 200 and b"<MessageId>" in answer.read()
-    assert topic.mails == [mail("ALARM: Database down.", ALARM_TEXT)]
+    # A heartbeat is kept apart: it is no email, and what counts is when it came
+    body = urllib.parse.urlencode(mail("Heartbeat", "x", TopicArn=live.HEARTBEAT_ARN)).encode()
+    with urllib.request.urlopen(f"http://127.0.0.1:{topic.server.server_address[1]}/", data=body, timeout=5) as answer:
+        assert answer.status == 200
+    assert topic.mails == [mail("ALARM: Database down.", ALARM_TEXT)] and len(topic.beats) == 1
 
 
 def test_files_that_changed_are_noticed_by_the_live_test():

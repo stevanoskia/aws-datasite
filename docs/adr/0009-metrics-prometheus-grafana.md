@@ -169,6 +169,7 @@ Code: [`modules/observability`](../../terraform/modules/observability/main.tf), 
   on the monitoring server is Grafana admin. Remote write and the OpenTelemetry receiver accept any series from the app server.
 - **Availability:** while the monitoring server is stopped or being recreated, nothing is shown; Alloy sends what it kept
   (its write-ahead log holds about two hours). An apply that changes a file restarts the containers (a few seconds without data).
+  When Grafana or Prometheus stops in working hours, an alarm in CloudWatch mails it ([ADR-0013](0013-database-alerts.md)).
 - **Alloy reads the app server's `/proc`, `/sys` and file system** (read-only) for the node metrics, and runs in the host's network.
 - **Apply depends on the servers:** an apply that changes a document waits for the server; outside the schedule it times out.
 - **Grafana can use everything the monitoring server's role may do:** besides the CloudWatch rights, that is reading the exporter's

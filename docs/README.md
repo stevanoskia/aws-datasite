@@ -62,3 +62,4 @@ answers the same questions: what, why, how, alternatives, why this one, drawback
 | [`app-slow`](runbooks/app-slow.md) | The app answers, but slowly |
 | [`app-errors`](runbooks/app-errors.md) | The app answers with server errors (5xx) |
 | [`targets-down`](runbooks/targets-down.md) | No figures from the app, the app server or the database exporter |
+| [`aws-datasite-obs-silent`](runbooks/monitoring-silent.md) | Grafana sends no sign of life, so its alerts would not come either |

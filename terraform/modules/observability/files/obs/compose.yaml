@@ -58,8 +58,9 @@ services:
       GF_UNIFIED_ALERTING_STATE_HISTORY_PRIMARY: annotations
       GF_UNIFIED_ALERTING_STATE_HISTORY_SECONDARIES: prometheus
       GF_UNIFIED_ALERTING_STATE_HISTORY_PROMETHEUS_TARGET_DATASOURCE_UID: prometheus
-      # Where the alerts go (provisioning/alerting/notifications.yaml). From .env, which scripts/alerts_topic.sh writes
+      # Where the alerts and the heartbeat go (provisioning/alerting/notifications.yaml). From .env, which scripts/alerts_topic.sh writes
       ALERTS_TOPIC_ARN: "$${ALERTS_TOPIC_ARN:?not set: scripts/alerts_topic.sh writes it into .env}"
+      HEARTBEAT_TOPIC_ARN: "$${HEARTBEAT_TOPIC_ARN:?not set: scripts/alerts_topic.sh writes it into .env}"
     volumes:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
       - ./grafana/dashboards:/var/lib/grafana/dashboards:ro

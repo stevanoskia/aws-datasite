@@ -17,6 +17,23 @@
           }
         }
       ]
+    },
+    {
+      "orgId": 1,
+      "name": "heartbeat-topic",
+      "receivers": [
+        {
+          "uid": "heartbeat-topic",
+          "type": "sns",
+          "disableResolveMessage": true,
+          "settings": {
+            "topic_arn": "$HEARTBEAT_TOPIC_ARN",
+            "sigv4": { "region": "eu-north-1" },
+            "subject": "Heartbeat",
+            "message": "Grafana works out its alerts and can send them. When these messages stop, an alarm in CloudWatch mails."
+          }
+        }
+      ]
     }
   ],
   "muteTimes": [
@@ -46,6 +63,14 @@
           "group_wait": "30s",
           "group_interval": "5m",
           "repeat_interval": "4h"
+        },
+        {
+          "receiver": "heartbeat-topic",
+          "object_matchers": [["grafana_folder", "=", "Heartbeat"]],
+          "group_by": ["grafana_folder"],
+          "group_wait": "1s",
+          "group_interval": "30s",
+          "repeat_interval": "30s"
         }
       ]
     }

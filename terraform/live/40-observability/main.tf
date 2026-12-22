@@ -7,7 +7,7 @@
 #   module.obs      monitoring server (Prometheus, the database exporter, and Grafana, which also reads CloudWatch and
 #                   mails its alerts through the topic of 00-bootstrap) and,
 #                   on the app server, the collector (Alloy) and the background traffic (k6 with loadgen/: a change there
-#                   is applied through this stack)
+#                   is applied through this stack). Also the alarm in CloudWatch that mails when Grafana falls silent
 #   aws_ssm_parameter.prometheus_address  where the app finds Prometheus (its banner, ADR-0014)
 #   module.schedule weekdays 07:00-19:00 only, like the app server
 
@@ -68,6 +68,7 @@ module "obs" {
   grafana_log_groups = ["/datasite/app", "/aws/rds/instance/${var.project}-db/postgresql"]
 
   alerts_topic_name = "${var.project}-alerts" # made by 00-bootstrap, with the email subscription
+  runbooks_url      = "https://github.com/stevanoskia/aws-datasite/blob/main/docs/runbooks"
 
   background_rate = var.background_rate
   loadgen_files   = { for name in fileset("${path.module}/../../../loadgen", "*.{js,json}") : name => file("${path.module}/../../../loadgen/${name}") }

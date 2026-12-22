@@ -11,6 +11,9 @@ alloy_config(), banner_rules()), so that minutes become seconds; the limits, the
 The same alerts decide the shop's banner. Its rules are tried twice: unchanged, on made-up alerts (BANNER_CASES: an hour of them in a
 second), and on the real ones above, whose states Grafana writes to Prometheus. The app asks for the level there as on its server
 (every 30 s, not shortened), and the test reads the bar on its page.
+
+One more rule always fires, the heartbeat, and nobody gets it as an email. An alarm in CloudWatch, which this test doesn't have, counts its
+messages. So the test measures how often they come, at the servers' own times, and sees them stop without Prometheus.
 """
 
 import copy
@@ -38,6 +41,7 @@ BANNER = (MODULE / "files/obs/alerting/banner.yaml").read_text(encoding="utf-8")
 
 TOPIC_PORT = 4566
 TOPIC_ARN = "arn:aws:sns:eu-north-1:123456789012:test-alerts"
+HEARTBEAT, HEARTBEAT_ARN = "heartbeat", "arn:aws:sns:eu-north-1:123456789012:test-heartbeat"  # the rule, and the topic of its own
 APP, FAST_APP = "http://127.0.0.1:8000", "http://127.0.0.1:8001"  # the second app has a time limit of 300 ms
 WITH_THE_DATABASE_UP = {
     "app-slow", "app-errors", "app-no-connection", "db-statement-timeouts", "db-long-transaction", "db-connections-high", "db-deadlocks",
@@ -60,12 +64,14 @@ def replaced(text: str, pairs: dict[str, str]) -> str:
 
 
 def shortened(rules: dict, notifications: dict) -> tuple[dict, dict]:
-    """The alert files for this test: the same rules and texts, with minutes turned into seconds."""
+    """The alert files for this test: the same rules and texts, with minutes turned into seconds. The heartbeat keeps its times."""
     rules, notifications = copy.deepcopy(rules), copy.deepcopy(notifications)
     answers = {"[5m]": "[30s]", "[10m]": "[1m]"}  # the window of the answers, and how long the database must have been up
     expressions = {"app-no-connection": {"[2m]": "[30s]"}, "db-statement-timeouts": {"offset 10m": "offset 1m"}, "db-deadlocks": {"[10m]": "[1m]"},
                    "app-slow": answers, "app-errors": answers, "targets-down": {"[1m]": "[20s]"}}  # fmt: skip
     for group in rules["groups"]:
+        if group["folder"] == "Heartbeat":
+            continue
         group["interval"] = "10s"  # Grafana's shortest
         for rule in group["rules"]:
             # Still longer than its 30 s window, as on the server: else old failures would count after the database is back
@@ -78,9 +84,11 @@ def shortened(rules: dict, notifications: dict) -> tuple[dict, dict]:
     always = {"orgId": 1, "name": "always", "time_intervals": [{"times": [{"start_time": "00:00", "end_time": "24:00"}]}]}
     notifications["muteTimes"].append(always)
     for route in notifications["policies"][0]["routes"]:
-        # Not shorter than a minute: Grafana repeats what is over every 30 s (fixed), and each email would hold another part of it
-        route.update(active_time_intervals=["always"], group_wait="1s", group_interval="60s")
-    notifications["contactPoints"][0]["receivers"][0]["settings"]["api_url"] = f"http://127.0.0.1:{TOPIC_PORT}"
+        if route["receiver"] == "alerts-topic":
+            # Not shorter than a minute: Grafana repeats what is over every 30 s (fixed), and each email would hold another part of it
+            route.update(active_time_intervals=["always"], group_wait="1s", group_interval="60s")
+    for contact in notifications["contactPoints"]:
+        contact["receivers"][0]["settings"]["api_url"] = f"http://127.0.0.1:{TOPIC_PORT}"
     return rules, notifications
 
 
@@ -171,17 +179,21 @@ RUNBOOKS = "https://github.com/stevanoskia/aws-datasite/blob/main/docs/runbooks/
 
 
 class Topic:
-    """Stands in for SNS: takes Grafana's calls and keeps the emails."""
+    """Stands in for SNS: takes Grafana's calls, keeps the emails, and notes when each heartbeat came."""
 
     def __init__(self, port: int = TOPIC_PORT) -> None:
         self.mails: list[dict[str, str]] = []
+        self.beats: list[float] = []
         topic = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self) -> None:
                 body = self.rfile.read(int(self.headers["Content-Length"])).decode()
                 form = {name: values[0] for name, values in urllib.parse.parse_qs(body).items()}
-                topic.mails.append(form)
+                if form.get("TopicArn") == HEARTBEAT_ARN:
+                    topic.beats.append(time.monotonic())
+                else:
+                    topic.mails.append(form)
                 answer = (
                     '<PublishResponse xmlns="http://sns.amazonaws.com/doc/2010-03-31/"><PublishResult><MessageId>1</MessageId>'
                     "</PublishResult><ResponseMetadata><RequestId>1</RequestId></ResponseMetadata></PublishResponse>"
@@ -408,7 +420,8 @@ class Stack:
         for name, content in zip(("rules", "notifications"), shortened(RULES, NOTIFICATIONS), strict=True):
             (provisioning / f"alerting/{name}.yaml").write_text(json.dumps(content))  # the same file names as on the server
         settings = grafana_settings((obs / "compose.yaml").read_text(encoding="utf-8"))
-        settings |= {"ALERTS_TOPIC_ARN": TOPIC_ARN, "AWS_ACCESS_KEY_ID": "test", "AWS_SECRET_ACCESS_KEY": "test"}  # there: the server's role
+        settings |= {"ALERTS_TOPIC_ARN": TOPIC_ARN, "HEARTBEAT_TOPIC_ARN": HEARTBEAT_ARN}
+        settings |= {"AWS_ACCESS_KEY_ID": "test", "AWS_SECRET_ACCESS_KEY": "test"}  # there: the server's role
         options = [part for name, value in settings.items() for part in ("-e", f"{name}={value}")]
         # The login of its data source "Database", as on a server whose password is not set yet: empty files. The alerts must work all the same
         for name in ("db-address", "db-password", "rds-ca.pem"):
@@ -428,7 +441,7 @@ class Stack:
         return {self.titles.get(r["name"], r["name"]): r["state"] if r["health"] == "ok" else f"{r['health']}: {r.get('lastError', '')}" for r in rules}
 
     def firing(self) -> set[str]:
-        return {uid for uid, state in self.states().items() if state in ("firing", "alerting")}
+        return {uid for uid, state in self.states().items() if state in ("firing", "alerting")} - {HEARTBEAT}
 
     def mails(self, since: int = 0) -> tuple[set[str], set[str], list[str]]:
         """What the emails from number `since` on say: alerts that fire, alerts that are over, problems."""
@@ -452,8 +465,9 @@ def scenario(stack: Stack) -> None:
     print("### The alerts fire, recover and are mailed", flush=True)
     try_banner_cases(stack)
     stack.start()
-    took = wait_for("every rule evaluated and quiet", lambda: stack.states() == dict.fromkeys(everything, "inactive"), 120)
-    say(f"{len(everything)} rules loaded, evaluated without error and quiet after {took:.0f} s")
+    quiet = dict.fromkeys(everything, "inactive") | {HEARTBEAT: "firing"}
+    took = wait_for("every rule evaluated and quiet, but the heartbeat", lambda: stack.states() == quiet, 120)
+    say(f"{len(everything)} rules loaded, evaluated without error and quiet after {took:.0f} s, but the heartbeat")
 
     # 1. The database is up, and everything else goes wrong
     held = [psycopg.connect(dbname="alerts", autocommit=True) for _ in range(84)]  # of 97
@@ -511,7 +525,7 @@ def scenario(stack: Stack) -> None:
     wait_for("the banner's level is 1 (degraded)", lambda: found("shop:banner_level == 1"), 30)
     wait_for("the pages show the bar", lambda: bar() == "degraded", 40)  # the app asks every 30 s
     wrong = {uid: label for uid, label in fired("15m").items() if label != LABELS[uid].get("banner", "")}
-    if wrong or set(fired("15m")) != WITH_THE_DATABASE_UP:
+    if wrong or set(fired("15m")) != WITH_THE_DATABASE_UP | {HEARTBEAT}:
         raise SystemExit(f"::error::Prometheus knows other alerts than Grafana fired, or other labels: {fired('15m')}")
 
     held[2].execute("alter role shop_app connection limit 60")
@@ -557,7 +571,13 @@ def scenario(stack: Stack) -> None:
         if found(query) or not found("shop:banner_level"):
             problems.append(f"the banner's {what}: {ask_prometheus(query)}")
 
-    problems += stack.mails()[2] + repeated(stack.topic.mails, stack.titles, datetime.now(ZoneInfo("Europe/Berlin")).replace(tzinfo=None))
+    # 4. The heartbeat: often enough for the alarm all the time, gone without Prometheus, and back by itself
+    before = len(stack.topic.mails)
+    problems += try_the_heartbeat(stack)
+
+    # db-down fired twice, so the second time may say what the first one said
+    now = datetime.now(ZoneInfo("Europe/Berlin")).replace(tzinfo=None)
+    problems += stack.mails()[2] + repeated(stack.topic.mails[:before], stack.titles, now) + repeated(stack.topic.mails[before:], stack.titles, now)
     print(f"- {len(stack.topic.mails)} emails, problems: {len(problems)}\n")
     for mail in (stack.topic.mails[0], stack.topic.mails[-1]):
         print("```\n" + mail["Subject"] + "\n\n" + mail["Message"].strip() + "\n```")
@@ -588,6 +608,41 @@ def lose(stack: Stack, source: str, stop: Callable[[], object], start: Callable[
     print(f"- over and mailed after {took:.0f} s", flush=True)
 
 
+def try_the_heartbeat(stack: Stack) -> list[str]:
+    """What is wrong with the heartbeat: its pace until now, its end without Prometheus, and its return, also after a restart of Grafana."""
+    problems, beats = [], stack.topic.beats
+    pauses = [later - earlier for earlier, later in zip(beats, beats[1:], strict=False)] or [float("inf")]
+    print(f"- {len(beats)} heartbeats until now, {min(pauses):.0f} to {max(pauses):.0f} s apart", flush=True)
+    if max(pauses) > 150:  # the alarm counts them in periods of 5 minutes: two in each
+        problems.append(f"the heartbeats came too rarely for the alarm that counts them: {max(pauses):.0f} s apart")
+
+    # Without Prometheus no rule gets an answer. db-down says so, and what can't work out alerts must not say that it can
+    before, stopped = len(stack.topic.mails), time.monotonic()
+    run("docker", "stop", "prometheus")
+    wait_for("db-down fires and is mailed without Prometheus", lambda: stack.mails(before)[0] == WITHOUT_THE_DATABASE, 180)
+    time.sleep(max(0.0, stopped + 170 - time.monotonic()))  # two or more beats would have come
+    last = max(beats[-1] - stopped, 0)
+    print(f"- without Prometheus: db-down was mailed, and the last heartbeat came after {last:.0f} s", flush=True)
+    if last > 75:
+        problems.append(f"the heartbeat went on for {last:.0f} s without Prometheus")
+    counted, started = len(beats), time.monotonic()
+    run("docker", "start", "prometheus")
+    wait_for("the heartbeat is back with Prometheus", lambda: len(beats) > counted, 180)
+    print(f"- back {beats[counted] - started:.0f} s after Prometheus' start", flush=True)
+    wait_for("db-down is over and mailed", lambda: not stack.firing() and "db-down" in stack.mails(before)[1], 180)
+
+    # As every evening and morning, and at every apply
+    mails = len(stack.topic.mails)
+    run("docker", "stop", "grafana")
+    counted, started = len(beats), time.monotonic()
+    run("docker", "start", "grafana")
+    wait_for("the heartbeat is back after Grafana's start", lambda: len(beats) > counted, 180)
+    print(f"- back {beats[counted] - started:.0f} s after Grafana's start", flush=True)
+    if len(stack.topic.mails) > mails:
+        problems.append(f"Grafana's start sent {len(stack.topic.mails) - mails} emails")
+    return problems
+
+
 def main() -> None:
     folder = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "alerts"  # noqa: S108
     folder.mkdir()
@@ -595,7 +650,7 @@ def main() -> None:
     try:
         scenario(stack)
     except BaseException:
-        print("states:", stack.states(), "\nemails:", json.dumps(stack.topic.mails, indent=1))
+        print("states:", stack.states(), "\nheartbeats:", len(stack.topic.beats), "\nemails:", json.dumps(stack.topic.mails, indent=1))
         raise
     finally:
         for app in stack.apps.values():

@@ -24,6 +24,7 @@
 #
 # Grafana also checks the alert rules (files/obs/alerting) and sends them to the alerts topic with this server's role.
 # The topic's address holds the account's number, so it is not in the files: scripts/alerts_topic.sh finds it out.
+# What Grafana can't report is that it has stopped itself. So it sends a heartbeat, and CloudWatch mails when that ends (below).
 # It also writes the alerts' states to Prometheus, whose rules (files/obs/alerting/banner.yaml) make the banner's level of them.
 #
 # The configuration files live in files/. Terraform puts them into two SSM documents, and an association runs each
@@ -48,6 +49,15 @@ locals {
   }
 
   prometheus_address = "${module.host.private_ip}:${var.prometheus_port}"
+
+  # The two topics Grafana sends to
+  topics = { for key, name in { alerts = var.alerts_topic_name, heartbeat = aws_sns_topic.heartbeat.name } :
+    key => "arn:aws:sns:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:${name}"
+  }
+
+  # The servers' working hours (module scheduler: 07:00-19:00 in Berlin) on CloudWatch's clock, which is UTC. Right in winter
+  # only: from the change to summer time on, both are one less
+  heartbeat_hours = { from = 6, until = 18 }
 
   obs_files = {
     "compose.yaml" = templatefile("${path.module}/files/obs/compose.yaml", merge(local.values, {
@@ -104,7 +114,7 @@ locals {
   }
 
   # Each server gets: its files (compressed), its preparation (the monitoring server: the database login and the
-  # address of the alerts topic), then install.sh, which starts the compose project
+  # addresses of its two topics), then install.sh, which starts the compose project
   documents = {
     obs = {
       project     = "datasite-obs"
@@ -113,7 +123,7 @@ locals {
       prepare = concat(
         [for name, value in local.login_settings : "${name}='${value}'"],
         split("\n", trimspace(file("${path.module}/scripts/database_login.sh"))),
-        ["ALERTS_TOPIC='${var.alerts_topic_name}'"],
+        ["ALERTS_TOPIC='${var.alerts_topic_name}'", "HEARTBEAT_TOPIC='${aws_sns_topic.heartbeat.name}'"],
         split("\n", trimspace(file("${path.module}/scripts/alerts_topic.sh"))),
       )
     }
@@ -274,7 +284,7 @@ resource "aws_iam_role_policy" "grafana_cloudwatch" {
   })
 }
 
-# ... and sends its alerts to the topic that 00-bootstrap makes (it mails them)
+# ... and sends its alerts to the topic that 00-bootstrap makes (it mails them), and its heartbeat to the one below
 resource "aws_iam_role_policy" "grafana_alerts" {
   name = "grafana-send-alerts"
   role = module.host.role_name
@@ -282,10 +292,10 @@ resource "aws_iam_role_policy" "grafana_alerts" {
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
-      Sid      = "SendToTheAlertsTopic"
+      Sid      = "SendAlertsAndTheHeartbeat"
       Effect   = "Allow"
       Action   = "sns:Publish"
-      Resource = "arn:aws:sns:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:${var.alerts_topic_name}"
+      Resource = [local.topics.alerts, local.topics.heartbeat]
     }]
   })
 }
@@ -362,6 +372,62 @@ resource "aws_ssm_association" "stack" {
   lifecycle {
     replace_triggered_by = [aws_ssm_document.stack[each.key].content]
   }
+}
+
+# --- Does the monitoring still work? ---------------------------------------------------------
+# One of Grafana's rules always fires (files/obs/alerting, folder "Heartbeat"). It sends about one message a minute, the same way
+# as the alerts, to a topic that nobody subscribes to. CloudWatch counts them. When they stop, no alert could be sent either: the
+# server is off, Grafana or Prometheus has stopped, or nothing gets out of the network.
+
+resource "aws_sns_topic" "heartbeat" {
+  name = "${var.name_prefix}-heartbeat"
+}
+
+resource "aws_cloudwatch_metric_alarm" "silent" {
+  alarm_name        = "${local.full_name}-silent"
+  alarm_description = "The monitoring server has sent no sign of life for 15 minutes, so Grafana's alerts about the database and the app would not reach you now. The alarms in CloudWatch still work. What to do: ${var.runbooks_url}/monitoring-silent.md"
+
+  # Three periods of 5 minutes in a row without a single message. A changed file restarts Grafana for about a minute
+  comparison_operator = "LessThanThreshold"
+  threshold           = 1
+  evaluation_periods  = 3
+  datapoints_to_alarm = 3
+
+  # Outside the working hours there is no value (see below): the alarm keeps its state, and mails nothing
+  treat_missing_data = "ignore"
+
+  metric_query {
+    id = "messages"
+
+    metric {
+      namespace   = "AWS/SNS"
+      metric_name = "NumberOfMessagesPublished"
+      dimensions  = { TopicName = aws_sns_topic.heartbeat.name }
+      period      = 300
+      stat        = "Sum"
+    }
+  }
+
+  # A topic that gets no message has no figures at all: they count as 0
+  metric_query {
+    id         = "filled"
+    expression = "FILL(messages, 0)"
+  }
+
+  # Only while the server should run (Monday is day 1). At any other time a division by 0, which is no value
+  metric_query {
+    id          = "heartbeats"
+    label       = "Heartbeats of the monitoring in 5 minutes"
+    expression  = "IF(DAY(filled) < 6 AND HOUR(filled) >= ${local.heartbeat_hours.from} AND HOUR(filled) < ${local.heartbeat_hours.until}, filled, filled / 0)"
+    return_data = true
+  }
+
+  actions_enabled = true
+  alarm_actions   = [local.topics.alerts]
+  ok_actions      = [local.topics.alerts]
+
+  # The association has waited until Grafana runs: the first figures arrive soon after the alarm is made
+  depends_on = [aws_ssm_association.stack]
 }
 
 # --- Load tests -----------------------------------------------------------------------------

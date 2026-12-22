@@ -454,7 +454,11 @@ def test_it_expects_every_alarm_that_terraform_makes():
     made = re.findall(r'^    "([a-z-]+)" = \{', text, re.MULTILINE) + re.findall(
         r'logins_failed = "\$\{local.full_name\}-([a-z-]+)"', text
     )
-    assert sorted(check.ALARMS) == sorted(f"{check.DATABASE}-{name}" for name in made)
+    monitoring = (ROOT / "terraform/modules/observability/main.tf").read_text(encoding="utf-8")
+    assert 'full_name = "${var.name_prefix}-obs"' in monitoring
+    silent = re.findall(r'alarm_name\s*= "\$\{local.full_name\}-([a-z-]+)"', monitoring)
+    assert sorted(check.ALARMS) == sorted([f"{check.DATABASE}-{name}" for name in made] + [f"{check.PROJECT}-obs-{name}" for name in silent])
+    assert len(check.ALARMS) == 5
 
 
 def test_it_looks_for_the_size_snapshot_that_30_app_schedules_before_the_evening_stop():
