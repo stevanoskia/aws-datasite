@@ -28,6 +28,7 @@ def run(text: str | bytes, redact: str = "", forbid: str = "") -> tuple[str, int
         OTHER_ACCOUNT,
         f"arn:aws:iam::{OTHER_ACCOUNT}:role/x",
         f"role-{OTHER_ACCOUNT}",
+        f"pushing layer d30fc9cc4de1 to {OTHER_ACCOUNT}.dkr.ecr",
         "AKIA" + "ABCDEFGHIJKLMNOP",
         "ASIA" + "ABCDEFGHIJKLMNOP",
         "-----BEGIN RSA " + "PRIVATE KEY-----",
@@ -60,6 +61,7 @@ Service = "rds.amazonaws.com", "com.amazonaws.eu-north-1.s3"
 id=terraform-20261125103807393000000001 sha256:1234567890123456789012ab
 blob.core.windows.net/actions-results/c8b25e1f-6b59-8de6-8565-123456789012/artifact
 user15{AT}example.org 123456-name{AT}users.noreply.github.com
+#13 pushing layer 123456789012 18.19MB / 350.32MB 4.9s
 50 ── 100%
 """.replace("{AT}", "@")
 
