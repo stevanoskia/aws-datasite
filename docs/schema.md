@@ -115,6 +115,8 @@ erDiagram
 | `orders_status_created_at_id_idx` on `orders (status, created_at, id) where status <> 'delivered'` ([0010](../db/migrations/0010_orders_by_status_index.sql)) | The oldest orders of a status: open, cancelled or returned ones | 51,796 (the whole table) → 6 to 20 | 5 MB |
 | `events_created_at_idx`, BRIN on `events (created_at)`, 128 pages per range, `autosummarize` ([0011](../db/migrations/0011_events_created_at_index.sql)) | The event counts of a time window, a week for the report | 188,507 (the whole table) → 2,640 | 72 kB |
 | `orders_created_at_idx`, BRIN on `orders (created_at)`, 128 pages per range, `autosummarize` ([0012](../db/migrations/0012_orders_created_at_index.sql)) | The top products of a period, together with a statement that reads only the period's order lines | 180,397 (all orders and all order lines) → 28,904 on average, half of the calls for a quarter | 32 kB |
+| `reviews_product_id_created_at_idx` on `reviews (product_id, created_at)` ([0017](../db/migrations/0017_product_reviews_index.sql)) | The 10 newest reviews of a product, shown with the product | 18,536 (the whole table) → 12 on average | 30 MB |
+| `customers_lower_email_idx`, unique, on `customers (lower(email))` ([0018](../db/migrations/0018_customer_email_index.sql)) | A customer by email address, however it is written; no second account with the same address | 5,561 (the whole table) → 4 | 19 MB |
 
 **Order history:** under load a call reads 14.5 pages on average. Why this index, and the three others that were tried:
 [INV-01](investigations/01-order-history.md).
@@ -139,6 +141,15 @@ lie together in the table. A B-tree on the time would take 107 MB and get slower
 rows move to the end of the table. The application never prepares this statement: one plan for all periods would look up the lines of every
 order one by one, about a million pages for a month. A week now takes 0.7 s instead of 10 s; a quarter is
 still slow, 15 s instead of 27 s: [INV-05](investigations/05-top-products.md).
+
+**A product's newest reviews:** the time belongs to the index because of the popular products. One of them has 21,000 reviews, and an index on
+the product alone would read all of them to find the newest 10. The review's own number, which decides between two reviews of the same moment,
+is left out: it would save less than one page per call and take 9 MB more. An index that also holds the texts is not possible: PostgreSQL
+refuses entries of more than 2,704 bytes, and a review may have 5,000 characters.
+
+**A customer by email:** the index holds the address in small letters, because the application compares it that way; an index on the address
+as it is stored is not used. It is unique, so nobody can have a second account whose address differs only in capitals. A hash index would
+read two pages less, but can't enforce that.
 
 **No primary key on `events`** ([0015](../db/migrations/0015_events_without_key.sql)): no statement looks an event up by its number and no
 table points to it, but its key took 321 MB, and every new event had to be written into it: one of 3 pages and a third of the WAL. The
@@ -224,8 +235,8 @@ because it has two columns. The index of `events` was its primary key, which a l
 The load took 31 minutes in two runs and used almost all CPU credits of the instance (20 before, less than 1 after).
 
 ## Limits
-- **`email` and `sku` are not unique in the database.** A unique constraint would add an index. The generator creates no duplicates, but the
-  application could.
+- **`sku` is not unique in the database.** A unique constraint would add an index. The generator creates no duplicates, and the application
+  adds no products.
 - **Nothing refuses an event number that is used twice.** The database numbers the events itself, so it takes a number set by hand, or a
   sequence set back. The generator never sets it back.
 - **Most foreign keys have no index on the referencing side** (`orders.customer_id` has one): deleting a customer or a product still
@@ -245,4 +256,4 @@ The load took 31 minutes in two runs and used almost all CPU credits of the inst
 
 ## Outcome and further improvements
 The schema and the data are in place, and the baseline gives every later index and growth figure something to compare with.
-Recommended improvements: partition `events` by month, add a unique index on `lower(email)`, and refresh the materialized views on a schedule.
+Recommended improvements: partition `events` by month, and refresh the materialized views on a schedule.

@@ -15,6 +15,8 @@ M13 = "migrations/0013_size_history_since.sql"
 M14 = "migrations/0014_monitor_connection_limit.sql"
 M15 = "migrations/0015_events_without_key.sql"
 M16 = "migrations/0016_orders_autovacuum.sql"
+M17 = "migrations/0017_product_reviews_index.sql"
+M18 = "migrations/0018_customer_email_index.sql"
 F = "seed/functions.sql"
 MISTAKES = [
     (T, "orders without foreign key", "bigint not null references shop.customers (id),\n  status", "bigint not null,\n  status"),
@@ -55,6 +57,12 @@ MISTAKES = [
     (M15, "events without a number from the database", "drop constraint events_pkey;", "drop constraint events_pkey, alter column id drop identity;"),
     (M16, "a share of the orders on top of the limit", "autovacuum_vacuum_scale_factor = 0, ", ""),
     (M16, "a limit that a day of traffic never reaches", "autovacuum_vacuum_threshold = 2000", "autovacuum_vacuum_threshold = 20000"),
+    (M17, "reviews indexed without their time", "on shop.reviews (product_id, created_at);", "on shop.reviews (product_id);"),
+    (M17, "long reviews refused by the index", "on shop.reviews (product_id, created_at);", "on shop.reviews (product_id, created_at) include (body);"),
+    (M17, "reviews index can't be built again after a failure", "drop index concurrently if exists shop.reviews_product_id_created_at_idx;", "select 1;"),
+    (M18, "a second account with the same address", "create unique index", "create index"),
+    (M18, "email indexed as it is written", "(lower(email));", "(email);"),
+    (M18, "email index can't be built again after a failure", "drop index concurrently if exists shop.customers_lower_email_idx;", "select 1;"),
     (L, "app login may create roles", "login connection", "login createrole connection"),
     (L, "app login without connection limit", " connection limit 60", ""),
     (L, "app login without rights", "grant app_rw to shop_app;", ""),

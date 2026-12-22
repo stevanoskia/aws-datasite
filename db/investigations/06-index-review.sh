@@ -38,6 +38,8 @@ echo "== schema and data ($size)"
 bash migrate.sh > /dev/null
 # The events had their key when this was measured; the migration this review led to removed it
 q -c "alter table shop.events add constraint events_pkey primary key (id)" > /dev/null
+# Two indexes came after it
+q -c "drop index if exists shop.reviews_product_id_created_at_idx, shop.customers_lower_email_idx" > /dev/null
 q -c "create schema review" -c "create extension if not exists pgstattuple" \
   -c "create table review.later as
       select i.indexrelid::regclass::text as name, pg_get_indexdef(i.indexrelid) as definition

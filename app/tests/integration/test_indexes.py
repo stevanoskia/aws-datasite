@@ -13,6 +13,8 @@ STATEMENTS = [
     (sql.SET_PAYMENT_STATUS, {"order_id": 1, "status": "captured"}, "payments_order_id_idx"),
     (sql.ORDERS_BY_STATUS, {"status": "pending", "limit": 20}, "orders_status_created_at_id_idx"),
     (sql.EVENT_COUNTS, {"start": "2026-10-25", "end": "2026-11-01"}, "events_created_at_idx"),
+    (sql.PRODUCT_REVIEWS, {"product_id": 1, "limit": 10}, "reviews_product_id_created_at_idx"),
+    (sql.CUSTOMERS_BY_EMAIL, {"email": "User1@example.com"}, "customers_lower_email_idx"),
 ]
 
 
@@ -28,6 +30,15 @@ def plan_of(admin, query, values) -> str:
 def test_the_statement_uses_its_index(admin, query, values, index):
     plan = plan_of(admin, query, values)
     assert index in plan and "Seq Scan" not in plan, plan
+
+
+def test_the_newest_reviews_are_the_last_ones_in_the_index(admin):
+    """Otherwise all reviews of a product are read and sorted to show 10 of them: 21,000 for the most popular one."""
+    with admin.transaction():
+        # A product here has only a few reviews: sorting them would be just as cheap
+        admin.execute("set local enable_sort = off")
+        plan = plan_of(admin, sql.PRODUCT_REVIEWS, {"product_id": 1, "limit": 10})
+    assert "Presorted Key: created_at" in plan and "reviews_product_id_created_at_idx" in plan, plan
 
 
 def test_the_top_products_read_only_the_order_lines_of_the_period(admin):

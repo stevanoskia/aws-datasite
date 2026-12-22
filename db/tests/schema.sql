@@ -35,6 +35,10 @@ select pg_temp.expect_error($$insert into shop.orders (customer_id, status, tota
 select pg_temp.expect_error($$insert into shop.order_items values (1, 9, 1, 0, 1)$$, '23514', 'no order line with quantity 0');
 select pg_temp.expect_error($$update shop.inventory set quantity = quantity - 1 where product_id = 2$$, '23514', 'stock never below zero');
 select pg_temp.expect_error($$insert into shop.reviews (product_id, customer_id, rating, title) values (1, 1, 6, 'x')$$, '23514', 'no rating above 5');
+select pg_temp.expect_error($$insert into shop.customers (email, full_name, country) values ('A@Example.com', 'Ann', 'DE')$$, '23505', 'no second account with the same address in other capitals');
+-- the longest review the app accepts, with letters that don't compress: no index may refuse it
+insert into shop.reviews (product_id, customer_id, rating, title, body)
+select 2, 1, 5, repeat('t', 200), left(string_agg(md5(n::text), ''), 5000) from generate_series(1, 200) n;
 
 -- the views: two items and two captured payments must not multiply each other
 select pg_temp.expect((select (line_count, item_count, paid) = (2, 3, 45.50) from shop.v_order_summary where order_id = 1), 'order 1: 2 lines, 3 items, 45.50 paid');
@@ -48,11 +52,13 @@ select pg_temp.expect((select (review_count, average_rating) = (2, 3.50) from sh
 -- besides the keys, exactly the indexes that a measurement justified, each of them complete (a failed build is "invalid")
 select pg_temp.expect((
   select array_agg(pg_get_indexdef(i.indexrelid) order by i.indexrelid::regclass::text) = array[
+    'CREATE UNIQUE INDEX customers_lower_email_idx ON shop.customers USING btree (lower(email))',
     'CREATE INDEX events_created_at_idx ON shop.events USING brin (created_at) WITH (pages_per_range=''128'', autosummarize=''on'')',
     'CREATE INDEX orders_created_at_idx ON shop.orders USING brin (created_at) WITH (pages_per_range=''128'', autosummarize=''on'')',
     'CREATE INDEX orders_customer_id_created_at_idx ON shop.orders USING btree (customer_id, created_at)',
     'CREATE INDEX orders_status_created_at_id_idx ON shop.orders USING btree (status, created_at, id) WHERE (status <> ''delivered''::text)',
-    'CREATE INDEX payments_order_id_idx ON shop.payments USING btree (order_id)'
+    'CREATE INDEX payments_order_id_idx ON shop.payments USING btree (order_id)',
+    'CREATE INDEX reviews_product_id_created_at_idx ON shop.reviews USING btree (product_id, created_at)'
   ] and bool_and(i.indisvalid)
   from pg_index i
   join pg_class t on t.oid = i.indrelid
