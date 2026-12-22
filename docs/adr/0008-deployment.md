@@ -19,6 +19,7 @@ push to main ─► test ─► build (ARM) ─► new migrations? ──no─�
 |---|---|---|
 | Images | One Dockerfile, two targets: the app (Python, 58 MB) and the migrations (`psql`, 155 MB). Base images pinned by digest, the database's certificate authorities by checksum | [`app/Dockerfile`](../../app/Dockerfile) |
 | Registry | ECR, tags can't be replaced, scanned on push, newest 20 images kept | [`modules/app-deploy`](../../terraform/modules/app-deploy/main.tf) |
+| Known vulnerabilities | The registry compares the system packages of an image with the public list of vulnerabilities once, right after the push. The morning check shows the critical and high ones of the running version every day. It asks for action only when Docker Hub has a newer build of a base image, and prints that build: [renewing it](../deployment.md#renewing-the-base-images) is an ordinary push | [`morning_check.py`](../../scripts/morning_check.py) |
 | Server scripts | Two SSM documents: `datasite-deploy` and `datasite-migrate`. Their only input is a commit, accepted only as 40 hexadecimal characters | [`deploy.sh`](../../terraform/modules/app-deploy/scripts/deploy.sh), [`migrate.sh`](../../terraform/modules/app-deploy/scripts/migrate.sh) |
 | Deploy | Pull, check that the database has every migration of the version, stop the running version gracefully (up to 15 s to finish its requests and close its database connections), start, check health and a real query, else start the previous version again | `deploy.sh` |
 | Migrations | Only when a push changes `db/migrations` (or by hand): approval, database snapshot, then `migrate.sh` as `shop_migrate`, while the background traffic pauses. One transaction per file, except for files marked `-- no transaction` (index builds) | [`app.yml`](../../.github/workflows/app.yml), [`db/migrate.sh`](../../db/migrate.sh) |
@@ -44,6 +45,10 @@ container can't reach that role: the metadata service answers only one network h
 | Migrations without an approval | Table changes would reach the database without a human look |
 | Index builds in a transaction like every other change | A plain `create index` stops every write to the table until it is done: 45 s for `orders` |
 | Index builds by hand, outside the migrations | The database would differ from what Git describes and the tests check |
+| The paid image scan (Amazon Inspector) | It repeats its scans and covers the Python libraries too, but bills every new image: about $0.18 per version, for two images. GitHub already watches the libraries |
+| Asking for action at every critical vulnerability | It would do so every day although often no fixed package exists yet, and the registry doesn't say which ones have one |
+| Updating the packages in the Dockerfile (`apt-get upgrade`) | The same file would no longer always build the same image |
+| Letting Dependabot renew the base images | It works through branches and pull requests; this project has only `main` |
 
 ## Consequences
 - **Short downtime:** the old container is stopped before the new one starts, so a deploy takes the app away for a few seconds, longer
@@ -60,8 +65,14 @@ container can't reach that role: the metadata service answers only one network h
 - **The server must be running:** a deploy outside the server's hours is refused at once.
 - **Any built version can be deployed** by the deploy user, older ones included. That is how a rollback works.
 - **The registry login** is stored on the server for 12 hours in root's home folder, unencrypted (Docker's default).
-- **Known vulnerabilities in the base image:** the registry's scan reports high findings in Debian's `openssl`, for which no fixed package
-  existed when this was built. The database driver brings its own TLS library.
+- **Some known vulnerabilities stay open** until Debian has a fixed package. After the renewal of 22 December these are 2 critical and 5 high
+  ones in the app's image (`perl`, `util-linux`), and 2 critical and 13 high ones in the migration image (also `libxml2`, `gnupg2`,
+  `cyrus-sasl2`). Debian's security tracker lists all of them as open, 11 of the 15 as minor; both critical ones are in `perl`.
+  The app starts none of these programs, and its container has a read-only file system, no privileges and no way in from the internet.
+  The migration image runs only for a migration and for the daily size snapshot, with the project's own files.
+- **A scan result is as old as the push.** A vulnerability that becomes known later is counted with the next version. A newer base image
+  is reported in any case.
+- **Not scanned** are the images of Prometheus, Grafana, Alloy, k6 and the exporter, which the servers pull directly from Docker Hub.
 - **The deploy key is long-lived,** like the other CI keys (ADR-0001), and is rotated the same way.
 - **Cost:** ECR storage for about 20 images, a few cents per month; SSM Run Command is free.
 
@@ -81,6 +92,9 @@ container can't reach that role: the metadata service answers only one network h
 | Graceful stop on the server (the same version deployed again) | The old version finished in 0.1 s; the database logged its two connections as normal disconnections, without "Connection reset by peer" (2 at the deploy before, which removed the container at once); the app was away 2.4 s |
 | Migration without a transaction on the real database (an index on 5 million orders) | Done in 22 s; the background traffic paused and came back; no request failed, no error in the database log; the deploy followed by itself |
 | A second one (an index on 5 million payments) | Built in 19.7 s; no request failed, no error in the database log |
+| The morning check while a version with old base images ran | FINDING, with the two builds to take. After their deployment: a note with the numbers that are left, and "the base images are the newest" |
+| Renewed base images (builds of 24 November replaced by those of 19 December) | App: from 2 critical and 17 high ones to 2 and 5. Migrations: from 2 and 25 to 2 and 13. The tests passed on the new builds without a change; the images are as large as before |
+| Deliberate mistakes in the check of the images and in the pinned builds (a failed scan counts as clean, the migration image forgotten, one workflow keeps the old build, ...) | 26 of 26 caught. The first try missed one: a test that didn't prove where the Dockerfile is read from |
 | A commit that was never built; shell code as input | Both refused before anything reached the server |
 | All public pipeline logs (43 runs) | No account ID, address, key or password |
 

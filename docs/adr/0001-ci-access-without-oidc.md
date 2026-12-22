@@ -57,8 +57,8 @@ boundary, because it has to open sessions (ADR-0003).
 - `GITHUB_TOKEN` is read-only by default, and the account ID is masked in logs.
 
 **Public logs.** Anyone signed in to GitHub can read the logs of a public repository, for 90 days. GitHub masks a secret only as a whole and
-exactly as stored, so it misses parts of a secret (one address of a list) and values that are no secret (a database address). So Terraform's
-output goes through a [filter](../../scripts/safe_log.py) before it is printed:
+exactly as stored, so it misses parts of a secret (one address of a list) and values that are no secret (a database address). So the output
+of Terraform and of the image build goes through a [filter](../../scripts/safe_log.py) before it is printed:
 
 | Kind of value | Example | Treatment |
 |---|---|---|
@@ -66,9 +66,10 @@ output goes through a [filter](../../scripts/safe_log.py) before it is printed:
 | Known, must never appear | Allowed office addresses, each one also as a GitHub mask | Line hidden |
 | Unknown, but recognisable by its shape | Other account IDs, AWS and GitHub keys, private keys, emails, public IP addresses, database addresses | Line hidden |
 
-A hidden line makes `plan` fail, before anything can be applied. An `apply` is finished first and then marked as failed: stopping it halfway
-would leave resources half built. The values come from the run itself ([`ci_private_values.sh`](../../scripts/ci_private_values.sh)) and stay inside
-the step, because GitHub prints a step's environment at its start. Outputs that name internal resources are marked `sensitive`.
+A hidden line makes `plan` and the image build fail, before anything can be applied or deployed. An `apply` is finished first and then
+marked as failed: stopping it halfway would leave resources half built. The values come from the run itself
+([`ci_private_values.sh`](../../scripts/ci_private_values.sh)) and stay inside the step, because GitHub prints a step's environment at its
+start. Outputs that name internal resources are marked `sensitive`.
 A [scan of the finished logs](../../scripts/scan_run_logs.py) reports what the filter missed.
 
 Code: [`terraform/modules/ci-access`](../../terraform/modules/ci-access/main.tf), used by [`terraform/live/00-bootstrap`](../../terraform/live/00-bootstrap/main.tf).
@@ -99,6 +100,7 @@ Code: [`terraform/modules/ci-access`](../../terraform/modules/ci-access/main.tf)
 - **Cost:** IAM is free.
 - **The log filter only knows what it is told or what it can recognise.** A secret without a typical shape, or a value that is encoded or split
   over two lines, would pass. The protection is therefore that the pipeline never holds the database passwords at all.
+- **The filter can also stop a run for nothing,** when something harmless has the shape of a private value. Its rule then needs an exception.
 
 ## Validation
 Applied on 2026-11-20 (`00-bootstrap`, 23 resources). Read-only checks afterwards: both roles exist with 1-hour sessions, the boundary policy
@@ -143,6 +145,7 @@ Log filter, 2026-11-26:
 | Deliberate mistakes in the filter, the workflow and the value script | 37 of 37 caught (35 in the first round: two tests were too weak) |
 | Today's real plans of all stacks through the filter | Every account ID replaced, no line hidden by mistake |
 | Scan of all 22 earlier runs (19,021 lines) | No account ID, address, bucket, email, key or token; the database address in 2 apply logs from before the filter |
+| First false alarm, 2026-12-22 | Docker names a layer by the first 12 characters of its checksum. In one layer of a new base image these are digits only, like an account number: 4 lines hidden, the build failed, nothing was deployed. A layer's name now passes; the rest of its line is still checked. The new test failed on the old rule, and a filter that lets the whole line through is caught |
 
 Ways around the apply role's limits, closed 2026-12-07. Found by reading the code, then confirmed with the simulator: the apply role
 could assume a role it had created under the boundary, which allowed sessions and the state bucket; it could change the operator

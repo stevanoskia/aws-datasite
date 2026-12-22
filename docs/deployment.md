@@ -72,6 +72,17 @@ gh workflow run deploy.yml -f tag=<commit>
 ```
 Only commits that the app workflow has built can be deployed. The newest 20 images are kept.
 
+### Renewing the base images
+Both images start from a public one, `python` and `postgres`, pinned to one build. When Docker Hub has a newer build, the
+[morning check](../scripts/morning_check.py) says `FINDING  Image scan` and prints it, for example `python:3.14-slim@sha256:…`.
+
+1. Put the new digest into [`app/Dockerfile`](../app/Dockerfile). The one of `postgres` also stands in the four workflows that test against
+   PostgreSQL; a test fails if a place is forgotten.
+2. Push. The images are tested, built, scanned and deployed like any change.
+3. Run the morning check again. It shows what is left: a note as long as no fixed package exists.
+
+The version `postgres:18.7` is the database's and changes only together with it.
+
 ### Seeing what the server printed
 The pipeline log shows only the SSM command ID. The full output is in AWS Systems Manager → Run Command → Command history, or:
 ```
@@ -130,6 +141,12 @@ come back, such as a deleted database, need their snapshot (the database has del
 
 **A stuck lock** (a run was cancelled during an apply): delete `<stack>/terraform.tfstate.tflock` in the state bucket, only after checking
 that no run is active.
+
+## A run that stops because of hidden lines
+`line(s) were hidden because they looked private` at the end of a build or a plan: the [filter](../scripts/safe_log.py) for the public logs
+found something with the shape of a private value ([ADR-0001](adr/0001-ci-access-without-oidc.md)). Nothing was applied or deployed. The lines
+around it show what was printed at that moment. If the value is private, stop it from being printed. If it is harmless, give the rule an
+exception together with a test, and push.
 
 ## Keys and secrets
 
