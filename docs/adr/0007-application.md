@@ -183,6 +183,8 @@ sets no other pool size, and Grafana's connections and the exporter's fit into t
 - **A report can be 5 minutes old:** an order placed or returned meanwhile is missing. `Age` says how old the answer is.
 - **The first request still waits for the whole calculation:** after a deploy, after the start in the morning and whenever 5 minutes are over. If it is
   cancelled after 30 s, nothing is kept.
+- **One calculation alone can still slow down the whole shop** for some seconds, when its data has to come from the disk (see Validation). Keeping the
+  answers makes that rarer; only a cheaper calculation would end it.
 - **Several processes would each keep their own answers,** and calculate each report once per process.
 - **A load test of one of these reports now measures mostly kept answers.** To repeat the measurements of [INV-04](../investigations/04-event-counts.md) or
   [INV-05](../investigations/05-top-products.md), `REPORT_KEEP_SECONDS` has to be 0.
@@ -212,7 +214,7 @@ sets no other pool size, and Grafana's connections and the exporter's fit into t
 | 14 page tests with a stand-in database: empty boxes, filters kept on every page, a next link only when rows follow, wrong addresses | Pass; 10 of 10 deliberate mistakes caught |
 | 74 tests on PostgreSQL 18 with the real migrations and generated data, logged in as `shop_app`, the pages included | Pass |
 | Kept reports, 16 tests with a clock moved by the test, calculations that end when the test says so, and a stand-in database behind the API: kept for its time and not longer, every value belongs to the question, eight equal requests at once are one calculation, the two reports don't block each other, refused after the wait, a failure not kept, the oldest goes first, daily sales not kept | Pass; 22 of 22 deliberate mistakes caught, each planted alone in a copy. The first try caught 21: a wait of 15 s instead of 0.2 s was not noticed, so the test now has a time limit |
-| In the account, both reports asked twice for the same week, soon after the deploy | Top products 9.8 s, then 0.07 s; event counts 1.0 s, then 0.07 s, through the tunnel. The second answers were the same, byte for byte, with 0 statements |
+| In the account, both reports asked twice for the same week, soon after the deploy | Top products 9.8 s, then 0.07 s; event counts 1.0 s, then 0.07 s, through the tunnel. The second answers were the same, byte for byte, with 0 statements. **The first calculation of the top products disturbed the shop:** 4 other requests failed within a second (`pool_exhausted`, `database_unreachable`), because no new connection could be opened for 5 s; a product search needed 4.5 s before it began, and the database's swap grew from 37 to 75 MB in two minutes |
 | 12 parallel orders for the last 5 items | 5 sold, 7 refused, stock 0 |
 | 80 parallel orders with the same products in opposite order | All succeed, no deadlock |
 | 6 parallel cancellations of one order | One succeeds, stock given back once |
