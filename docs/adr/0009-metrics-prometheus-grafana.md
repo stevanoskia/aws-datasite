@@ -314,6 +314,11 @@ Code: [`modules/observability`](../../terraform/modules/observability/main.tf), 
 - The settings against the agent's own schema and source (version of the main branch), the search expressions against CloudWatch with a
   read-only login on RDS metrics of the same form: calculated and labelled as intended.
 - The right in the IAM simulator with the permissions boundary, for both roles: this namespace allowed, another one denied.
+- On the servers, after the apply: both installations succeeded within the apply, with the agent running 20 seconds after its start. All 10
+  metrics arrived under the names and dimensions the dashboard asks for, and its search expressions returned a value for every one of the
+  first 27 minutes. Monitoring server: processor 1 to 2 % busy after the containers' start, 41 % of the memory and 25 % of the disk in
+  use. NAT server: below 1 %, 27 % and 27 %. The heartbeat went on every minute, the app answered without an error, the NAT server was
+  not replaced, and the next plan showed no changes.
 - First apply: 16 of 17 created. The monitoring server's association succeeded after 2.5 minutes. The app server's association
   failed within a second with AccessDenied, before anything reached the server (the agent log has no trace of it, and the
   command was sent by the SSM service like the successful one). Started once more by hand with `start-associations-once`,

@@ -195,12 +195,18 @@ Code: the rule, its topic and the alarm are in the module [`observability`](../.
   Each alarm recovered once; none flapped.
 - The processor alarm's rule replayed over 24 November to 24 December (3,178 values): median 5 %, highest 55.8 % (the data load). No alarm with any
   limit from 50 to 80 %, one with 40 %. 7 deliberate mistakes in it, all caught.
+- In the account, the processor alarm caused on purpose: two sessions ran an empty loop, and the processors were 99 % busy. The alarm fired
+  11 min 27 s after the start, on two values of 88 and 99 %. The load ended 16 s later, and the alarm was over 3 min 44 s after that, on a value
+  of 67 %; the topic delivered both emails. Meanwhile the shop answered 1,220 requests without an error, with a median of 19 ms (4 ms
+  before) and 222 ms for the slowest. No other alert fired. The test used up the 18 CPU credits that were left and borrowed about 3 more, of which
+  none had been charged when it ended.
 - The rule's pattern checked by EventBridge itself (`aws events test-event-pattern`): it matches the event and the test source, and not the
   daily stop and start, MySQL's version of the event (0403) or another database.
 - In the account, after the apply: the three alarms read real values (burst credit 99 %, reads 0.7 to 1.0 ms, 12.7 GB free). Each was set to
   ALARM by hand and went back to OK on its own values after 9 to 72 seconds; a test event went through the rule, its role and the topic.
   Every email arrived, 7 of 7; the topic reports no failed delivery, the rule no failed call.
-- The real limits were not crossed on purpose: that would mean driving the database close to a crash. The replay stands for them.
+- The real limits of the disk's three alarms (burst credit, reads, storage) were not crossed on purpose: that would mean driving the database
+  close to a crash. The replay stands for them.
 - The refused logins' pattern tried by CloudWatch itself (`aws logs test-metric-filter`) on one line of each kind: it counts a wrong
   password, an unknown login and a connection without TLS, and not the `DETAIL` line, a client port 28000 or a statement's text.
   Replayed over the log since 1 December: 7 refused logins, at most 4 within 5 minutes, so no alarm.

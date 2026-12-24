@@ -46,3 +46,4 @@ credits. With no credits left it goes on at full speed, and the extra time is ch
 | Date | How it was triggered | Fired after | Recovered after | Notes |
 |---|---|---|---|---|
 | 2026-12-24 | The rule replayed over the metric's history | no alarm | | One month, load tests and the data load included |
+| 2026-12-24 | On the database: two sessions in an empty loop for 11 min 43 s, processors 99 % busy | 11 min 27 s after the start | 3 min 44 s after the end | One email when it fired, one when it was over. No request of the shop failed; its median answer took 19 ms instead of 4 |
