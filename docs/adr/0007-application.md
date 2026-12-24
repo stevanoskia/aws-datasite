@@ -16,6 +16,7 @@ database, behave correctly under parallel requests, and run on a small server.
 | Transactions | Reads run without one; writes use one explicitly | Fewer round trips; a failed order leaves nothing behind |
 | Locks | Stock is changed in product order; an order's status is changed under a row lock | No deadlocks between orders, nothing sold or given back twice |
 | Limits | Statement timeout 30 s, wait for a connection 5 s (none while the database is away), page size at most 100 | One slow statement can't block everything |
+| Expensive reports | An answer is used again for 5 minutes; each report is calculated only once at a time (see Kept reports) | The same periods are asked for again and again, and each calculation holds a connection for seconds |
 | Encryption | `sslmode=verify-full` by default | The server's identity is checked, not only the encryption |
 | Password | Read from a file for every new connection | A changed password needs no restart |
 
@@ -64,9 +65,9 @@ page, so that reloading can't place it twice.
 
 | Where | What |
 |---|---|
-| Metrics | Requests and durations per route and status, duration and errors per statement, waiting time for a connection, state of the pool, error answers by kind and route (`shop_errors_total`), failed attempts to open a connection by kind (`shop_db_connect_failures_total`), whether the last attempt worked (`shop_database_up`) |
+| Metrics | Requests and durations per route and status, duration and errors per statement, waiting time for a connection, state of the pool, error answers by kind and route (`shop_errors_total`), failed attempts to open a connection by kind (`shop_db_connect_failures_total`), whether the last attempt worked (`shop_database_up`), answers of the kept reports by source: kept, calculated, busy (`shop_report_answers_total`) |
 | Log | One JSON line per request: request ID, route, status, duration, number of statements, time in the database, and the error's kind if it failed. A warning per failed request and per failed attempt to connect, with kind, class and SQLSTATE |
-| Response | `X-Request-ID` and `Server-Timing` (time and number of statements); an error answer also names its kind and the request ID |
+| Response | `X-Request-ID` and `Server-Timing` (time and number of statements); an error answer also names its kind and the request ID. A kept report carries its age in seconds (`Age`) |
 
 Routes are recorded as patterns (`/orders/{order_id}`), never as addresses: each order would otherwise be its own time series. Addresses, query
 strings and messages of database errors are not logged, because they can contain personal data or the server's address. The connection pool's
@@ -90,6 +91,7 @@ read, because the server sends no SQLSTATE before the login.
 | `transaction_conflict` | 503, retry after 1 s | Deadlock or serialization failure (40P01, 40001) |
 | `database_resources` | 503, retry after 5 s | Disk full, out of memory, a configuration limit (53xxx) |
 | `statement_timeout` | 504 | A statement ran longer than 30 s (57014) |
+| `report_busy` | 503, retry after 5 s | The same report was being calculated for other requests for more than 10 s |
 | `unknown_reference`, `conflict`, `invalid_value` | 404, 409, 422 | A foreign key, another constraint, a value the database refuses (23503, 23xxx, 22xxx) |
 | `query_failed` | 500 | The statement doesn't fit the schema (42xxx), such as a column a migration hasn't added |
 | `database_error`, `internal_error` | 500 | Any other database error; an error in the app |
@@ -114,6 +116,24 @@ trying in the background ([`database.py`](../../app/shop/database.py)):
 The pages answer a database failure with an HTML page that names the cause and the request ID, not with JSON. A page that was only read
 loads itself again after `Retry-After`; after a sent order form the page points to the order history instead, because the form is never
 sent again by itself.
+
+## Kept reports
+
+`GET /reports/top-products` and `GET /reports/events` read up to 0.4 GB. In a load test with the whole read-heavy traffic they took about 62 % of the
+database's time with 5 % of the requests, for four different questions in all ([INV-08](../investigations/08-lookups.md)). Their answers are therefore
+kept in the app's memory ([`reports.py`](../../app/shop/reports.py)):
+
+| Rule | Value | Reason |
+|---|---|---|
+| An answer is used again | For 5 minutes, counted from the start of its calculation | Calculating the three usual periods of the top products takes about 20 s alone: every 5 minutes that is 7 % of one connection's time, every minute it would be 33 % |
+| The same question | Report, start, end and number of products | Any other value may give another answer |
+| At the same time | One calculation per report | The two reports hold at most 2 of the 4 connections; who asks the same question meanwhile gets the result of the first |
+| Who waits | At most 10 s, without a connection, then `report_busy` | A waiting request holds one of the web server's 40 threads |
+| A failure | Is not kept | The next request tries again |
+| Memory | At most 100 answers of at most 100 rows, the oldest goes first | A caller may ask for any period |
+
+`REPORT_KEEP_SECONDS` sets the time; with 0 nothing is kept, and there is still only one calculation at a time. Daily sales are not kept: they
+come from a materialized view and take about 4 ms.
 
 ## Connection budget
 
@@ -151,12 +171,21 @@ sets no other pool size, and Grafana's connections and the exporter's fit into t
 | Asynchronous code | More parallel requests than a database with memory for a few heavy statements can serve; harder to debug |
 | Node.js, Go or Java | Also suitable; Python has the most direct control over prepared statements with psycopg 3 |
 | A connection per request | Connecting takes longer than most statements |
+| Reports: Redis, or a proxy that keeps answers | Another service to run and to pay for. The app is one process, so its own memory does the same |
+| Reports: sums per day and product, stored in the database | Makes the quarter itself fast, but probably needs a large table, and each refresh reads all order lines. The next step if keeping the answers is not enough |
+| Reports: only one at a time, nothing kept | Protects the other requests, but the report stays slow for everyone who asks |
 | Connection as a FastAPI dependency | Dependencies run even for invalid requests, which then use up the pool |
 
 ## Consequences
 - **No login:** the application has no users of its own. It is reachable only through the private access path (ADR-0003).
 - **One process:** it uses about one CPU core, which is enough while the database is the bottleneck.
 - **Slow at first:** with primary keys only, several endpoints read whole tables. That is the starting point of the investigations.
+- **A report can be 5 minutes old:** an order placed or returned meanwhile is missing. `Age` says how old the answer is.
+- **The first request still waits for the whole calculation:** after a deploy, after the start in the morning and whenever 5 minutes are over. If it is
+  cancelled after 30 s, nothing is kept.
+- **Several processes would each keep their own answers,** and calculate each report once per process.
+- **A load test of one of these reports now measures mostly kept answers.** To repeat the measurements of [INV-04](../investigations/04-event-counts.md) or
+  [INV-05](../investigations/05-top-products.md), `REPORT_KEEP_SECONDS` has to be 0.
 - **Deep pages are slow:** pages by offset read and throw away all rows before them.
 - **Parameter types:** psycopg sends small and large numbers as different types, so one statement can have up to three prepared versions.
 - **Retries** are up to the caller: every 503 carries `Retry-After`, 5 s while the database can't be used at all, 1 s otherwise.
@@ -178,10 +207,11 @@ sets no other pool size, and Grafana's connections and the exporter's fit into t
 
 | Check | Result |
 |---|---|
-| 81 tests without a database: settings, the connection budget, refused input, every kind of the error catalogue, the connection record, the pool's log line, answers without a database and with a stand-in that fails on purpose; the database away: answered at once, a free connection still used, pauses between attempts capped and never given up (ten minutes on a clock moved by the test), pages in HTML | Pass |
+| 82 tests without a database: settings, the connection budget, refused input, every kind of the error catalogue, the connection record, the pool's log line, answers without a database and with a stand-in that fails on purpose; the database away: answered at once, a free connection still used, pauses between attempts capped and never given up (ten minutes on a clock moved by the test), pages in HTML | Pass |
 | The connection budget's 6 tests | Failed with the pool of 10; 6 of 6 deliberate mistakes caught: pool of 10, login limit 5 (below the pool), a login without a limit, a limit of 72 or -1 (no room for the reserved connections), a pool size set by the deploy |
 | 14 page tests with a stand-in database: empty boxes, filters kept on every page, a next link only when rows follow, wrong addresses | Pass; 10 of 10 deliberate mistakes caught |
-| 72 tests on PostgreSQL 18 with the real migrations and generated data, logged in as `shop_app`, the pages included | Pass |
+| 74 tests on PostgreSQL 18 with the real migrations and generated data, logged in as `shop_app`, the pages included | Pass |
+| Kept reports, 16 tests with a clock moved by the test, calculations that end when the test says so, and a stand-in database behind the API: kept for its time and not longer, every value belongs to the question, eight equal requests at once are one calculation, the two reports don't block each other, refused after the wait, a failure not kept, the oldest goes first, daily sales not kept | Pass; 22 of 22 deliberate mistakes caught, each planted alone in a copy. The first try caught 21: a wait of 15 s instead of 0.2 s was not noticed, so the test now has a time limit |
 | 12 parallel orders for the last 5 items | 5 sold, 7 refused, stock 0 |
 | 80 parallel orders with the same products in opposite order | All succeed, no deadlock |
 | 6 parallel cancellations of one order | One succeeds, stock given back once |

@@ -9,9 +9,9 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-M, S, D, OBS, SET, MOD, SV, PG, E, B = (
+M, S, D, OBS, SET, MOD, SV, PG, E, B, R = (
     f"shop/{name}.py"
-    for name in ("main", "sql", "database", "observe", "settings", "models", "service", "pages", "errors", "banner")
+    for name in ("main", "sql", "database", "observe", "settings", "models", "service", "pages", "errors", "banner", "reports")
 )
 BASE = "shop/templates/base.html"
 AWAY = "shop/templates/unavailable.html"
@@ -135,6 +135,28 @@ MISTAKES = [
     (M, "banner: never started", "        banner.start()\n", ""),
     (SET, "banner: address not read", 'prometheus_address=env.get("PROMETHEUS_ADDRESS", "")', 'prometheus_address=""'),
     (BASE, "banner: not on the pages", "{% if bar %}", "{% if false %}"),
+    (R, "reports: kept for ever", "if read_at is None or clock() - read_at >= self.keep:", "if read_at is None:"),
+    (R, "reports: never kept", "            self._kept[question] = (read_at, rows)\n", ""),
+    (R, "reports: the age counts from the end of the calculation", "                    rows = calculate()\n", "                    rows = calculate()\n                    read_at = clock()\n"),
+    (R, "reports: the values don't belong to the question", "question = (report.name, *sorted(values.items()))", "question = (report.name,)"),
+    (R, "reports: the report doesn't belong to the question", "question = (report.name, *sorted(values.items()))", "question = tuple(sorted(values.items()))"),
+    (R, "reports: several calculations at a time", "threading.Lock() for report in reports", "threading.Semaphore(8) for report in reports"),
+    (R, "reports: one calculation at a time for all reports together", "{report.name: threading.Lock() for report in reports}", "dict.fromkeys([report.name for report in reports], threading.Lock())"),
+    (R, "reports: who waited calculates again", "                found = self._find(question)  # the one before", "                found = None  # the one before"),
+    (R, "reports: waits without an end", "turn.acquire(timeout=self.patience)", "turn.acquire(timeout=15)"),
+    (R, "reports: a kept answer waits for its turn too", "        found = self._find(question)\n        if not found:\n            turn", "        found = None\n        if not found:\n            turn"),
+    (R, "reports: a failure keeps the turn", "            finally:\n                turn.release()\n        self", "            finally:\n                if question in self._kept:\n                    turn.release()\n        self"),
+    (R, "reports: no limit for the memory", "while len(self._kept) > self.at_most:", "while False:"),
+    (R, "reports: the newest answer goes first", "del self._kept[next(iter(self._kept))]", "self._kept.popitem()"),
+    (R, "reports: an answer calculated again counts as old", "            self._kept.pop(question, None)  # added", "            pass  # added"),
+    (R, "reports: a refusal not counted", '                self._answers.labels(report.name, "busy").inc()\n', ""),
+    (R, "reports: a kept answer not counted", '        self._answers.labels(report.name, "kept").inc()\n', ""),
+    (E, "reports: a busy report is an error of the app", '    if isinstance(error, ReportBusy):\n        return KINDS["report_busy"]\n', ""),
+    (M, "reports: top products not limited to one calculation", "return report(response, sql.TOP_PRODUCTS, start=period.start, end=period.end, limit=limit)", "return database.session().__enter__().all(sql.TOP_PRODUCTS, start=period.start, end=period.end, limit=limit)"),
+    (M, "reports: the number of products left out of the question", "end=period.end, limit=limit)", "end=period.end, limit=10)"),
+    (M, "reports: no age in the answer", '        response.headers["Age"] = str(int(age))\n', ""),
+    (M, "reports: the setting ignored", "keep=settings.report_keep_seconds)", "keep=0)"),
+    (SET, "reports: the time not read from the settings", 'float(env.get("REPORT_KEEP_SECONDS", "300"))', "300"),
     (MOD, "a product twice", "if len({line.product_id for line in self.lines}) != len(self.lines):", "if False:"),
     (MOD, "negative quantities", "quantity: int = Field(ge=1, le=100)", "quantity: int = Field(le=100)"),
     (MOD, "unknown fields accepted", 'extra="forbid"', 'extra="ignore"'),

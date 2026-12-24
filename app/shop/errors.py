@@ -39,6 +39,8 @@ KINDS = {
         Kind("unknown_reference", 404, "unknown customer or product"),
         Kind("conflict", 409, "the change conflicts with existing data"),
         Kind("invalid_value", 422, "the database refused a value"),
+        # Other requests are calculating the same report (reports.py)
+        Kind("report_busy", 503, "this report is being calculated for other requests", 5),
         # The app's statement doesn't fit the database
         Kind("query_failed", 500, "the database refused the statement"),
         Kind("database_error", 500, "the database answered with an error"),
@@ -74,6 +76,10 @@ class DatabaseDown(PoolTimeout):
     def __init__(self, kind: Kind) -> None:
         super().__init__(kind.detail)
         self.kind = kind
+
+
+class ReportBusy(Exception):
+    """Other requests kept a report busy for longer than this one waits (reports.py)."""
 
 
 # SQLSTATE -> kind, the most specific first: a full code, then its class (the first two characters)
@@ -116,6 +122,8 @@ def _by_sqlstate(sqlstate: str | None) -> str | None:
 
 def classify(error: Exception) -> Kind:
     """The kind of an error raised while a statement ran (not while a connection was opened)."""
+    if isinstance(error, ReportBusy):
+        return KINDS["report_busy"]
     if isinstance(error, psycopg.Error):
         found = _by_sqlstate(error.sqlstate)
         if found:

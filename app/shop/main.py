@@ -13,7 +13,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from . import pages, service, sql
 from .banner import Banner
 from .database import Database
-from .errors import kind_for_status
+from .errors import ReportBusy, kind_for_status
 from .models import (
     NO_ZERO_CHARACTER,
     CategoryId,
@@ -29,6 +29,7 @@ from .models import (
     StatusChange,
 )
 from .observe import Metrics, ObserveMiddleware, error_answer, log, setup_logging
+from .reports import KeptReports
 from .settings import Settings
 
 # status now -> status it may change to -> what happens to its payment
@@ -67,7 +68,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
 def add_error_handlers(app: FastAPI, database: Database) -> None:
     def database_failed(request: Request, error: Exception) -> Response:
-        """Every database error, a wait in vain for a connection (PoolTimeout) included, by its kind (errors.py)."""
+        """Every database error, by its kind (errors.py). Waits in vain for a connection (PoolTimeout) or for a report
+        (ReportBusy) are among them."""
         kind = database.kind_of(error)
         # Only the class and the SQLSTATE: the message can hold values or the server's address
         fields = {"error": kind.name, "sqlstate": getattr(error, "sqlstate", None), "error_class": type(error).__name__}
@@ -82,6 +84,7 @@ def add_error_handlers(app: FastAPI, database: Database) -> None:
         return error_answer(error.status_code, error.detail, kind_for_status(error.status_code), error.headers)
 
     app.add_exception_handler(psycopg.Error, database_failed)
+    app.add_exception_handler(ReportBusy, database_failed)
     app.add_exception_handler(StarletteHTTPException, refused)
 
 
@@ -182,10 +185,20 @@ def add_routes(app: FastAPI, database: Database, metrics: Metrics, settings: Set
 
     # --- Reports ---------------------------------------------------------------------------
 
+    kept = KeptReports([sql.TOP_PRODUCTS, sql.EVENT_COUNTS], metrics, keep=settings.report_keep_seconds)
+
+    def report(response: Response, query: sql.Query, **values) -> list[dict]:
+        def calculate() -> list[dict]:
+            with database.session() as db:
+                return db.all(query, **values)
+
+        rows, age = kept.get(query, values, calculate)
+        response.headers["Age"] = str(int(age))
+        return rows
+
     @app.get("/reports/top-products")
-    def top_products(period: Annotated[Period, Depends()], limit: Limit = 10):
-        with database.session() as db:
-            return db.all(sql.TOP_PRODUCTS, start=period.start, end=period.end, limit=limit)
+    def top_products(period: Annotated[Period, Depends()], response: Response, limit: Limit = 10):
+        return report(response, sql.TOP_PRODUCTS, start=period.start, end=period.end, limit=limit)
 
     @app.get("/reports/daily-sales")
     def daily_sales(period: Annotated[Period, Depends()], category_id: CategoryId = None):
@@ -193,9 +206,8 @@ def add_routes(app: FastAPI, database: Database, metrics: Metrics, settings: Set
             return db.all(sql.DAILY_SALES, start=period.start_day, end=period.end_day, category_id=category_id)
 
     @app.get("/reports/events")
-    def event_counts(period: Annotated[Period, Depends()]):
-        with database.session() as db:
-            return db.all(sql.EVENT_COUNTS, start=period.start, end=period.end)
+    def event_counts(period: Annotated[Period, Depends()], response: Response):
+        return report(response, sql.EVENT_COUNTS, start=period.start, end=period.end)
 
     # --- Events ----------------------------------------------------------------------------
 

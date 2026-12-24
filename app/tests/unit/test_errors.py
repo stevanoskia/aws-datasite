@@ -8,7 +8,7 @@ from prometheus_client import CollectorRegistry, Counter
 from psycopg import errors
 from psycopg_pool import PoolTimeout
 
-from shop.errors import KINDS, ConnectRecord, DatabaseDown, PoolLogFilter, classify, classify_connect
+from shop.errors import KINDS, ConnectRecord, DatabaseDown, PoolLogFilter, ReportBusy, classify, classify_connect
 
 
 @pytest.mark.parametrize(
@@ -29,6 +29,7 @@ from shop.errors import KINDS, ConnectRecord, DatabaseDown, PoolLogFilter, class
         (errors.DiskFull(), "database_resources"),
         (errors.OutOfMemory(), "database_resources"),
         (errors.InFailedSqlTransaction(), "database_error"),
+        (ReportBusy(), "report_busy"),
         (ValueError("not from the database"), "internal_error"),
     ],
 )

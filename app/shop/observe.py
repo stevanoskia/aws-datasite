@@ -61,6 +61,12 @@ class Metrics:
         self.connect_failures = Counter(
             "shop_db_connect_failures", "Failed attempts to open a database connection", ["kind"], registry=self.registry
         )
+        self.report_answers = Counter(
+            "shop_report_answers",
+            "Answers of the kept reports: kept, calculated or refused as busy",
+            ["report", "source"],
+            registry=self.registry,
+        )
 
 
 class JsonFormatter(logging.Formatter):

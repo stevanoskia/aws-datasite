@@ -171,6 +171,14 @@ def test_event_counts(client, admin):
     assert expected and client.get("/reports/events", params={"start": "2026-01-01", "end": "2026-02-01"}).json() == expected
 
 
+@pytest.mark.parametrize("report", ["top-products", "events"])
+def test_a_report_asked_again_gives_the_same_answer_without_the_database(client, report):
+    # A period that no other test asks for: its first answer is calculated
+    first, second = (client.get(f"/reports/{report}", params={"start": "2026-03-03", "end": "2026-03-17"}) for _ in range(2))
+    assert first.json() and first.json() == second.json()
+    assert '"1 queries"' in first.headers["server-timing"] and '"0 queries"' in second.headers["server-timing"]
+
+
 # --- Placing orders ------------------------------------------------------------------------
 
 
