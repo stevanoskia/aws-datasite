@@ -185,6 +185,8 @@ sets no other pool size, and Grafana's connections and the exporter's fit into t
   cancelled after 30 s, nothing is kept.
 - **One calculation alone can still slow down the whole shop** for some seconds, when its data has to come from the disk (see Validation). Keeping the
   answers makes that rarer; only a cheaper calculation would end it.
+- **Under full load the kept answers don't help the top products** (see Validation). There a month or a quarter takes longer than the 30 s a statement
+  may run, so it is cancelled, nothing is kept, and the next request starts the same calculation again: one is running almost all the time.
 - **Several processes would each keep their own answers,** and calculate each report once per process.
 - **A load test of one of these reports now measures mostly kept answers.** To repeat the measurements of [INV-04](../investigations/04-event-counts.md) or
   [INV-05](../investigations/05-top-products.md), `REPORT_KEEP_SECONDS` has to be 0.
@@ -215,6 +217,7 @@ sets no other pool size, and Grafana's connections and the exporter's fit into t
 | 74 tests on PostgreSQL 18 with the real migrations and generated data, logged in as `shop_app`, the pages included | Pass |
 | Kept reports, 16 tests with a clock moved by the test, calculations that end when the test says so, and a stand-in database behind the API: kept for its time and not longer, every value belongs to the question, eight equal requests at once are one calculation, the two reports don't block each other, refused after the wait, a failure not kept, the oldest goes first, daily sales not kept | Pass; 22 of 22 deliberate mistakes caught, each planted alone in a copy. The first try caught 21: a wait of 15 s instead of 0.2 s was not noticed, so the test now has a time limit |
 | In the account, both reports asked twice for the same week, soon after the deploy | Top products 9.8 s, then 0.07 s; event counts 1.0 s, then 0.07 s, through the tunnel. The second answers were the same, byte for byte, with 0 statements. **The first calculation of the top products disturbed the shop:** 4 other requests failed within a second (`pool_exhausted`, `database_unreachable`), because no new connection could be opened for 5 s; a product search needed 4.5 s before it began, and the database's swap grew from 37 to 75 MB in two minutes |
+| In the account, the whole read-heavy traffic (5 per second for 5 minutes), the same requests as before the change | **No gain overall:** 61 % failed, before 57 %. Event counts: 2 % failed instead of 66 %, median 2 ms, their statement no longer among the database's busiest. Top products: 73 % failed instead of 88 %. Only the week was ever kept (8 answers); 8 calculations of a month or a quarter ran one after the other for 275 of the 300 s, and all were cancelled. The report took 56 % of the database's time, before 45 % (warm-up included). Details in [INV-08](../investigations/08-lookups.md) |
 | 12 parallel orders for the last 5 items | 5 sold, 7 refused, stock 0 |
 | 80 parallel orders with the same products in opposite order | All succeed, no deadlock |
 | 6 parallel cancellations of one order | One succeeds, stock given back once |
@@ -242,4 +245,6 @@ without a mistake. Repeated like this, every mistake is caught by a test that is
 
 ## Outcome and further improvements
 The API covers all planned kinds of database work, and every request shows its cost in the database. Recommended improvements: pages by key
-instead of offset, several processes if the CPU becomes the limit, and a retry for deadlocks.
+instead of offset, several processes if the CPU becomes the limit, and a retry for deadlocks. The top products of the usual periods should be
+calculated once at a quiet time and stored as finished lists, so that no request has to calculate them. Stored sums per day and product would not be
+enough: by calculation from the generator's distribution they have about 70 % as many rows as the order lines themselves.

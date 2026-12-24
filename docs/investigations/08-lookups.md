@@ -165,8 +165,22 @@ requests as well as expensive ones. In the warm-up before, the app also could no
 - **49 MB more** in the database, and 3 more pages for every new review. Customers are only read: nothing in the app adds or changes one.
 - **A sign-up page would have to handle a refused address.** The database now answers with error 23505; the app has no such page yet.
 - **The reviews are found by product only.** Showing all reviews of a customer would still read the whole table.
-- **No index helps the rest of the read-heavy traffic.** Two ways are open: keep the result of a report for some minutes, because the same periods are asked for again
-  and again, or allow only one report at a time, so that it can't take the connections of the other requests.
+- **No index helps the rest of the read-heavy traffic.** Two ways were tried together afterwards, in the app ([ADR-0007](../adr/0007-application.md)): the
+  answer of a report is kept for 5 minutes, and each report is calculated only once at a time. The same test on 2026-12-24:
+
+  | | 2026-12-22 | 2026-12-24, reports kept |
+  |---|---|---|
+  | Requests | 1,480 | 1,479 |
+  | **Failed** | **57 %** | **61 %** |
+  | 95th percentile | 5.0 s | 9.0 s |
+  | Event counts, failed | 66 % | **2 %** |
+  | Top products, failed | 88 % | 73 % |
+  | Database time of the top products, warm-up included | 45 % | 56 % |
+  | Swapping in, highest minute | 5.0 MB/s | 5.6 MB/s |
+
+  It removed the event counts from the load, but not the top products. A month or a quarter needs more than 30 s under this load, is cancelled, and leaves
+  nothing to keep, so the next request starts it again. Although only one ran at a time, the other requests failed as often as before. Each column
+  is one run, so the 4 points between them say only that nothing improved. Whether the report also causes the swapping stays open: one was running in both tests.
 
 ## 8. How it is protected
 | Test | Notices |
