@@ -458,7 +458,19 @@ def test_it_expects_every_alarm_that_terraform_makes():
     assert 'full_name = "${var.name_prefix}-obs"' in monitoring
     silent = re.findall(r'alarm_name\s*= "\$\{local.full_name\}-([a-z-]+)"', monitoring)
     assert sorted(check.ALARMS) == sorted([f"{check.DATABASE}-{name}" for name in made] + [f"{check.PROJECT}-obs-{name}" for name in silent])
-    assert len(check.ALARMS) == 5
+    assert len(check.ALARMS) == 6
+
+
+def test_it_expects_every_installation_that_terraform_makes():
+    module = (ROOT / "terraform/modules/observability/main.tf").read_text(encoding="utf-8")
+    prefix = re.search(r'document_prefix\s*=\s*"([^"]+)"', (ROOT / "terraform/live/40-observability/main.tf").read_text(encoding="utf-8")).group(1)
+    kinds = re.findall(r'association_name\s*= "\$\{var.document_prefix\}-\$\{each.key\}-([a-z]+)"', module)
+    assert kinds == ["stack", "metrics"]
+    documents = re.search(r"\n  documents = \{\n(.*?)\n  \}\n", module, re.DOTALL).group(1)
+    measured = re.search(r"measured_servers = \{(.*?)\}", module).group(1)
+    servers = {"stack": re.findall(r"^    (\w+) = \{", documents, re.MULTILINE), "metrics": re.findall(r"(\w+) = ", measured)}
+    assert sorted(check.INSTALLS) == sorted(f"{prefix}-{server}-{kind}" for kind in kinds for server in servers[kind])
+    assert len(check.INSTALLS) == 4
 
 
 def test_it_looks_for_the_size_snapshot_that_30_app_schedules_before_the_evening_stop():

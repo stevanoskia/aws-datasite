@@ -18,6 +18,7 @@ app server:  Alloy ── scrapes ──> app /metrics (localhost:8000) and the 
 monitoring:  Prometheus ── scrapes ──> postgres_exporter (same server) ── port 5432, TLS ──> database (login shop_monitor)
              Grafana ── HTTPS, the server's role ──> CloudWatch: the database instance's metrics, the app's and the database's log
              Grafana ── port 5432, TLS ──> database: its statement statistics and the size history (login shop_monitor)
+monitoring and NAT server: CloudWatch agent ── HTTPS ──> CloudWatch: the server's own figures
 laptop:      tunnel.ps1 grafana ── SSM port forwarding ──> Grafana
 ```
 
@@ -45,7 +46,7 @@ laptop:      tunnel.ps1 grafana ── SSM port forwarding ──> Grafana
 - **Grafana without its own login:** anonymous access with the Admin role, login form off. The tunnel is the authentication.
   Dashboards are provisioned from Git and can't be changed in the browser.
 - **Dashboards:** *Service* (requests per route and status, 5xx share, duration p50/p95/p99, statement duration per query,
-  pool wait, failed statements), *Servers* (CPU, memory, disk, network; Prometheus' own memory and intake) and *Load test*
+  pool wait, failed statements), *Servers* (CPU, memory, disk and network of all three servers; Prometheus' own memory and intake) and *Load test*
   (k6: requests, unexpected answers, duration and time to first byte per endpoint, virtual users; selectable by profile,
   [ADR-0010](0010-traffic-generator.md)), and *Database*, *Errors*, *Database log*, *Queries* and *Storage and indexes* (below).
   The `loadgen` workflow checks that every k6 and database metric and label a dashboard uses arrives in Prometheus, that Grafana
@@ -113,6 +114,25 @@ possible causes are on one page, on one time axis:
 - **Read only when somebody looks:** *Errors* and *Database log* open with 3 hours and don't refresh by themselves; *Database*
   refreshes every 5 minutes.
 
+**The monitoring and the NAT server's own figures.** Alloy measures the app server only. When the monitoring server runs out of memory or
+the NAT server out of processor time, every other figure and every download suffers, and nothing would show it:
+
+- **Amazon's CloudWatch agent** runs on both, installed from the servers' own Amazon Linux repository, as the user `cwagent`. Once a
+  minute it sends five figures: processor busy, memory available, disk `/` in use, bytes received and sent. It only sends, so neither
+  server gets a new port or a new inbound rule.
+- **Installed like everything else on the servers:** one SSM document and one association per server (`datasite-obs-metrics`,
+  `datasite-nat-metrics`), with the settings from [`files/server`](../../terraform/modules/observability/files/server/cloudwatch-agent.json). The apply waits, and
+  fails unless the agent runs 20 seconds after its start and starts again at the next boot. The NAT server's startup script stays
+  as it is: a changed one replaces the server.
+- **Right:** `cloudwatch:PutMetricData`, limited to the namespace `aws-datasite/servers` by a condition. `10-network` gives it to the NAT server's
+  role, this stack to the monitoring server's.
+- **One name per server:** the only dimension of ours is `Server` (`obs`, `nat`), not the host name or the instance. A recreated server goes on in
+  the same line, and makes no new set of paid metrics.
+- ***Servers* mixes two sources in one panel:** the app server's line comes from Prometheus, the other two from CloudWatch with a search
+  expression. The agent sends network bytes since its last report, so the panels add them up and divide by the period.
+- **The agent leaves out a misspelt setting without a word.** So a test compares every key, and another one compares the names and dimensions
+  the agent sends with those the dashboard asks for.
+
 **The database itself in Grafana.** Two questions have no metric: how many pages a statement reads, and how big each index is and
 whether it is used. PostgreSQL answers both, the first in `pg_stat_statements`, the second in its counters and in the daily
 snapshots of `ops.size_history` ([ADR-0005](0005-database.md#size-history)). Grafana asks it directly, when somebody looks:
@@ -153,6 +173,9 @@ Code: [`modules/observability`](../../terraform/modules/observability/main.tf), 
 | Exporter started without its password, retrying | One step less | Without its password file the exporter stops at once; `install.sh` then fails the apply | A compose profile waits for the login instead |
 | A fixed pause in Terraform after the read rights are made (`time_sleep`) | Nothing changes on the server | A guess: too short and the apply still fails, too long and every apply waits; another provider | The script asks again only when it is refused, and stops as soon as the right works |
 | YACE, a container that copies CloudWatch metrics into Prometheus | One query language and one store for all metrics; kept 30 days with the rest | One more container with the role's credentials; it reads every metric every few minutes, watched or not; metrics only, the logs would still need Grafana's CloudWatch source | One source covers metrics and logs, and is asked only when a dashboard is open |
+| Alloy or a node exporter on the NAT server, too | One source for all servers | Prometheus would need a way into the NAT server, or the NAT server one to Prometheus; Docker on a 1 GB router; and the monitoring server's own figures would end with Prometheus | The agent only sends, to a place that doesn't run on the servers |
+| EC2's built-in metrics for the two servers | Nothing to install | No memory and no disk usage, which are the figures that matter on small servers; processor and network every 5 minutes | Half the question |
+| The CloudWatch agent on the app server as well | One source for all servers | Paid metrics for figures that Prometheus has every 15 seconds; the load tests need those | Alloy stays |
 | RDS Enhanced Monitoring for swap traffic and processor time | Every value of the operating system, also per process | Arrives as log lines: every panel a paid search instead of a metric; one more role, and a change of the database instance | Performance Insights already has these values, at no extra setup |
 | Database Insights, advanced mode | Publishes the same values as CloudWatch metrics, kept for months | A paid mode | The free mode answers the same question for 7 days |
 | Hop limit 2 for the monitoring server | Grafana could stay in the compose network | The role's credentials become readable for every container, also Prometheus and the exporter | Only the container that needs the role gets it |
@@ -175,7 +198,8 @@ Code: [`modules/observability`](../../terraform/modules/observability/main.tf), 
 - **Grafana can use everything the monitoring server's role may do:** besides the CloudWatch rights, that is reading the exporter's
   database password (statistics only, no table data; Grafana logs in with it itself) and the SSM agent's rights. Whoever opens
   the tunnel may open a session on that server anyway; new is that a flaw in Grafana or in one of its plugins would reach this far too.
-- **CloudWatch's prices:** reading metrics costs $0.01 per 1,000 (*Database* asks for 18 at every refresh, *Errors* for 5); log
+- **CloudWatch's prices:** the two servers' 10 metrics cost $0.30 each for a full month, counted by the hour; in the working hours that is about
+  4 of the 10 free ones. Reading metrics costs $0.01 per 1,000 (*Database* asks for 18 at every refresh, *Servers* for 10, *Errors* for 5); log
   searches cost by the data they read, which at 3 hours is a few MB. No metric is copied, so CloudWatch's own retention
   applies, and Prometheus rules can't use these metrics.
 - **Performance Insights' limits:** 7 days back, and at most 1,440 values per question: one a minute, so these two panels show the
@@ -282,6 +306,14 @@ Code: [`modules/observability`](../../terraform/modules/observability/main.tf), 
 - The database in Grafana, on the server: the installation reported the login ready for the exporter and for Grafana, and the data
   source's own test answered "Database Connection OK". The first look at the two dashboards asked the database 13 times, once for each
   panel that needs it (3 in *Queries*, 10 in *Storage and indexes*); all were answered, in 1 to 63 ms, and the database logged no error.
+- The two servers' own figures, offline: module tests (each server reports under its own name, the right names one namespace and one action,
+  the apply runs the newest document and waits), [`test_server_metrics.py`](../../scripts/tests/test_server_metrics.py) (every setting; what the agent sends is
+  what the dashboard asks for; the install script with stand-ins: installed once, settings kept, failure when the agent doesn't
+  run or wouldn't start at the next boot), file tests (three servers in each panel, no refresh more often than every 5 minutes).
+  41 deliberate mistakes, each planted alone in a copy, all caught.
+- The settings against the agent's own schema and source (version of the main branch), the search expressions against CloudWatch with a
+  read-only login on RDS metrics of the same form: calculated and labelled as intended.
+- The right in the IAM simulator with the permissions boundary, for both roles: this namespace allowed, another one denied.
 - First apply: 16 of 17 created. The monitoring server's association succeeded after 2.5 minutes. The app server's association
   failed within a second with AccessDenied, before anything reached the server (the agent log has no trace of it, and the
   command was sent by the SSM service like the successful one). Started once more by hand with `start-associations-once`,
@@ -302,4 +334,5 @@ Code: [`modules/observability`](../../terraform/modules/observability/main.tf), 
 Prometheus and Grafana run on their own server and receive the app's and the app server's metrics; k6 sends its results to the
 same Prometheus; the database exporter adds the database's connections; Grafana shows them next to the instance's CloudWatch
 metrics and both logs, asks the database itself for its statements, sizes and index use, and sends alerts
-([ADR-0013](0013-database-alerts.md)). Recommended next: a node exporter on the monitoring server itself.
+([ADR-0013](0013-database-alerts.md)). Amazon's agent adds the monitoring and the NAT server's own
+figures. Recommended next: alerts on their memory and disk.

@@ -26,6 +26,7 @@ Code: module [`db-alerts`](../../terraform/modules/db-alerts/main.tf), used by [
 |---|---|---|
 | `aws-datasite-db-disk-burst-low` | burst credit below 30 % for 10 minutes | [db-disk-burst-low](../runbooks/db-disk-burst-low.md) |
 | `aws-datasite-db-reads-slow` | a read takes more than 10 ms on average for 10 minutes | [db-reads-slow](../runbooks/db-reads-slow.md) |
+| `aws-datasite-db-cpu-high` | the processors are more than 70 % busy on average for 10 minutes | [db-cpu-high](../runbooks/db-cpu-high.md) |
 | `aws-datasite-db-storage-low` | less than 4 GB free for 10 minutes | [db-storage-low](../runbooks/db-storage-low.md) |
 | `aws-datasite-db-memory-critical` | RDS reports "critically low on memory" (`RDS-EVENT-0404`) | [db-memory-critical](../runbooks/db-memory-critical.md) |
 | `aws-datasite-db-logins-failed` | more than 5 logins refused within 5 minutes, counted in the database log | [db-logins-failed](../runbooks/db-logins-failed.md) |
@@ -33,6 +34,7 @@ Code: module [`db-alerts`](../../terraform/modules/db-alerts/main.tf), used by [
 - **Evaluated by AWS, not by Grafana:** these are facts about the instance that CloudWatch has anyway, and the alerts work when the
   monitoring server is stopped or broken.
 - **Two values of 5 minutes in a row:** RDS sends the burst credit only every 5 minutes, and one bad value is no trend.
+- **The average for the processors,** not the maximum: a single busy minute is no problem, and one statement can cause it.
 - **Missing values keep the state** (`treat_missing_data = ignore`): the instance sends nothing at night and while it recovers from a
   crash. Counting that as healthy would mail "recovered" in the middle of a crash; counting it as bad would fire every evening. So there
   are also no emails outside the running hours.
@@ -117,7 +119,7 @@ Code: the rule, its topic and the alarm are in the module [`observability`](../.
 | Free memory below 80 MB, or swap above 150 MB | The crashes are about memory | Replayed: free memory never fell below 80 MB, not before the crashes of 1 December either; swap was above 150 MB for 1.5 to 3 hours on three days since then, mostly while all was well | They don't tell a crash from a healthy day |
 | RDS event subscription to the topic | No rule, no role | Subscribes to whole categories: the stop and start of every day, and the recovery that is part of every morning's start | Several useless emails a day |
 | Opening the topic to `events.amazonaws.com` in its policy | No role | Lets a whole AWS service in, and the topic is applied by hand in `00-bootstrap` | The role is narrower and stays in one stack |
-| CloudWatch anomaly detection | No fixed limit | Learns from two weeks of history, which here holds the crashes; costs three metrics per alarm | Two known limits are enough |
+| CloudWatch anomaly detection | No fixed limit | Learns from two weeks of history, which here holds the crashes; costs three metrics per alarm | Known limits are enough |
 | Prometheus' own rules with Alertmanager | Independent of Grafana | One more container on a 2 GB server and one more configuration | Grafana runs already, has the same data and the same files in Git |
 | Alerts created in Grafana's interface | Quick | Not in Git, not reviewed, gone with the server's disk | Files are tested and come back with a new server |
 | Grafana's emails over SMTP | No AWS topic | Needs a mail server and its password | The topic exists, its address is confirmed |
@@ -140,12 +142,13 @@ Code: the rule, its topic and the alarm are in the module [`observability`](../.
 | A service outside AWS that waits for the heartbeat | Also notices a failure of AWS itself | One more account and a secret address; data leaves the network | CloudWatch doesn't run on the server it watches, which is enough here |
 
 ## Consequences
-- **Cost:** 5 of the 10 free alarms and 1 of the 10 free metrics of their own; events of AWS services and the few emails are free. The
+- **Cost:** 6 of the 10 free alarms and 1 metric of their own (10 are free, together with the servers' figures of [ADR-0009](0009-metrics-prometheus-grafana.md)); events of AWS services and the few emails are free. The
   heartbeat is about 16,000 messages a month, of 1 million free ones.
 - **An OK can follow a crash:** a restart fills the burst credit up and makes reads fast, so both alarms report a recovery. The runbooks say
   how to tell.
 - **The slow reads alarm can be late:** it would have come 2 to 39 minutes before the crashes, before CloudWatch's own delay of a few minutes.
   The burst credit is the early one.
+- **The processor alarm says "slow", not "about to crash":** in the 6 crashes the processors were at most 40 % busy, waiting for the disk.
 - **The limits fit this instance size and this disk.** A larger instance has another baseline and needs a new look.
 - **Grafana's alerts depend on the monitoring server.** When it is down, they are silent; the CloudWatch alarms are not, and one of them
   reports the silence.
@@ -170,7 +173,7 @@ Code: the rule, its topic and the alarm are in the module [`observability`](../.
 
 ## Validation
 ### The instance
-- Module tests with a mocked provider, 12: every alarm watches this instance with two 5-minute values; the limits are in the units of
+- Module tests with a mocked provider, 13: every alarm watches this instance with two 5-minute values; the limits are in the units of
   the metrics (percent, seconds, bytes); alarm and recovery both go to the topic, with the right runbook; missing values change nothing;
   the rule matches this event of this instance only; the email's lines are quoted as EventBridge needs them; the role may send to the
   topic only; limits in the wrong unit are refused. Refused logins: the filter counts each `FATAL` line of class 28 in the PostgreSQL log
@@ -190,6 +193,8 @@ Code: the rule, its topic and the alarm are in the module [`observability`](../.
   | Free storage | 0 | | 0 |
 
   Each alarm recovered once; none flapped.
+- The processor alarm's rule replayed over 24 November to 24 December (3,178 values): median 5 %, highest 55.8 % (the data load). No alarm with any
+  limit from 50 to 80 %, one with 40 %. 7 deliberate mistakes in it, all caught.
 - The rule's pattern checked by EventBridge itself (`aws events test-event-pattern`): it matches the event and the test source, and not the
   daily stop and start, MySQL's version of the event (0403) or another database.
 - In the account, after the apply: the three alarms read real values (burst credit 99 %, reads 0.7 to 1.0 ms, 12.7 GB free). Each was set to
@@ -300,5 +305,5 @@ Code: the rule, its topic and the alarm are in the module [`observability`](../.
 ## Outcome and further improvements
 The database instance reports by email before it crashes, and Grafana reports when the database or the app's way to it fails, each with the
 steps to follow; so do refused logins and deadlocks, slow answers, server errors, and a source of the monitoring that stops. When Grafana
-itself falls silent, CloudWatch says so. Recommended next: an alarm on the database's processor, figures of the monitoring and the NAT
-server (processor, memory, disk), and alerts on the maintenance of the large tables once it is scheduled.
+itself falls silent, CloudWatch says so. Recommended next: alerts on the memory and the disk of the monitoring and the NAT server, whose figures
+are in CloudWatch ([ADR-0009](0009-metrics-prometheus-grafana.md)), and on the maintenance of the large tables once it is scheduled.

@@ -1,4 +1,4 @@
-# Emails about the database instance itself: CloudWatch alarms on three of its metrics and on refused logins in its log,
+# Emails about the database instance itself: CloudWatch alarms on four of its metrics and on refused logins in its log,
 # and an EventBridge rule for the event RDS writes when memory ran low. AWS evaluates them, so they work when the
 # monitoring server doesn't.
 
@@ -9,6 +9,13 @@ locals {
 
   # The description is in the email: what happens, and where to look
   alarms = {
+    "cpu-high" = {
+      metric      = "CPUUtilization"
+      statistic   = "Average"
+      comparison  = "GreaterThanThreshold"
+      threshold   = var.cpu_max_percent
+      description = "The database's processors were more than ${var.cpu_max_percent} % busy for 10 minutes (normal: about 5 %, in load tests up to 40 %). Every statement gets slower, and the instance uses up its CPU credits: without credits the extra time is charged."
+    }
     "disk-burst-low" = {
       metric      = "EBSByteBalance%"
       statistic   = "Minimum"

@@ -83,6 +83,13 @@ def test_grafana_may_read_exactly_the_groups_its_dashboards_search():
     assert "/datasite/app" in log_groups_of("terraform/live/30-app/main.tf")
 
 
+def test_the_servers_write_their_figures_where_the_dashboard_looks():
+    # A wrong name fails nowhere: CloudWatch refuses the figures, or takes them, and the panels stay empty
+    places = [value(f"terraform/live/{stack}/main.tf", "metrics_namespace") for stack in ("10-network", "40-observability")]
+    dashboard = (ROOT / "terraform/modules/observability/files/obs/grafana/host.json").read_text(encoding="utf-8")
+    assert set(re.findall(r"SEARCH\('\{\\\"([^\"\\]+)\\\"", dashboard)) == set(places) == {"aws-datasite/servers"}
+
+
 def test_every_alert_goes_to_the_topic_that_bootstrap_makes():
     # 20-data looks the topic up by name; the email subscription hangs on the one that 00-bootstrap makes
     def topic(file: str, kind: str) -> str:
@@ -97,7 +104,7 @@ def test_every_database_alert_has_the_runbook_its_email_links():
     module = (ROOT / "terraform/modules/db-alerts/main.tf").read_text(encoding="utf-8")
     alarms = re.findall(r'^    "([a-z-]+)" = \{$', module, re.MULTILINE)
     written_out = re.findall(r"\$\{var\.runbooks_url\}/db-([a-z-]+)\.md", module)
-    assert len(alarms) == 3 and sorted(written_out) == ["logins-failed", "memory-critical"]
+    assert len(alarms) == 4 and sorted(written_out) == ["logins-failed", "memory-critical"]
 
     for alert in alarms + written_out:
         runbook = ROOT / f"docs/runbooks/db-{alert}.md"

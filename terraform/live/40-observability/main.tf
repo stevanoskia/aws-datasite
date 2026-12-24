@@ -7,7 +7,8 @@
 #   module.obs      monitoring server (Prometheus, the database exporter, and Grafana, which also reads CloudWatch and
 #                   mails its alerts through the topic of 00-bootstrap) and,
 #                   on the app server, the collector (Alloy) and the background traffic (k6 with loadgen/: a change there
-#                   is applied through this stack). Also the alarm in CloudWatch that mails when Grafana falls silent
+#                   is applied through this stack). Also the alarm in CloudWatch that mails when Grafana falls silent,
+#                   and the CloudWatch agent on the monitoring and the NAT server, which sends their figures
 #   aws_ssm_parameter.prometheus_address  where the app finds Prometheus (its banner, ADR-0014)
 #   module.schedule weekdays 07:00-19:00 only, like the app server
 
@@ -58,7 +59,9 @@ module "obs" {
   subnet_id                = data.terraform_remote_state.network.outputs.app_subnet_ids[var.instance_az_index]
   app_security_group_id    = data.terraform_remote_state.network.outputs.app_security_group_id
   app_instance_id          = data.terraform_remote_state.app.outputs.app_instance_id
-  agents_log_group         = "/datasite/agents" # made by 30-app, which owns the app server's rights
+  nat_instance_id          = data.terraform_remote_state.network.outputs.nat_instance_id
+  metrics_namespace        = "aws-datasite/servers" # the NAT server's right to write there is made by 10-network
+  agents_log_group         = "/datasite/agents"     # made by 30-app, which owns the app server's rights
   db_security_group_id     = data.aws_security_group.db.id
   db_address_parameter     = "/datasite/db/address" # made by 20-data
   db_resource_id           = data.aws_db_instance.db.resource_id

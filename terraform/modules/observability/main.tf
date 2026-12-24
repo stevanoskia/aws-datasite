@@ -6,6 +6,7 @@
 #                      Grafana ──reads──> CloudWatch (the database instance's metrics, the app's log, the database's log),
 #                                         and through it Performance Insights (the instance's swap traffic and processor time),
 #                                     the database itself (same login as the exporter: statistics and the size history)
+#   monitoring and NAT server: CloudWatch agent ──HTTPS──> CloudWatch (processor, memory, disk, network of the server itself)
 #
 # Nothing on the monitoring server accepts a connection except Prometheus' port, and only from the app server's
 # security group. Grafana listens on the server's localhost: the SSM tunnel (operator role, company address) is its door.
@@ -300,6 +301,23 @@ resource "aws_iam_role_policy" "grafana_alerts" {
   })
 }
 
+# ... and writes its own figures (the CloudWatch agent, below). The NAT server's role gets the same right in 10-network
+resource "aws_iam_role_policy" "own_metrics" {
+  name = "write-own-metrics"
+  role = module.host.role_name
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "WriteIntoThisNamespace"
+      Effect    = "Allow"
+      Action    = "cloudwatch:PutMetricData"
+      Resource  = "*" # the action knows no resource; the condition limits it
+      Condition = { StringEquals = { "cloudwatch:namespace" = var.metrics_namespace } }
+    }]
+  })
+}
+
 # The containers' output (Prometheus, Grafana): CloudWatch Logs, written by this server's role only
 module "obs_logs" {
   source = "../log-group"
@@ -371,6 +389,67 @@ resource "aws_ssm_association" "stack" {
   # A new association for every changed document makes each change wait, so a broken configuration fails the apply.
   lifecycle {
     replace_triggered_by = [aws_ssm_document.stack[each.key].content]
+  }
+}
+
+# --- The other two servers' own figures -------------------------------------------------------
+# The app server's come from Alloy. The monitoring and the NAT server get Amazon's agent, which only sends: Prometheus would need
+# a way into the NAT server, and a figure of the monitoring server is wanted most when Prometheus has no memory left.
+
+locals {
+  measured_servers = { obs = module.host.instance_id, nat = var.nat_instance_id }
+
+  agent_settings = { for server in keys(local.measured_servers) :
+    server => templatefile("${path.module}/files/server/cloudwatch-agent.json", { namespace = var.metrics_namespace, server = server })
+  }
+}
+
+resource "aws_ssm_document" "server_metrics" {
+  for_each = local.measured_servers
+
+  name            = "${var.document_prefix}-${each.key}-metrics"
+  document_type   = "Command"
+  document_format = "JSON"
+
+  content = jsonencode({
+    schemaVersion = "2.2"
+    description   = "Install the CloudWatch agent, which sends this server's processor, memory, disk and network figures (terraform/modules/observability/files/server)"
+    mainSteps = [{
+      action = "aws:runShellScript"
+      name   = "install"
+      inputs = {
+        timeoutSeconds = "600"
+        runCommand = concat(
+          [
+            "#!/bin/bash", "set -euo pipefail",
+            "SETTINGS='/etc/datasite/cloudwatch-agent.json'",
+            "AGENT_CTL='/opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl'",
+            "new=\"$(mktemp)\"",
+            "echo '${base64encode(local.agent_settings[each.key])}' | base64 -d > \"$new\"",
+          ],
+          split("\n", trimspace(file("${path.module}/scripts/server_metrics.sh"))),
+        )
+      }
+    }]
+  })
+}
+
+# As above: every change makes a new association, whose success the apply waits for
+resource "aws_ssm_association" "server_metrics" {
+  for_each = local.measured_servers
+
+  association_name                 = "${var.document_prefix}-${each.key}-metrics"
+  name                             = aws_ssm_document.server_metrics[each.key].name
+  document_version                 = aws_ssm_document.server_metrics[each.key].latest_version
+  wait_for_success_timeout_seconds = 900
+
+  targets {
+    key    = "InstanceIds"
+    values = [each.value]
+  }
+
+  lifecycle {
+    replace_triggered_by = [aws_ssm_document.server_metrics[each.key].content]
   }
 }
 

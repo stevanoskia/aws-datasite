@@ -12,6 +12,33 @@ variables {
   subnet_id                = "subnet-0123456789abcdef0"
   client_cidrs             = ["10.30.10.0/24", "10.30.11.0/24"]
   permissions_boundary_arn = "arn:aws:iam::123456789012:policy/test-boundary"
+  metrics_namespace        = "test/servers"
+}
+
+run "the_server_writes_its_own_figures_only" {
+  assert {
+    condition = (
+      aws_iam_role_policy.nat_metrics.role == aws_iam_role.nat.id
+      && jsondecode(aws_iam_role_policy.nat_metrics.policy).Statement == [{
+        Sid       = "WriteIntoThisNamespace"
+        Effect    = "Allow"
+        Action    = "cloudwatch:PutMetricData"
+        Resource  = "*"
+        Condition = { StringEquals = { "cloudwatch:namespace" = "test/servers" } }
+      }]
+    )
+    error_message = "The NAT server may write metrics into its own namespace, and nothing else."
+  }
+}
+
+run "rejects_a_pattern_as_namespace" {
+  command = plan
+
+  variables {
+    metrics_namespace = "*"
+  }
+
+  expect_failures = [var.metrics_namespace]
 }
 
 run "inbound_only_from_the_private_subnets" {

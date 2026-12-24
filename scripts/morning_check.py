@@ -37,8 +37,8 @@ START, START_OVER, READY, STOP = time(7, 0), time(7, 6), time(7, 10), time(19, 0
 
 SERVERS = [f"{PROJECT}-{name}" for name in ("nat", "app", "obs")]
 DATABASE = f"{PROJECT}-db"
-ALARMS = [f"{DATABASE}-{name}" for name in ("disk-burst-low", "logins-failed", "reads-slow", "storage-low")] + [f"{PROJECT}-obs-silent"]
-INSTALLS = ["datasite-app-stack", "datasite-obs-stack"]
+ALARMS = [f"{DATABASE}-{name}" for name in ("cpu-high", "disk-burst-low", "logins-failed", "reads-slow", "storage-low")] + [f"{PROJECT}-obs-silent"]
+INSTALLS = ["datasite-app-stack", "datasite-nat-metrics", "datasite-obs-metrics", "datasite-obs-stack"]
 SNAPSHOT, SNAPSHOT_AT = "datasite-snapshot", time(18, 30)  # weekdays: the sizes and the use of the tables and indexes
 REGISTRY = f"{PROJECT}/app"
 # The targets of app/Dockerfile, and what stands before the commit in their tags. The size snapshot runs in the second one

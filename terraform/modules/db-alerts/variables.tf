@@ -28,6 +28,17 @@ variable "permissions_boundary_arn" {
   type        = string
 }
 
+variable "cpu_max_percent" {
+  description = "Fires when the processors are busier than this on average, in percent"
+  type        = number
+  default     = 70
+
+  validation {
+    condition     = var.cpu_max_percent >= 1 && var.cpu_max_percent <= 99
+    error_message = "A percentage between 1 and 99 (above 100 nothing ever fires)."
+  }
+}
+
 variable "disk_burst_min_percent" {
   description = "Fires when the disk's burst credit falls below this"
   type        = number

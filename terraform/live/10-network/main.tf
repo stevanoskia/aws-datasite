@@ -25,6 +25,7 @@ module "nat" {
   vpc_id                   = module.network.vpc_id
   subnet_id                = module.network.public_subnet_ids[var.instance_az_index]
   client_cidrs             = module.network.app_subnet_cidrs
+  metrics_namespace        = "aws-datasite/servers" # shown by Grafana's dashboard "Servers" (40-observability)
   permissions_boundary_arn = data.aws_iam_policy.boundary.arn
 }
 

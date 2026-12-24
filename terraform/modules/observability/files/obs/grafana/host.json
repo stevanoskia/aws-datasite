@@ -1,7 +1,7 @@
 {
  "uid": "servers",
  "title": "Servers",
- "description": "CPU, memory, disk and network of the app server; memory of Prometheus itself",
+ "description": "CPU, memory, disk and network of the app, the monitoring (obs) and the NAT server; memory and intake of Prometheus itself",
  "tags": [
   "aws-datasite"
  ],
@@ -9,7 +9,7 @@
  "schemaVersion": 41,
  "version": 1,
  "editable": false,
- "refresh": "30s",
+ "refresh": "5m",
  "time": {
   "from": "now-1h",
   "to": "now"
@@ -19,10 +19,10 @@
    "id": 1,
    "type": "timeseries",
    "title": "CPU busy",
-   "description": "",
+   "description": "Of both virtual CPUs together.",
    "datasource": {
-    "type": "prometheus",
-    "uid": "prometheus"
+    "type": "datasource",
+    "uid": "-- Mixed --"
    },
    "gridPos": {
     "x": 0,
@@ -36,7 +36,9 @@
      "custom": {
       "lineWidth": 1,
       "fillOpacity": 10
-     }
+     },
+     "min": 0,
+     "max": 100
     },
     "overrides": []
    },
@@ -53,8 +55,33 @@
    "targets": [
     {
      "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
      "expr": "100 * (1 - avg by (host) (rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\"}[1m])))",
      "legendFormat": "{{host}}"
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "cloudwatch",
+      "uid": "cloudwatch"
+     },
+     "queryMode": "Metrics",
+     "metricQueryType": 0,
+     "metricEditorMode": 1,
+     "id": "",
+     "region": "default",
+     "namespace": "",
+     "metricName": "",
+     "dimensions": {},
+     "matchExact": true,
+     "statistic": "Average",
+     "period": "",
+     "expression": "SEARCH('{\"aws-datasite/servers\",Server,cpu} MetricName=\"cpu_usage_active\"', 'Average', $__period_auto)",
+     "sqlExpression": "",
+     "label": "${PROP('Dim.Server')}"
     }
    ]
   },
@@ -62,10 +89,10 @@
    "id": 2,
    "type": "timeseries",
    "title": "Memory in use",
-   "description": "",
+   "description": "What programs hold; memory that only caches files counts as free.",
    "datasource": {
-    "type": "prometheus",
-    "uid": "prometheus"
+    "type": "datasource",
+    "uid": "-- Mixed --"
    },
    "gridPos": {
     "x": 12,
@@ -79,7 +106,9 @@
      "custom": {
       "lineWidth": 1,
       "fillOpacity": 10
-     }
+     },
+     "min": 0,
+     "max": 100
     },
     "overrides": []
    },
@@ -96,8 +125,33 @@
    "targets": [
     {
      "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
      "expr": "100 * (1 - node_memory_MemAvailable_bytes{job=\"node\"} / node_memory_MemTotal_bytes{job=\"node\"})",
      "legendFormat": "{{host}}"
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "cloudwatch",
+      "uid": "cloudwatch"
+     },
+     "queryMode": "Metrics",
+     "metricQueryType": 0,
+     "metricEditorMode": 1,
+     "id": "",
+     "region": "default",
+     "namespace": "",
+     "metricName": "",
+     "dimensions": {},
+     "matchExact": true,
+     "statistic": "Average",
+     "period": "",
+     "expression": "100 - SEARCH('{\"aws-datasite/servers\",Server} MetricName=\"mem_available_percent\"', 'Average', $__period_auto)",
+     "sqlExpression": "",
+     "label": "${PROP('Dim.Server')}"
     }
    ]
   },
@@ -107,13 +161,13 @@
    "title": "Disk / in use",
    "description": "",
    "datasource": {
-    "type": "prometheus",
-    "uid": "prometheus"
+    "type": "datasource",
+    "uid": "-- Mixed --"
    },
    "gridPos": {
     "x": 0,
     "y": 8,
-    "w": 12,
+    "w": 8,
     "h": 8
    },
    "fieldConfig": {
@@ -122,7 +176,9 @@
      "custom": {
       "lineWidth": 1,
       "fillOpacity": 10
-     }
+     },
+     "min": 0,
+     "max": 100
     },
     "overrides": []
    },
@@ -139,24 +195,49 @@
    "targets": [
     {
      "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
      "expr": "100 * (1 - node_filesystem_avail_bytes{job=\"node\",mountpoint=\"/\"} / node_filesystem_size_bytes{job=\"node\",mountpoint=\"/\"})",
      "legendFormat": "{{host}}"
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "cloudwatch",
+      "uid": "cloudwatch"
+     },
+     "queryMode": "Metrics",
+     "metricQueryType": 0,
+     "metricEditorMode": 1,
+     "id": "",
+     "region": "default",
+     "namespace": "",
+     "metricName": "",
+     "dimensions": {},
+     "matchExact": true,
+     "statistic": "Average",
+     "period": "",
+     "expression": "SEARCH('{\"aws-datasite/servers\",Server,path,fstype} MetricName=\"disk_used_percent\"', 'Average', $__period_auto)",
+     "sqlExpression": "",
+     "label": "${PROP('Dim.Server')}"
     }
    ]
   },
   {
    "id": 4,
    "type": "timeseries",
-   "title": "Network",
-   "description": "",
+   "title": "Network in",
+   "description": "Per second. What the app and the monitoring server load from outside the network goes through the NAT server, and counts there as in and as out.",
    "datasource": {
-    "type": "prometheus",
-    "uid": "prometheus"
+    "type": "datasource",
+    "uid": "-- Mixed --"
    },
    "gridPos": {
-    "x": 12,
+    "x": 8,
     "y": 8,
-    "w": 12,
+    "w": 8,
     "h": 8
    },
    "fieldConfig": {
@@ -165,7 +246,8 @@
      "custom": {
       "lineWidth": 1,
       "fillOpacity": 10
-     }
+     },
+     "min": 0
     },
     "overrides": []
    },
@@ -182,18 +264,107 @@
    "targets": [
     {
      "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
      "expr": "sum by (host) (rate(node_network_receive_bytes_total{job=\"node\",device!=\"lo\"}[1m]))",
-     "legendFormat": "{{host}} in"
+     "legendFormat": "{{host}}"
     },
     {
      "refId": "B",
-     "expr": "sum by (host) (rate(node_network_transmit_bytes_total{job=\"node\",device!=\"lo\"}[1m]))",
-     "legendFormat": "{{host}} out"
+     "datasource": {
+      "type": "cloudwatch",
+      "uid": "cloudwatch"
+     },
+     "queryMode": "Metrics",
+     "metricQueryType": 0,
+     "metricEditorMode": 1,
+     "id": "",
+     "region": "default",
+     "namespace": "",
+     "metricName": "",
+     "dimensions": {},
+     "matchExact": true,
+     "statistic": "Sum",
+     "period": "",
+     "expression": "SEARCH('{\"aws-datasite/servers\",Server,interface} MetricName=\"net_bytes_recv\"', 'Sum', $__period_auto) / $__period_auto",
+     "sqlExpression": "",
+     "label": "${PROP('Dim.Server')}"
     }
    ]
   },
   {
    "id": 5,
+   "type": "timeseries",
+   "title": "Network out",
+   "description": "Per second.",
+   "datasource": {
+    "type": "datasource",
+    "uid": "-- Mixed --"
+   },
+   "gridPos": {
+    "x": 16,
+    "y": 8,
+    "w": 8,
+    "h": 8
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "Bps",
+     "custom": {
+      "lineWidth": 1,
+      "fillOpacity": 10
+     },
+     "min": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "sum by (host) (rate(node_network_transmit_bytes_total{job=\"node\",device!=\"lo\"}[1m]))",
+     "legendFormat": "{{host}}"
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "cloudwatch",
+      "uid": "cloudwatch"
+     },
+     "queryMode": "Metrics",
+     "metricQueryType": 0,
+     "metricEditorMode": 1,
+     "id": "",
+     "region": "default",
+     "namespace": "",
+     "metricName": "",
+     "dimensions": {},
+     "matchExact": true,
+     "statistic": "Sum",
+     "period": "",
+     "expression": "SEARCH('{\"aws-datasite/servers\",Server,interface} MetricName=\"net_bytes_sent\"', 'Sum', $__period_auto) / $__period_auto",
+     "sqlExpression": "",
+     "label": "${PROP('Dim.Server')}"
+    }
+   ]
+  },
+  {
+   "id": 6,
    "type": "timeseries",
    "title": "Memory of Prometheus",
    "description": "",
@@ -236,7 +407,7 @@
    ]
   },
   {
-   "id": 6,
+   "id": 7,
    "type": "timeseries",
    "title": "Samples received by remote write",
    "description": "",

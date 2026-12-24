@@ -50,6 +50,7 @@ answers the same questions: what, why, how, alternatives, why this one, drawback
 |---|---|
 | [`aws-datasite-db-disk-burst-low`](runbooks/db-disk-burst-low.md) | The database's disk burst credit runs out: the early warning before a crash |
 | [`aws-datasite-db-reads-slow`](runbooks/db-reads-slow.md) | The database's disk answers slowly |
+| [`aws-datasite-db-cpu-high`](runbooks/db-cpu-high.md) | The database's processors are busy: statements get slower, CPU credits are used up |
 | [`aws-datasite-db-storage-low`](runbooks/db-storage-low.md) | The database's disk fills up |
 | [`aws-datasite-db-memory-critical`](runbooks/db-memory-critical.md) | The database crashed and ran critically low on memory |
 | [`aws-datasite-db-logins-failed`](runbooks/db-logins-failed.md) | Logins to the database are refused: an old password, or somebody guessing |

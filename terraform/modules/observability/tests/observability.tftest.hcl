@@ -33,6 +33,8 @@ variables {
   app_security_group_id    = "sg-0app0000000000000"
   app_instance_id          = "i-0app0000000000000"
   permissions_boundary_arn = "arn:aws:iam::123456789012:policy/test-boundary"
+  nat_instance_id          = "i-0nat0000000000000"
+  metrics_namespace        = "test/servers"
   agents_log_group         = "/test/agents"
   db_security_group_id     = "sg-0db00000000000000"
   db_address_parameter     = "/test/db/address"
@@ -224,6 +226,77 @@ run "grafana_may_only_send_to_its_two_topics" {
     )
     error_message = "The monitoring server may publish to the alerts topic and the heartbeat's topic, and nothing else."
   }
+}
+
+# --- The monitoring and the NAT server's own figures ------------------------------------------
+
+run "the_monitoring_server_writes_figures_into_one_namespace_only" {
+  assert {
+    condition = (
+      aws_iam_role_policy.own_metrics.role == module.host.role_name
+      && jsondecode(aws_iam_role_policy.own_metrics.policy).Statement == [{
+        Sid       = "WriteIntoThisNamespace"
+        Effect    = "Allow"
+        Action    = "cloudwatch:PutMetricData"
+        Resource  = "*"
+        Condition = { StringEquals = { "cloudwatch:namespace" = "test/servers" } }
+      }]
+    )
+    error_message = "The monitoring server may write metrics into its own namespace, and nothing else."
+  }
+}
+
+run "each_measured_server_gets_the_agent_with_its_own_name" {
+  assert {
+    condition = (
+      tolist(aws_ssm_association.server_metrics["obs"].targets[0].values) == tolist([module.host.instance_id])
+      && tolist(aws_ssm_association.server_metrics["nat"].targets[0].values) == tolist(["i-0nat0000000000000"])
+      && length(aws_ssm_association.server_metrics) == 2
+    )
+    error_message = "The agent must run on the monitoring and on the NAT server, and on no other."
+  }
+
+  assert {
+    condition = alltrue([
+      for server in ["obs", "nat"] : (
+        strcontains(aws_ssm_document.server_metrics[server].content, base64encode(local.agent_settings[server]))
+        && jsondecode(local.agent_settings[server]).metrics.namespace == "test/servers"
+        && alltrue([for part in values(jsondecode(local.agent_settings[server]).metrics.metrics_collected) : part.append_dimensions == { Server = server }])
+      )
+    ])
+    error_message = "Each server must report under its own name: two servers under one name would be one mixed line."
+  }
+
+  assert {
+    condition = alltrue([
+      for server in ["obs", "nat"] : (
+        aws_ssm_association.server_metrics[server].document_version == aws_ssm_document.server_metrics[server].latest_version
+        && aws_ssm_association.server_metrics[server].wait_for_success_timeout_seconds > 0
+        && !strcontains(aws_ssm_document.server_metrics[server].content, "{{")
+      )
+    ])
+    error_message = "The apply must run the newest document and wait for it, and SSM must find no parameter in it."
+  }
+
+  assert {
+    # The script uses what the lines above it set
+    condition = alltrue([
+      for name in ["SETTINGS=", "AGENT_CTL=", "new="] : anytrue([
+        for line in jsondecode(aws_ssm_document.server_metrics["nat"].content).mainSteps[0].inputs.runCommand : startswith(line, name)
+      ])
+    ])
+    error_message = "The document must set every value that scripts/server_metrics.sh uses."
+  }
+}
+
+run "rejects_a_pattern_as_namespace" {
+  command = plan
+
+  variables {
+    metrics_namespace = "*"
+  }
+
+  expect_failures = [var.metrics_namespace]
 }
 
 # --- The heartbeat --------------------------------------------------------------------------

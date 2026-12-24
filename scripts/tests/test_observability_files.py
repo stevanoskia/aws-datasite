@@ -158,12 +158,20 @@ def panels(dashboard: dict) -> list[dict]:
     return [panel for panel in dashboard["panels"] if panel["type"] != "row"]
 
 
+MIXED = {"type": "datasource", "uid": "-- Mixed --"}  # Grafana's word for a panel whose queries name their own sources
+
+
+def source(panel: dict, target: dict) -> dict:
+    """The data source that answers a query: the panel's, or its own in a mixed panel."""
+    return target["datasource"] if panel["datasource"] == MIXED else panel["datasource"]
+
+
 def queries(kind: str):
     """Every query of the dashboards that goes to the given data source: file, panel title, query."""
     for name, dashboard in DASHBOARDS.items():
         for panel in panels(dashboard):
-            if panel["datasource"]["uid"] == kind:
-                for target in panel["targets"]:
+            for target in panel["targets"]:
+                if source(panel, target)["uid"] == kind:
                     yield name, panel["title"], target
 
 
@@ -178,9 +186,13 @@ def test_dashboards_use_the_provisioned_datasources():
     known = datasources()
     for name, dashboard in DASHBOARDS.items():
         for panel in panels(dashboard):
-            assert panel["datasource"]["uid"] in known, f"{name}: {panel['title']}"
-            assert f"    type: {panel['datasource']['type']}\n" in known[panel["datasource"]["uid"]], f"{name}: {panel['title']}"
             assert panel["targets"], f"{name}: {panel['title']} asks for nothing"
+            for target in panel["targets"]:
+                asked = source(panel, target)
+                assert asked["uid"] in known, f"{name}: {panel['title']}"
+                assert f"    type: {asked['type']}\n" in known[asked["uid"]], f"{name}: {panel['title']}"
+                # Grafana follows the query's own source; one that differs from the panel's would escape these tests
+                assert target.get("datasource", asked) == asked, f"{name}: {panel['title']}"
 
 
 def test_dashboards_use_the_app_s_metrics():
@@ -263,7 +275,8 @@ OS_METRICS = {"os.swap.in", "os.swap.out"} | {f"os.cpuUtilization.{use}" for use
 
 def test_operating_system_metrics_are_asked_for_the_database_that_terraform_finds():
     # CloudWatch takes these from Performance Insights, with an expression; its editor mode is 1 ("code")
-    expressions = [query for query in queries("cloudwatch") if query[2]["queryMode"] == "Metrics" and query[2]["metricEditorMode"] == 1]
+    # (the Servers dashboard's expressions search our own figures: test_server_metrics.py)
+    expressions = [q for q in queries("cloudwatch") if q[2]["queryMode"] == "Metrics" and q[2]["metricEditorMode"] == 1 and q[0] != "host.json"]
     assert {"os.swap.in", "os.swap.out", "os.cpuUtilization.wait"} <= {t["expression"].split("'")[-2].removesuffix(".avg") for _, _, t in expressions}
     for name, title, target in expressions:
         where = f"{name}, {title}"
@@ -279,21 +292,36 @@ def test_operating_system_metrics_are_asked_for_the_database_that_terraform_find
 def test_a_dashboard_that_queries_cloudwatch_does_not_refresh_all_day():
     # Every metric request and every log search costs money, and an open browser tab repeats them
     for name, dashboard in DASHBOARDS.items():
-        modes = {t["queryMode"] for p in panels(dashboard) if p["datasource"]["uid"] == "cloudwatch" for t in p["targets"]}
+        modes = {t["queryMode"] for p in panels(dashboard) for t in p["targets"] if source(p, t)["uid"] == "cloudwatch"}
         if "Logs" in modes:
             assert dashboard["refresh"] == "", f"{name}: log searches must only run when somebody opens or reloads it"
         elif modes:
             number, unit = re.fullmatch(r"(\d+)(s|m|h)", dashboard["refresh"]).groups()
             assert int(number) * {"s": 1, "m": 60, "h": 3600}[unit] >= 300, f"{name}: not more often than every 5 minutes"
-    assert any(p["datasource"]["uid"] == "cloudwatch" for d in DASHBOARDS.values() for p in panels(d))
+    assert {"database.json", "host.json", "errors.json"} <= {name for name, _, _ in queries("cloudwatch")}
+
+
+def test_the_servers_dashboard_shows_all_three_servers():
+    # The app server's figures come from Prometheus, the other two's from CloudWatch: one line each, with the server's name
+    shown = panels(DASHBOARDS["host.json"])[:5]
+    assert [panel["title"] for panel in shown] == ["CPU busy", "Memory in use", "Disk / in use", "Network in", "Network out"]
+    for panel in shown:
+        assert panel["datasource"] == MIXED, panel["title"]
+        app, others = panel["targets"]
+        assert (app["datasource"]["uid"], others["datasource"]["uid"]) == ("prometheus", "cloudwatch"), panel["title"]
+        assert app["legendFormat"] == "{{host}}" and others["label"] == "${PROP('Dim.Server')}", panel["title"]
+        # A query without its settings for the editor mode is taken for another kind and stays empty
+        assert (others["queryMode"], others["metricQueryType"], others["metricEditorMode"]) == ("Metrics", 0, 1), panel["title"]
+        assert others["region"] == "default", panel["title"]
 
 
 def test_every_changed_document_gets_a_new_association():
     # wait_for_success_timeout_seconds only works on create: an updated association returns at once with the old status
     main = (ROOT / "terraform/modules/observability/main.tf").read_text(encoding="utf-8")
-    association = main.split('resource "aws_ssm_association" "stack" {', 1)[1].split("\n}\n", 1)[0]
-    assert "wait_for_success_timeout_seconds" in association
-    assert re.search(r"replace_triggered_by = \[aws_ssm_document\.stack\[each\.key\]\.content\]", association)
+    for name in ("stack", "server_metrics"):
+        association = main.split(f'resource "aws_ssm_association" "{name}" {{', 1)[1].split("\n}\n", 1)[0]
+        assert "wait_for_success_timeout_seconds" in association
+        assert re.search(rf"replace_triggered_by = \[aws_ssm_document\.{name}\[each\.key\]\.content\]", association)
 
 
 def test_panels_of_a_dashboard_do_not_cover_each_other():

@@ -24,6 +24,16 @@ variable "instance_type" {
   default     = "t4g.micro"
 }
 
+variable "metrics_namespace" {
+  description = "CloudWatch namespace the server may write its own figures to (the agent is installed by module observability)"
+  type        = string
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9_-]+/[A-Za-z0-9_-]+$", var.metrics_namespace)) && !startswith(var.metrics_namespace, "AWS/")
+    error_message = "Name one namespace in full, as project/name: the right is limited to it, and AWS/ is reserved."
+  }
+}
+
 variable "permissions_boundary_arn" {
   description = "Permissions boundary every project IAM role must carry"
   type        = string

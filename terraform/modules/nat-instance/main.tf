@@ -37,7 +37,7 @@ resource "aws_vpc_security_group_egress_rule" "to_internet" {
   cidr_ipv4         = "0.0.0.0/0"
 }
 
-# --- IAM: SSM agent only (so the instance can be inspected without SSH) ------------------
+# --- IAM: the SSM agent (so the instance can be inspected without SSH) and its own figures ---
 
 resource "aws_iam_role" "nat" {
   name                 = "${var.name_prefix}-nat"
@@ -56,6 +56,24 @@ resource "aws_iam_role" "nat" {
 resource "aws_iam_role_policy_attachment" "nat_ssm" {
   role       = aws_iam_role.nat.name
   policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+}
+
+# Processor, memory, disk and network, sent by the CloudWatch agent. The agent itself is installed through SSM (module
+# observability) and not in user_data below: a changed user_data replaces the instance
+resource "aws_iam_role_policy" "nat_metrics" {
+  name = "write-own-metrics"
+  role = aws_iam_role.nat.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "WriteIntoThisNamespace"
+      Effect    = "Allow"
+      Action    = "cloudwatch:PutMetricData"
+      Resource  = "*" # the action knows no resource; the condition limits it
+      Condition = { StringEquals = { "cloudwatch:namespace" = var.metrics_namespace } }
+    }]
+  })
 }
 
 resource "aws_iam_instance_profile" "nat" {

@@ -33,12 +33,22 @@ run "every_alarm_watches_this_instance_for_ten_minutes" {
   }
 
   assert {
-    condition     = toset(keys(aws_cloudwatch_metric_alarm.this)) == toset(["disk-burst-low", "reads-slow", "storage-low"])
-    error_message = "The three alarms on the instance must exist."
+    condition     = toset(keys(aws_cloudwatch_metric_alarm.this)) == toset(["cpu-high", "disk-burst-low", "reads-slow", "storage-low"])
+    error_message = "The four alarms on the instance must exist."
   }
 }
 
 run "the_limits_are_in_the_units_of_the_metrics" {
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.this["cpu-high"].metric_name == "CPUUtilization"
+      && aws_cloudwatch_metric_alarm.this["cpu-high"].comparison_operator == "GreaterThanThreshold"
+      && aws_cloudwatch_metric_alarm.this["cpu-high"].statistic == "Average"
+      && aws_cloudwatch_metric_alarm.this["cpu-high"].threshold == 70
+    )
+    error_message = "The processor alarm must fire above 70 on average (the metric is in percent; its maximum is one busy minute)."
+  }
+
   assert {
     condition = (
       aws_cloudwatch_metric_alarm.this["disk-burst-low"].metric_name == "EBSByteBalance%"
@@ -172,6 +182,17 @@ run "the_rule_may_only_send_to_the_topic" {
     condition     = aws_iam_role.events.permissions_boundary == var.permissions_boundary_arn
     error_message = "The role must carry the permissions boundary."
   }
+}
+
+# The metric is in percent: 0.7 would ring all day
+run "rejects_a_processor_limit_as_a_fraction" {
+  command = plan
+
+  variables {
+    cpu_max_percent = 0.7
+  }
+
+  expect_failures = [var.cpu_max_percent]
 }
 
 run "rejects_a_burst_limit_that_is_no_percentage" {

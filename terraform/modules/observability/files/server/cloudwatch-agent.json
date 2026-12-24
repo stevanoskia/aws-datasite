@@ -1,0 +1,32 @@
+{
+  "agent": {
+    "metrics_collection_interval": 60,
+    "omit_hostname": true,
+    "run_as_user": "cwagent"
+  },
+  "metrics": {
+    "namespace": "${namespace}",
+    "metrics_collected": {
+      "cpu": {
+        "measurement": ["usage_active"],
+        "totalcpu": true,
+        "append_dimensions": { "Server": "${server}" }
+      },
+      "mem": {
+        "measurement": ["available_percent"],
+        "append_dimensions": { "Server": "${server}" }
+      },
+      "disk": {
+        "measurement": ["used_percent"],
+        "resources": ["/"],
+        "drop_device": true,
+        "append_dimensions": { "Server": "${server}" }
+      },
+      "net": {
+        "measurement": ["bytes_recv", "bytes_sent"],
+        "resources": ["ens5"],
+        "append_dimensions": { "Server": "${server}" }
+      }
+    }
+  }
+}

@@ -33,6 +33,21 @@ variable "app_instance_id" {
   type        = string
 }
 
+variable "nat_instance_id" {
+  description = "NAT server, which gets the CloudWatch agent like the monitoring server (its role's right is made by module nat-instance)"
+  type        = string
+}
+
+variable "metrics_namespace" {
+  description = "CloudWatch namespace of the monitoring and the NAT server's own figures; the dashboard \"Servers\" reads it"
+  type        = string
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9_-]+/[A-Za-z0-9_-]+$", var.metrics_namespace)) && !startswith(var.metrics_namespace, "AWS/")
+    error_message = "Name one namespace in full, as project/name: the right is limited to it, and AWS/ is reserved."
+  }
+}
+
 variable "db_security_group_id" {
   description = "Security group of the database (module rds-postgres): it lets the monitoring server's exporter in"
   type        = string
