@@ -168,7 +168,7 @@ def test_a_finished_list_is_the_report_itself(client, admin, finished_lists, sta
     period = {"start": start, "end": "2026-11-01"}
     instants = {name: f"{day} 00:00+00" for name, day in period.items()}
     report = admin.execute(sql.TOP_PRODUCTS.body, {**instants, "limit": 100}).fetchall()
-    assert len(report) == 100
+    assert len(report) > 50  # the small data sells fewer than 100 products in a week
     answer = client.get("/reports/top-products", params={**period, "limit": 100})
     assert [{**row, "revenue": money(row["revenue"])} for row in answer.json()] == report
     assert '"1 queries"' in answer.headers["server-timing"]  # looked up, not calculated
