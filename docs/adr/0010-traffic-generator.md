@@ -39,7 +39,7 @@ on disk throughput.
   product and order number would become a series of its own. Each run carries `profile` and `seed` labels.
 - **Background traffic:** a `traffic` container on the app server runs the `background` profile at 1.5 requests per second
   (stack variable `background_rate`; 0 removes the container). It uses only the endpoints marked `cheap`: customer by key,
-  product search (25 MB, stays in memory), daily sales from the materialized view, the inserts of events, orders and
+  product search (25 MB, stays in memory), daily sales from a table of finished sums, the inserts of events, orders and
   reviews, and the work on open orders (below). `cheap` means that the endpoint reads none of the big tables in full: `customers`, `orders`, `order_items`,
   `payments`, `reviews` and `events`, each above 40 MB in the full data set. The loadgen workflow measures it: right after
   the app starts, it sends the profile's 300 requests of seed 1 and reads PostgreSQL's per-table count of full reads

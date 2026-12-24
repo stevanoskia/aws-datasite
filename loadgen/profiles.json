@@ -15,7 +15,7 @@
     "product_search": { "kind": "read", "cost": "cheap", "reads": "all products (25 MB, stays in memory)" },
     "product_detail": { "kind": "read", "cost": "cheap", "reads": "product by key, its newest reviews through the index on product_id and created_at" },
     "top_products": { "kind": "read", "cost": "scan", "reads": "the orders of a period and their lines: 0.1 GB for a month, 0.4 GB for a quarter" },
-    "daily_sales": { "kind": "read", "cost": "cheap", "reads": "the materialized view mv_daily_sales (10 MB)" },
+    "daily_sales": { "kind": "read", "cost": "cheap", "reads": "the table daily_sales (10 MB)" },
     "event_counts": { "kind": "read", "cost": "cheap", "reads": "the events of a week, through the BRIN index on created_at" },
     "add_event": { "kind": "write", "cost": "cheap", "reads": "one insert" },
     "place_order": { "kind": "write", "cost": "cheap", "reads": "prices and stock by key, three inserts" },

@@ -49,6 +49,27 @@ itself, in the table `ops.size_history`: **every weekday at 18:30**, half an hou
 `stats_since` makes the days addable: the scans of a period are the last snapshot of each counting period, summed. The dashboard
 *Storage and indexes* does that for every index, and shows the sizes day by day ([ADR-0009](0009-metrics-prometheus-grafana.md)).
 
+### Daily upkeep
+Some of what the shop shows is too expensive to calculate for every request, and the planner statistics of the large tables would never be
+renewed by themselves (see Consequences). A script does both **every weekday at 07:20**, after the servers have started:
+
+| Step | What it does | Read, temporary files (measured on a copy) |
+|---|---|---|
+| Ratings of the products | Refreshes the materialized view `mv_product_rating` without blocking its readers | 146 MB, 26 MB |
+| Daily sales | Calculates the last 35 days of the table `daily_sales` again | 85 MB, 74 MB |
+| Best-selling products | Stores the 100 best of the last 7, 30 and 90 finished days in `top_products_lists`, and those of the three periods that the load tests ask for | 434 MB, 398 MB |
+| Statistics, on Mondays only | `ANALYZE` of the nine tables that change or are large | 1.1 GB, none |
+
+| Part | Choice |
+|---|---|
+| Start | EventBridge Scheduler and SSM, like the size snapshot |
+| Script | [`upkeep.sh`](../../terraform/modules/app-deploy/scripts/upkeep.sh): `psql` from the migration image, as `shop_migrate`. It holds the deploy lock, so it never runs next to a deploy, a migration or a load test, and the background traffic pauses meanwhile |
+| SQL | Two functions, `ops.refresh_daily_sales` and `ops.refresh_top_products` ([0019](../../db/migrations/0019_daily_upkeep.sql)) |
+| A step that fails | The others still run, and what it should have replaced stays as it was. The run ends with exit code 40, and the [morning check](../../scripts/morning_check.py) reports it, as it does a run that is missing |
+
+**Daily sales are a table, not a materialized view,** because PostgreSQL always calculates a materialized view in full: 1.4 GB read and as much
+again in temporary files, for 35 days that can still change. How the app uses the lists: [ADR-0007](0007-application.md#kept-reports).
+
 ## Alternatives considered
 
 | Option | Why not chosen |
@@ -63,6 +84,11 @@ itself, in the table `ops.size_history`: **every weekday at 18:30**, half an hou
 | Size snapshot by `pg_cron`, inside the database | A third library to load, which needs a restart; the PostgreSQL image of the tests doesn't have it, so the job could not be tested |
 | Size snapshot by a scheduled GitHub workflow | Starts late at busy times, and would need a login into the account every day |
 | Sizes only as metrics | Kept 30 days, and the database exporter knows neither the size nor the scans of a single index |
+| Daily sales: refresh the whole materialized view every day | 1,355 MB read and 1,418 MB of temporary files instead of 85 and 74 MB, for the same rows |
+| `ANALYZE` every day | 1.1 GB read each time. It corrects the planner's estimate, but no statement was found that gets a cheaper plan by it within a week |
+| `ANALYZE` through lower autovacuum limits per table | It would come at any time of the day, next to the requests |
+| Best-selling products: one statement for the three periods | Reads 30 % fewer pages but needs as many temporary files, and is a second statement beside the app's own that has to give the same answer |
+| Upkeep in the evening, before the stop | The lists would lack the day that has just ended for the whole next day |
 
 ## Consequences
 - **Memory:** the data will be several times larger than memory, so plans and I/O matter.
@@ -88,8 +114,12 @@ itself, in the table `ops.size_history`: **every weekday at 18:30**, half an hou
   analyzes it when a twentieth changed. The background traffic adds about 6,300 rows a day (4,500 events, 1,000 orders,
   720 reviews) and changes the status of up to 9,700 orders and their payments, in tables of 0.1 to 15 million rows. So no
   large table reaches either limit within a day. `orders` therefore has a limit of its own, 2,000 dead rows
-  ([INV-07](../investigations/07-cleanup.md)). The other large tables, and the planner statistics of all of them, are not maintained automatically.
-  `pg_stat_statements` holds at most one working day.
+  ([INV-07](../investigations/07-cleanup.md)). The planner statistics of all of them are renewed by the daily upkeep on Mondays; the dead rows of the
+  other large tables are not removed automatically. `pg_stat_statements` holds at most one working day.
+- **The upkeep looks back 35 days:** an order that is cancelled or returned later than that stays in the daily sales. `ops.refresh_daily_sales` takes
+  an earlier day by hand.
+- **Daily sales end with yesterday** (UTC). At the weekend nothing is calculated, so on Monday until 07:20 they end with Thursday.
+- **The background traffic pauses during the upkeep,** and a deploy or a load test that starts meanwhile waits for it.
 - **The size history has gaps:** no snapshot on weekends, and none on a day when the servers are stopped before 18:30. What happens
   between 18:30 and the stop is counted nowhere.
 - **Every reload of the settings,** each morning's start included, logs that RDS's own `unix_socket_permissions` needs a
@@ -124,6 +154,20 @@ reported, that no password stays behind), the schedule's module has offline test
 evening stop and of the morning check together. 26 mistakes planted one at a time in the script, the modules and the morning check: all
 caught. The IAM simulator allows a role with the project's boundary to run `datasite-snapshot`, and refuses it `datasite-migrate`.
 
+The daily upkeep was tried before it was built, on a copy with all 41.7 million rows and 18,000 newer orders, in the pipeline
+([script](../../db/investigations/09-daily-upkeep.sh)). Pages and temporary files carry over to RDS, times don't:
+
+| Question | Result |
+|---|---|
+| Are the finished lists what the report would answer? | Yes: 600 places, no difference. Reading a list takes 36 pages |
+| Do the last 35 days give the same daily sales as a full calculation? | Yes, no row is different |
+| Does the refresh of the ratings block a reader? | A reader waited 28 ms at most; without `concurrently` 334 ms, the whole refresh |
+| What does `ANALYZE` change? | The newest 7 days: 1 order expected before, 5,594 after, 4,717 in fact. The report of these days reads the same pages with both |
+
+[`db/tests/schema.sql`](../../db/tests/schema.sql) checks both functions on PostgreSQL 18: only finished days, days in UTC whatever the session's time
+zone is, changes inside the 35 days, days that were missed, old lists removed, nothing changeable by the app. The server's script runs against
+stand-ins like the snapshot's; 24 mistakes planted one at a time in it, the schedule and the morning check were all caught.
+
 In the account:
 - The settings applied at a reload, without a restart; the log lists each changed parameter, and the next plan showed no
   changes.
@@ -146,5 +190,4 @@ In the account:
 
 ## Outcome and further improvements
 The database is private, encrypted and ready for the investigations. Recommended improvements: clients verify the server's certificate
-(`sslmode=verify-full`), longer backup retention on a paid plan, and planner statistics that are renewed regularly (a scheduled `ANALYZE` of the
-large tables).
+(`sslmode=verify-full`) and longer backup retention on a paid plan.

@@ -63,7 +63,7 @@ class Metrics:
         )
         self.report_answers = Counter(
             "shop_report_answers",
-            "Answers of the kept reports: kept, calculated or refused as busy",
+            "Answers of the kept reports: kept, stored in the database, calculated or refused as busy",
             ["report", "source"],
             registry=self.registry,
         )

@@ -46,6 +46,13 @@ case "$1" in
           case "$argument" in *:/run/secrets/pgpass:ro) cp "${argument%:/run/secrets/pgpass:ro}" "$FAKE/passfile_seen" ;; esac
         done
         [ -e "$FAKE/database_away" ] && exit 2; echo "size snapshot: 34 rows"; exit 0 ;;
+      *PGAPPNAME=daily-upkeep*)
+        for argument in "$@"; do
+          case "$argument" in *:/run/secrets/pgpass:ro) cp "${argument%:/run/secrets/pgpass:ro}" "$FAKE/passfile_seen" ;; esac
+        done
+        if [ -e "$FAKE/step_fails" ] && [[ "$image" == *"$(cat "$FAKE/step_fails")"* ]]; then exit 3; fi  # $image: the statement
+        case "$image" in select*) echo 300 ;; esac
+        exit 0 ;;
       # Can the server write to its log group? (a container with the awslogs driver can't start otherwise)
       *awslogs-stream=preflight*) [ -e "$FAKE/logs_down" ] && exit 1; exit 0 ;;
       *" -d "*)
@@ -102,6 +109,8 @@ class Server:
             path.mkdir(parents=True)
         python = sys.executable  # "python3" on Windows can be a shortcut to the Microsoft Store
         programs = {"docker": DOCKER, "curl": CURL, "aws": AWS, "sleep": "", "flock": "", "chown": "",
+                    # The upkeep asks for the weekday, everything else for the real time
+                    "date": 'if [ "$*" = "-u +%u" ]; then cat "$FAKE/weekday"; else exec /usr/bin/date "$@"; fi',
                     "install": 'mkdir -p "${@: -1}"', "python3": f'"{Path(python).as_posix()}" "$@"'}  # fmt: skip
         for name, body in programs.items():
             (self.bin / name).write_text(f"#!/usr/bin/env bash\n{body}\n", newline="\n")
@@ -109,9 +118,9 @@ class Server:
         self.values = {**settings(), "REPOSITORY": REPOSITORY, "REGION": "eu-north-1", "DB_ADDRESS_PARAMETER": "/test/db/address",
                        "STATE": self.state.as_posix(), "RUN_DIR": self.run_dir.as_posix(), "APP_UID": "10001", "CONTAINER": "test-app",
                        "PROMETHEUS_ADDRESS_PARAMETER": "/test/obs/prometheus", "PORT": "8000", "APP_SECRET": "test/app-db", "MIGRATE_SECRET": "test/migrate-db",
-                       "AGENTS_PROJECT": "test-agents",
+                       "AGENTS_PROJECT": "test-agents", "DATA_END": "2026-11-01", "LOCK_WAIT": "600", "STEP_TIMEOUT": "300",
                        "LOG_GROUP": "/test/app"}  # fmt: skip
-        self.set(schema_code="0", migrate_code="0", healthy=TAG, images=f"{TAG} {OLD} {'c' * 40}")
+        self.set(schema_code="0", migrate_code="0", weekday="2", healthy=TAG, images=f"{TAG} {OLD} {'c' * 40}")
 
     def set(self, **files: str) -> None:
         for name, text in files.items():
@@ -153,8 +162,8 @@ def server(tmp_path):
 
 def test_every_setting_the_scripts_use_is_defined_by_terraform():
     defined = set(settings())
-    for script in ("deploy", "migrate", "banner", "snapshot"):
-        used = set(re.findall(r"\$\{?([A-Z][A-Z_]+)", (MODULE / f"scripts/{script}.sh").read_text()))
+    for script in ("deploy", "migrate", "banner", "snapshot", "upkeep"):
+        used = set(re.findall(r"\$\{?([A-Z][A-Z_]+)", (MODULE / f"scripts/{script}.sh").read_text())) - {"SECONDS"}  # bash's own clock
         assert used <= defined, f"{script}.sh uses undefined settings: {used - defined}"
 
 
@@ -373,3 +382,73 @@ def test_a_size_snapshot_that_was_not_saved_is_reported(server, problem):
     code, output = server.run("snapshot")
     assert code != 0 and "rows" not in output
     assert list(server.run_dir.glob("shop-snapshot.*")) == []
+
+
+STEPS = [
+    "refresh materialized view concurrently shop.mv_product_rating",
+    "select ops.refresh_daily_sales()",
+    "select ops.refresh_top_products((now() at time zone 'UTC')::date)",
+    "select ops.refresh_top_products('2026-11-01')",
+]
+
+
+def steps_of(server) -> list[str]:
+    """The statements of the upkeep, and what happened to the background traffic around them."""
+    log = [line for line in server.read("docker.log").splitlines() if line.startswith(("stop", "start")) or "daily-upkeep" in line]
+    return [line.split("ON_ERROR_STOP=1 -c ")[-1] for line in log]
+
+
+@pytest.mark.parametrize("weekday", ["1", "2", "5"])
+def test_the_upkeep_runs_its_steps_while_the_background_traffic_pauses(server, weekday):
+    server.deployed_before(OLD)
+    server.set(traffic="4f5e6d", weekday=weekday)
+    code, output = server.run("upkeep")
+    assert code == 0 and "upkeep done" in output
+    assert "done    top products until yesterday: 300 rows" in output
+    steps = steps_of(server)
+    statistics = [step for step in steps if step.startswith("analyze ")]
+    assert [step for step in steps if step not in statistics] == ["stop 4f5e6d", *STEPS, "start 4f5e6d"]
+    assert len(statistics) == (1 if weekday == "1" else 0)  # reads more than all other steps together: once a week
+    command = [line for line in server.read("docker.log").splitlines() if "refresh_daily_sales" in line][0]
+    for part in (f"{REPOSITORY}:migrate-{OLD} psql", "PGUSER=shop_migrate", "PGHOST=db.internal.example", "PGSSLMODE=verify-full", "lock_timeout=10s",
+                 "statement_timeout=300s", "--read-only", "--cap-drop ALL"):  # fmt: skip
+        assert part in command
+    assert server.read("passfile_seen") == f"*:*:*:*:{PASSWORD}"
+    assert PASSWORD not in output and PASSWORD not in server.read("docker.log")
+    assert list(server.run_dir.glob("shop-upkeep.*")) == []
+
+
+@pytest.mark.parametrize("fails", ["mv_product_rating", "refresh_daily_sales", "UTC", "2026-11-01", "analyze"])
+def test_a_step_of_the_upkeep_that_fails_is_reported_and_the_others_still_run(server, fails):
+    server.deployed_before(OLD)
+    server.set(traffic="4f5e6d", weekday="1", step_fails=fails)
+    code, output = server.run("upkeep")
+    assert (code, output.count("FAILED  "), output.count("done    ")) == (40, 1, 4)
+    assert "upkeep done" not in output
+    steps = steps_of(server)
+    assert len(steps) == 7 and (steps[0], steps[-1]) == ("stop 4f5e6d", "start 4f5e6d")
+    assert list(server.run_dir.glob("shop-upkeep.*")) == []
+
+
+@pytest.mark.parametrize("problem", ["registry_down", "secret_down", "nothing_deployed"])
+def test_an_upkeep_that_cannot_start_leaves_the_traffic_alone_and_is_reported(server, problem):
+    server.set(traffic="4f5e6d")
+    if problem != "nothing_deployed":
+        server.deployed_before(OLD)
+        server.set(**{problem: "yes"})
+    code, _ = server.run("upkeep")
+    assert code not in (0, 40) and steps_of(server) == []
+
+
+def test_the_upkeep_knows_every_table_and_ends_before_ssm_would_end_it():
+    script, main = (MODULE / "scripts/upkeep.sh").read_text(), (MODULE / "main.tf").read_text()
+    migrations = "".join(path.read_text(encoding="utf-8") for path in sorted((MODULE.parents[2] / "db/migrations").glob("*.sql")))
+    tables = set(re.findall(r"^create table shop\.(\w+)", migrations, re.MULTILINE))
+    assert set(re.findall(r"shop\.(\w+)", script.split('step "statistics"')[1])) == tables - {"categories", "top_products_lists"}  # tiny
+    # Ended by SSM, the script could not start the background traffic again
+    lock, step = map(int, re.search(r"upkeep_waits = \{ lock = (\d+), step = (\d+) \}", main).groups())
+    longest = int(re.search(r'"upkeep"\n\s*inputs = \{\n\s*timeoutSeconds = "(\d+)"', main).group(1))
+    assert lock + len(re.findall(r"^ *step \"", script, re.MULTILINE)) * (step + 10) + 120 <= longest
+    # One lock for everything that must not meet
+    for name in ("deploy", "migrate", "upkeep"):
+        assert 'exec 9> "$RUN_DIR/shop-deploy.lock"' in (MODULE / f"scripts/{name}.sh").read_text()

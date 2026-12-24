@@ -2,8 +2,7 @@
 
 begin;
 truncate shop.events, shop.reviews, shop.payments, shop.order_items, shop.orders,
-  shop.inventory, shop.products, shop.customers, shop.categories restart identity;
+  shop.inventory, shop.products, shop.customers, shop.categories, shop.daily_sales, shop.top_products_lists restart identity;
 drop schema if exists gen cascade;
 commit;
-refresh materialized view shop.mv_daily_sales;
 refresh materialized view shop.mv_product_rating;

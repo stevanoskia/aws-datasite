@@ -29,7 +29,7 @@ from .models import (
     StatusChange,
 )
 from .observe import Metrics, ObserveMiddleware, error_answer, log, setup_logging
-from .reports import KeptReports
+from .reports import Answer, KeptReports
 from .settings import Settings
 
 # status now -> status it may change to -> what happens to its payment
@@ -187,18 +187,24 @@ def add_routes(app: FastAPI, database: Database, metrics: Metrics, settings: Set
 
     kept = KeptReports([sql.TOP_PRODUCTS, sql.EVENT_COUNTS], metrics, keep=settings.report_keep_seconds)
 
-    def report(response: Response, query: sql.Query, **values) -> list[dict]:
+    def report(response: Response, query: sql.Query, look_up=None, **values) -> list[dict]:
         def calculate() -> list[dict]:
             with database.session() as db:
                 return db.all(query, **values)
 
-        rows, age = kept.get(query, values, calculate)
+        rows, age = kept.get(query, values, calculate, look_up)
         response.headers["Age"] = str(int(age))
         return rows
 
     @app.get("/reports/top-products")
     def top_products(period: Annotated[Period, Depends()], response: Response, limit: Limit = 10):
-        return report(response, sql.TOP_PRODUCTS, start=period.start, end=period.end, limit=limit)
+        def finished_list() -> Answer | None:
+            with database.session() as db:
+                rows = db.all(sql.TOP_PRODUCTS_LIST, start_day=period.start_day, end_day=period.end_day, limit=limit)
+            ages = [row.pop("age") for row in rows]
+            return (rows, ages[0]) if rows else None
+
+        return report(response, sql.TOP_PRODUCTS, finished_list, start=period.start, end=period.end, limit=limit)
 
     @app.get("/reports/daily-sales")
     def daily_sales(period: Annotated[Period, Depends()], category_id: CategoryId = None):

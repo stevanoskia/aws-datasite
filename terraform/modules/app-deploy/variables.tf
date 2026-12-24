@@ -58,6 +58,16 @@ variable "agents_project" {
   type        = string
 }
 
+variable "generated_data_end" {
+  description = "The day on which the generated data ends (not included). The load tests ask for periods until then, so their lists of top products are made too"
+  type        = string
+
+  validation {
+    condition     = can(regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$", var.generated_data_end))
+    error_message = "Must be a day such as 2026-11-01."
+  }
+}
+
 variable "log_group_name" {
   description = "CloudWatch log group the app's container writes to (the server's role may write into it)"
   type        = string

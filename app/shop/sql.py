@@ -183,11 +183,26 @@ TOP_PRODUCTS = Query(
     prepare=False,
 )
 
+# The finished list of a period, made by the daily upkeep (ops.refresh_top_products). A weekend and one run that failed are
+# bridged; a list that is older counts as missing, and the report is calculated
+TOP_PRODUCTS_LIST = Query(
+    "top_products_list",
+    """
+    select l.product_id, p.name, l.units, l.revenue, extract(epoch from now() - l.calculated_at)::float8 as age
+    from shop.top_products_lists l
+    join shop.products p on p.id = l.product_id
+    where l.start_day = %(start_day)s and l.end_day = %(end_day)s and l.rank <= %(limit)s
+      and l.calculated_at > now() - interval '4 days'
+    order by l.rank
+    """,
+)
+
+# Finished days only: the daily upkeep adds yesterday
 DAILY_SALES = Query(
     "daily_sales",
     """
     select day, sum(units) as units, sum(revenue) as revenue
-    from shop.mv_daily_sales
+    from shop.daily_sales
     where day >= %(start)s and day < %(end)s
       and (%(category_id)s::integer is null or category_id = %(category_id)s::integer)
     group by day

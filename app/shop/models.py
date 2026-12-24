@@ -66,10 +66,10 @@ class NewEvent(Body):
 
 
 class Period:
-    """A range of days in UTC: start is included, end is not. Without values: the last 30 days."""
+    """A range of days in UTC: start is included, end is not. Without values: the last 30 finished days."""
 
     def __init__(self, start: Day = None, end: Day = None) -> None:
-        self.end_day = end or datetime.now(UTC).date() + timedelta(days=1)
+        self.end_day = end or datetime.now(UTC).date()
         self.start_day = start or self.end_day - timedelta(days=30)
         if not timedelta(0) < self.end_day - self.start_day <= timedelta(days=366):
             raise HTTPException(422, "the period must be 1 to 366 days long")

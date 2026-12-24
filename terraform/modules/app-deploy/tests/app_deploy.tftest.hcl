@@ -27,6 +27,7 @@ variables {
   migrate_secret_name          = "test/migrate-db"
   log_group_name               = "/test/app"
   agents_project               = "test-agents"
+  generated_data_end           = "2026-11-01"
 }
 
 run "the_app_s_output_goes_to_its_log_group" {
@@ -107,6 +108,34 @@ run "the_size_snapshot_takes_no_input_and_gets_what_it_needs" {
       && !strcontains(aws_ssm_document.snapshot.content, "test/app-db")
     )
     error_message = "The snapshot's document must run in bash, stop at the first error, and know the image, the database and the migration login (not the app's)."
+  }
+}
+
+run "the_daily_upkeep_takes_no_input_and_gets_what_it_needs" {
+  assert {
+    condition     = !can(jsondecode(aws_ssm_document.upkeep.content).parameters)
+    error_message = "The upkeep's document must take no input: only the schedule runs it."
+  }
+
+  assert {
+    condition = (
+      aws_ssm_document.upkeep.name == "testshop-upkeep"
+      && jsondecode(aws_ssm_document.upkeep.content).mainSteps[0].inputs.runCommand[0] == "#!/bin/bash"
+      && contains(jsondecode(aws_ssm_document.upkeep.content).mainSteps[0].inputs.runCommand, "set -euo pipefail")
+      && length(setintersection(jsondecode(aws_ssm_document.upkeep.content).mainSteps[0].inputs.runCommand, [
+        "REPOSITORY='123456789012.dkr.ecr.eu-north-1.amazonaws.com/test/app'",
+        "DB_ADDRESS_PARAMETER='/test/db/address'",
+        "STATE='/etc/shop'",
+        "RUN_DIR='/run'",
+        "MIGRATE_SECRET='test/migrate-db'",
+        "AGENTS_PROJECT='test-agents'",
+        "DATA_END='2026-11-01'",
+        "LOCK_WAIT='600'",
+        "STEP_TIMEOUT='300'",
+      ])) == 9
+      && !strcontains(aws_ssm_document.upkeep.content, "test/app-db")
+    )
+    error_message = "The upkeep's document must run in bash, stop at the first error, and know the image, the database, the migration login (not the app's), the traffic to pause and its limits."
   }
 }
 

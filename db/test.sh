@@ -26,7 +26,7 @@ if [ -z "${PGHOST:-}" ]; then
 fi
 
 export PGOPTIONS="-c client_min_messages=warning"
-psql -X -q -d postgres -v ON_ERROR_STOP=1 -c "drop database if exists migration_test" -c "drop role if exists shop_app, shop_migrate, shop_monitor, shop_owner" -c "create database migration_test"
+psql -X -q -d postgres -v ON_ERROR_STOP=1 -c "drop database if exists migration_test" -c "drop database if exists migration_upgrade" -c "drop role if exists shop_app, shop_migrate, shop_monitor, shop_owner" -c "create database migration_test"
 export PGDATABASE=migration_test
 fail() { echo "FAILED: $1" >&2; exit 1; }
 refused() { if "$@" > /dev/null 2>&1; then fail "this should have been refused: $1 ${2:-}"; fi; }
@@ -36,6 +36,27 @@ count() { psql -X -At -v ON_ERROR_STOP=1 -c "$1" | tr -d '\r'; }
 files="$(ls migrations/*.sql | wc -l | tr -d ' ')"
 bash migrate.sh | grep -q "^$files applied" || fail "not every migration was applied to an empty database"
 bash migrate.sh | grep -q "^0 applied" || fail "a second run applied something again"
+
+# 1b. the daily sales become a table and keep every row: a mix-up of two columns would stay for ever, only the last 35 days are calculated again
+mkdir "$work/before"
+for file in migrations/*.sql; do
+  if [[ "$(basename "$file")" < "0019" ]]; then cp "$file" "$work/before/"; fi
+done
+upgraded() { PGDATABASE=migration_upgrade "$@"; }
+psql -X -q -d postgres -v ON_ERROR_STOP=1 -c "create database migration_upgrade"
+upgraded env MIGRATIONS_DIR="$work/before" bash migrate.sh > /dev/null
+upgraded psql -X -q -v ON_ERROR_STOP=1 << 'EOF'
+insert into shop.categories (name) select 'Category ' || n from generate_series(1, 9) n;
+insert into shop.customers (email, full_name, country) values ('a@example.com', 'Ann', 'DE');
+insert into shop.products (category_id, sku, name, price) values (4, 'B-1', 'Book', 10.00), (9, 'G-1', 'Game', 25.50);
+insert into shop.orders (customer_id, status, total, created_at) values (1, 'delivered', 0, '2026-01-01 12:00+00'), (1, 'paid', 0, '2026-02-02 12:00+00');
+insert into shop.order_items values (1, 1, 1, 7, 10.00), (1, 2, 2, 3, 25.50), (2, 1, 1, 5, 10.00);
+refresh materialized view shop.mv_daily_sales;
+create table public.sales_before as table shop.mv_daily_sales;
+EOF
+upgraded bash migrate.sh > /dev/null
+[ "$(upgraded count "select count(*) from shop.daily_sales natural join public.sales_before")" = "3" ] || fail "the table of the daily sales is not what the stored view was"
+psql -X -q -d postgres -c "drop database migration_upgrade"
 
 # 2. a migration that was applied must not change
 mkdir "$work/changed"
@@ -162,6 +183,11 @@ refused as_app "$second_password" "delete from public.schema_migrations"
 refused as_migrate psql -X -w -c "create role intruder login"
 as_migrate psql -X -q -At -v ON_ERROR_STOP=1 -c "select 'size snapshot: ' || ops.take_size_snapshot() || ' rows'" 2>&1 | grep -q "^size snapshot: [1-9]" \
   || fail "the migration login cannot take a size snapshot (the daily one runs as this login)"
+# ... and the daily upkeep (ANALYZE without the right to it only warns)
+as_migrate psql -X -q -At -v ON_ERROR_STOP=1 -c "refresh materialized view concurrently shop.mv_product_rating" -c "select ops.refresh_daily_sales()" \
+  -c "select ops.refresh_top_products('2026-11-01')" -c "analyze shop.orders, shop.daily_sales" > "$work/out.log" 2>&1 \
+  || { cat "$work/out.log" >&2; fail "the migration login cannot do the daily upkeep"; }
+if grep -qi "skipping" "$work/out.log"; then fail "the migration login cannot analyze the tables"; fi
 psql -X -q -c "drop table shop.added_later" -c "delete from public.schema_migrations where version in ('9998_added_later', '9999_added_index')"
 
 # 6b. the monitoring login (exporter, Grafana): statistics of every session, no table data, at most 4 connections, no long statements
@@ -192,6 +218,12 @@ quiet bash seed/seed.sh small
 quiet psql -X -q -v ON_ERROR_STOP=1 -f seed/checks.sql
 first="$(fingerprint)"
 [ -n "$first" ] || fail "no fingerprint"
+
+# The upkeep calculates a part of the daily sales again: on the same data they stay the same
+sales() { count "select count(*) || ' ' || md5(string_agg(s::text, '' order by day, category_id)) from shop.daily_sales s"; }
+sales_before="$(sales)"
+count "select ops.refresh_daily_sales('2026-09-27')" > /dev/null
+[ "$(sales)" = "$sales_before" ] || fail "calculating the last days of the sales again changed them"
 refused timeout 60 bash seed/seed.sh full # another size on top of existing data
 
 # The same load again while the traffic goes on. Nothing refuses an event number that is used twice, so none may come back

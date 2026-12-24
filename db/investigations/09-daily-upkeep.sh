@@ -44,6 +44,8 @@ loads=()
 for step in load_orders load_reviews load_events; do q -c "call gen.$step()" > /dev/null & loads+=($!); done
 for load in "${loads[@]}"; do wait "$load"; done
 q -c "vacuum (analyze)" -c "select gen.finish()" > /dev/null
+# This trial compares the stored view of the daily sales with a table. Migration 0019 made that table: here the view again, as it was
+{ echo "drop view shop.mv_daily_sales;"; sed -n '/^create materialized view shop.mv_daily_sales/,/;$/p; /mv_daily_sales_key/p' migrations/0003_views.sql; } | q
 unset PGOPTIONS
 echo "loaded in $((SECONDS - started)) s"
 

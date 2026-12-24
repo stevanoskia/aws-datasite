@@ -8,6 +8,8 @@ from uuid import uuid4
 import psycopg
 import pytest
 
+from shop import sql
+
 WHALE = 1  # one of the five customers with very many orders
 
 
@@ -153,12 +155,44 @@ def test_top_products_find_an_order_whose_number_does_not_fit_its_time(client, a
     assert (top["product_id"], top["units"], money(top["revenue"])) == (product, 2, Decimal("200000.00"))
 
 
+@pytest.fixture
+def finished_lists(admin):
+    """The lists that the daily upkeep makes, for the periods until the last generated day."""
+    admin.execute("select ops.refresh_top_products('2026-11-01')")
+    yield
+    admin.execute("delete from shop.top_products_lists")
+
+
+@pytest.mark.parametrize("start", ["2026-10-25", "2026-10-02", "2026-08-03"])
+def test_a_finished_list_is_the_report_itself(client, admin, finished_lists, start):
+    period = {"start": start, "end": "2026-11-01"}
+    instants = {name: f"{day} 00:00+00" for name, day in period.items()}
+    report = admin.execute(sql.TOP_PRODUCTS.body, {**instants, "limit": 100}).fetchall()
+    assert len(report) == 100
+    answer = client.get("/reports/top-products", params={**period, "limit": 100})
+    assert [{**row, "revenue": money(row["revenue"])} for row in answer.json()] == report
+    assert '"1 queries"' in answer.headers["server-timing"]  # looked up, not calculated
+    assert client.get("/reports/top-products", params={**period, "limit": 7}).json() == answer.json()[:7]
+
+
+def test_a_finished_list_gets_old_and_then_counts_as_missing(client, admin, finished_lists):
+    def ask(days: int, limit: int):  # every limit is a question of its own: no kept answer
+        admin.execute("update shop.top_products_lists set calculated_at = now() - make_interval(days => %s)", (days,))
+        answer = client.get("/reports/top-products", params={"start": "2026-10-25", "end": "2026-11-01", "limit": limit})
+        return answer.headers["server-timing"], int(answer.headers["age"])
+
+    timing, age = ask(3, 11)
+    assert '"1 queries"' in timing and 3 * 86400 <= age < 3 * 86400 + 60
+    timing, age = ask(4, 12)
+    assert '"2 queries"' in timing and age < 60
+
+
 def test_daily_sales(client, admin):
     period = {"start": "2026-01-01", "end": "2026-01-08"}
     rows = client.get("/reports/daily-sales", params=period).json()
     assert [row["day"] for row in rows] == [f"2026-01-0{day}" for day in range(1, 8)]
     revenue = admin.execute(
-        "select sum(revenue) as revenue from shop.mv_daily_sales where day between '2026-01-01' and '2026-01-07'"
+        "select sum(revenue) as revenue from shop.daily_sales where day between '2026-01-01' and '2026-01-07'"
     ).fetchone()["revenue"]
     assert sum(money(row["revenue"]) for row in rows) == revenue
 
@@ -171,12 +205,12 @@ def test_event_counts(client, admin):
     assert expected and client.get("/reports/events", params={"start": "2026-01-01", "end": "2026-02-01"}).json() == expected
 
 
-@pytest.mark.parametrize("report", ["top-products", "events"])
-def test_a_report_asked_again_gives_the_same_answer_without_the_database(client, report):
+@pytest.mark.parametrize("report, queries", [("top-products", 2), ("events", 1)])  # 2: is there a finished list?
+def test_a_report_asked_again_gives_the_same_answer_without_the_database(client, report, queries):
     # A period that no other test asks for: its first answer is calculated
     first, second = (client.get(f"/reports/{report}", params={"start": "2026-03-03", "end": "2026-03-17"}) for _ in range(2))
     assert first.json() and first.json() == second.json()
-    assert '"1 queries"' in first.headers["server-timing"] and '"0 queries"' in second.headers["server-timing"]
+    assert f'"{queries} queries"' in first.headers["server-timing"] and '"0 queries"' in second.headers["server-timing"]
 
 
 # --- Placing orders ------------------------------------------------------------------------

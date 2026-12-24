@@ -40,6 +40,8 @@ DATABASE = f"{PROJECT}-db"
 ALARMS = [f"{DATABASE}-{name}" for name in ("cpu-high", "disk-burst-low", "logins-failed", "reads-slow", "storage-low")] + [f"{PROJECT}-obs-silent"]
 INSTALLS = ["datasite-app-stack", "datasite-nat-metrics", "datasite-obs-metrics", "datasite-obs-stack"]
 SNAPSHOT, SNAPSHOT_AT = "datasite-snapshot", time(18, 30)  # weekdays: the sizes and the use of the tables and indexes
+UPKEEP, UPKEEP_AT = "datasite-upkeep", time(7, 20)  # weekdays: the stored sales, ratings and lists of top products
+RUN_LONGEST = timedelta(minutes=45)  # after that, SSM ends the upkeep
 REGISTRY = f"{PROJECT}/app"
 # The targets of app/Dockerfile, and what stands before the commit in their tags. The size snapshot runs in the second one
 IMAGES = {"app": "", "migrate": "migrate-"}
@@ -210,18 +212,29 @@ def installs(now: datetime) -> Row:
     return Row("SSM associations", FINDING if bad else OK, ", ".join(bad) or f"all {len(INSTALLS)} Success")
 
 
-def size_snapshot(now: datetime) -> Row:
-    due = today_at(now, SNAPSHOT_AT)
+def scheduled_run(name: str, document: str, at: time, now: datetime) -> Row:
+    """The newest run of a script that a schedule starts every weekday. In its first 10 minutes the one before counts."""
+    due = today_at(now, at)
     while due > now - timedelta(minutes=10) or due.weekday() >= 5:
         due -= timedelta(days=1)
-    runs = aws("ssm", "list-commands", "--filters", f"key=DocumentName,value={SNAPSHOT}")["Commands"]
+    runs = aws("ssm", "list-commands", "--filters", f"key=DocumentName,value={document}")["Commands"]
     if not runs:
-        return Row("Size snapshot", FINDING, f"never ran, expected {due:%a %H:%M}")
+        return Row(name, FINDING, f"never ran, expected {due:%a %H:%M}")
     last = max(runs, key=lambda run: berlin(run["RequestedDateTime"]))
     when = berlin(last["RequestedDateTime"])
     if when < due:
-        return Row("Size snapshot", FINDING, f"last run {when:%a %Y-%m-%d %H:%M}, expected {due:%a %H:%M}")
-    return Row("Size snapshot", OK if last["Status"] == "Success" else FINDING, f"{last['Status']}, {when:%a %H:%M}")
+        return Row(name, FINDING, f"last run {when:%a %Y-%m-%d %H:%M}, expected {due:%a %H:%M}")
+    if last["Status"] in ("Pending", "InProgress") and now - when < RUN_LONGEST:
+        return Row(name, NOT_CHECKED, f"still running since {when:%a %H:%M}")
+    return Row(name, OK if last["Status"] == "Success" else FINDING, f"{last['Status']}, {when:%a %H:%M}")
+
+
+def size_snapshot(now: datetime) -> Row:
+    return scheduled_run("Size snapshot", SNAPSHOT, SNAPSHOT_AT, now)
+
+
+def daily_upkeep(now: datetime) -> Row:
+    return scheduled_run("Daily upkeep", UPKEEP, UPKEEP_AT, now)
 
 
 def newer_build(name: str, tag: str, pinned: str) -> str | None:
@@ -358,6 +371,7 @@ CHECKS = {
     "CloudWatch alarms": alarms,
     "SSM associations": installs,
     "Size snapshot": size_snapshot,
+    "Daily upkeep": daily_upkeep,
     "Image scan": image_scan,
     "Database events": events,
     "App requests": requests,

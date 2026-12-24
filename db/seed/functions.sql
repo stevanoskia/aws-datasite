@@ -368,7 +368,7 @@ begin
   -- The events have no index on their number, so the highest one is not looked up in the table (1.4 GB). It never goes back either:
   -- the traffic may have added events, and nothing would refuse a number that is used twice
   perform setval(pg_get_serial_sequence('shop.events', 'id'), greatest((select last_value from shop.events_id_seq), (select events from gen.settings)));
-  refresh materialized view shop.mv_daily_sales;
+  perform ops.refresh_daily_sales('-infinity');
   refresh materialized view shop.mv_product_rating;
   return 'finished';
 end

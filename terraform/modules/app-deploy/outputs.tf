@@ -17,3 +17,8 @@ output "snapshot_document_name" {
   description = "SSM document that saves the sizes of the tables and indexes"
   value       = aws_ssm_document.snapshot.name
 }
+
+output "upkeep_document_name" {
+  description = "SSM document that calculates the stored sales, ratings and lists again"
+  value       = aws_ssm_document.upkeep.name
+}

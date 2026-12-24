@@ -5,6 +5,7 @@
 #   pipeline ──SSM Run Command "migrate" (apply role only, after an approval)──> app server: run the migrations
 #   pipeline ──SSM Run Command "banner" (one input: maintenance or automatic)──> app server: switch the maintenance banner
 #   schedule ──SSM Run Command "snapshot" (no input)──> app server: save the sizes of the tables and indexes, every evening
+#   schedule ──SSM Run Command "upkeep" (no input)──> app server: calculate the stored sales, ratings and lists again, every morning
 #
 # The scripts are fixed here; the pipeline can only choose the version, and one of two words for the banner. The server's rights to pull images and
 # read the addresses of the database and of Prometheus are added to its role.
@@ -49,6 +50,15 @@ locals {
     RUN_DIR              = local.settings.RUN_DIR
     MIGRATE_SECRET       = var.migrate_secret_name # its login owns the size history
   }
+
+  # Seconds the upkeep waits at most: for a deploy that is running, and for each of its steps
+  upkeep_waits = { lock = 600, step = 300 }
+  upkeep_settings = merge(local.snapshot_settings, {
+    AGENTS_PROJECT = var.agents_project # its background traffic pauses meanwhile
+    DATA_END       = var.generated_data_end
+    LOCK_WAIT      = tostring(local.upkeep_waits.lock)
+    STEP_TIMEOUT   = tostring(local.upkeep_waits.step)
+  })
 
   banner_settings = {
     STATE = local.settings.STATE
@@ -198,6 +208,31 @@ resource "aws_ssm_document" "snapshot" {
           ["#!/bin/bash"],
           [for name, value in local.snapshot_settings : "${name}='${value}'"],
           split("\n", trimspace(file("${path.module}/scripts/snapshot.sh"))),
+        )
+      }
+    }]
+  })
+}
+
+# The daily upkeep: no input either, a schedule runs it. If SSM had to end the script, the background traffic would stay away: the time is
+# longer than all of the script's own limits together
+resource "aws_ssm_document" "upkeep" {
+  name            = "${var.document_prefix}-upkeep"
+  document_type   = "Command"
+  document_format = "JSON"
+
+  content = jsonencode({
+    schemaVersion = "2.2"
+    description   = "Calculates the stored sales, ratings and lists of top products again (fixed script, see terraform/modules/app-deploy/scripts)"
+    mainSteps = [{
+      action = "aws:runShellScript"
+      name   = "upkeep"
+      inputs = {
+        timeoutSeconds = "2700"
+        runCommand = concat(
+          ["#!/bin/bash"],
+          [for name, value in local.upkeep_settings : "${name}='${value}'"],
+          split("\n", trimspace(file("${path.module}/scripts/upkeep.sh"))),
         )
       }
     }]

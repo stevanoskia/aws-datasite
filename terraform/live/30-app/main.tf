@@ -8,6 +8,7 @@
 #   module.*_logs      CloudWatch log groups the app server writes to: the app, and the agents next to it (ADR-0012)
 #   module.schedule    weekdays 07:00-19:00 only
 #   module.size_snapshot   runs the deploy module's snapshot script every weekday evening, before the servers stop (ADR-0005)
+#   module.daily_upkeep    runs its upkeep script every weekday morning: stored sales, ratings and lists of top products (ADR-0005)
 
 data "terraform_remote_state" "network" {
   backend = "s3"
@@ -68,6 +69,7 @@ module "deploy" {
   migrate_secret_name          = module.migrate_secret.name
   log_group_name               = module.app_logs.name
   agents_project               = "datasite-agents" # started by 40-observability
+  generated_data_end           = jsondecode(file("${path.module}/../../../loadgen/profiles.json")).data.last_day
 }
 
 # The app's own output: kept as long as the project runs
@@ -106,5 +108,17 @@ module "size_snapshot" {
   document_name            = module.deploy.snapshot_document_name
   instance_id              = module.app_host.instance_id
   cron                     = "cron(30 18 ? * MON-FRI *)"
+  permissions_boundary_arn = data.aws_iam_policy.boundary.arn
+}
+
+# After the start at 07:00: the database restarts once more in the first minutes, and after a weekend it makes a backup until about 07:08
+module "daily_upkeep" {
+  source = "../../modules/scheduled-command"
+
+  name_prefix              = var.project
+  name                     = "daily-upkeep"
+  document_name            = module.deploy.upkeep_document_name
+  instance_id              = module.app_host.instance_id
+  cron                     = "cron(20 7 ? * MON-FRI *)"
   permissions_boundary_arn = data.aws_iam_policy.boundary.arn
 }

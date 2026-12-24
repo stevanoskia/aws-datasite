@@ -17,6 +17,7 @@ M15 = "migrations/0015_events_without_key.sql"
 M16 = "migrations/0016_orders_autovacuum.sql"
 M17 = "migrations/0017_product_reviews_index.sql"
 M18 = "migrations/0018_customer_email_index.sql"
+M19 = "migrations/0019_daily_upkeep.sql"
 F = "seed/functions.sql"
 MISTAKES = [
     (T, "orders without foreign key", "bigint not null references shop.customers (id),\n  status", "bigint not null,\n  status"),
@@ -63,6 +64,31 @@ MISTAKES = [
     (M18, "a second account with the same address", "create unique index", "create index"),
     (M18, "email indexed as it is written", "(lower(email));", "(email);"),
     (M18, "email index can't be built again after a failure", "drop index concurrently if exists shop.customers_lower_email_idx;", "select 1;"),
+    (M19, "two columns of the daily sales mixed up", "select day, category_id, orders, units, revenue from shop.mv_daily_sales;", "select day, category_id, units, orders, revenue from shop.mv_daily_sales;"),
+    (M19, "only a part of the daily sales moved", "from shop.mv_daily_sales;\nanalyze", "from shop.mv_daily_sales where day > '2026-01-15';\nanalyze"),
+    (M19, "the app may change the daily sales", "on shop.daily_sales, shop.mv_daily_sales, shop.top_products_lists from", "on shop.mv_daily_sales, shop.top_products_lists from"),
+    (M19, "the app may change them through the old name", "on shop.daily_sales, shop.mv_daily_sales, shop.top_products_lists from", "on shop.daily_sales, shop.top_products_lists from"),
+    (M19, "the app may change the finished lists", "shop.mv_daily_sales, shop.top_products_lists from", "shop.mv_daily_sales from"),
+    (M19, "wrong figures under the old name", "create view shop.mv_daily_sales as select day, category_id, orders, units, revenue from shop.daily_sales;", "create view shop.mv_daily_sales as select day, category_id, orders, units, 0 as revenue from shop.daily_sales;"),
+    (M19, "days left out after a pause", "least(newest, today - 35)", "today - 35"),
+    (M19, "an empty table stays without the older days", "when newest is null then '-infinity'", "when newest is null then today - 35"),
+    (M19, "all days calculated again every time", "least(newest, today - 35)", "'-infinity'"),
+    (M19, "a window of 34 days", "least(newest, today - 35)", "least(newest, today - 34)"),
+    (M19, "the running day stored", "until   timestamptz := today::timestamp", "until   timestamptz := (today + 1)::timestamp"),
+    (M19, "days in the time zone of the session", "select (o.created_at at time zone 'UTC')::date", "select o.created_at::date"),
+    (M19, "daily sales with cancelled orders", "where o.status not in ('cancelled', 'returned')\n    and o.created_at", "where o.created_at"),
+    (M19, "lines counted as orders", "count(distinct o.id)", "count(o.id)"),
+    (M19, "the last order of the days left out", "(select low from bounds) and (select high from bounds)\n  group by", "(select low from bounds) and (select high - 1 from bounds)\n  group by"),
+    (M19, "a list of 28 days", "array[7, 30, 90]", "array[7, 28, 90]"),
+    (M19, "the end of the period belongs to a list", "o.created_at < until\n        and o.status", "o.created_at <= until\n        and o.status"),
+    (M19, "a list starts a moment late", "o.created_at >= since and o.created_at < until\n        and", "o.created_at > since and o.created_at < until\n        and"),
+    (M19, "lists with cancelled orders", "        and o.status not in ('cancelled', 'returned')\n", ""),
+    (M19, "products with the same revenue in any order", "order by t.revenue desc, t.product_id)", "order by t.revenue desc, t.product_id desc)"),
+    (M19, "old lists stay for ever", " or l.calculated_at < now() - interval '4 days'", ""),
+    (M19, "lists that are still used deleted", "interval '4 days'", "interval '2 days'"),
+    (M19, "a list can't be made again", "l.end_day = refresh_top_products.end_day or", "false or"),
+    (M19, "the upkeep's login can't change the daily sales", "from app_rw;\n\n-- Calculates the days", "from app_rw;\nrevoke delete on shop.daily_sales from shop_owner;\n\n-- Calculates the days"),
+    (F, "daily sales not made after a load", "perform ops.refresh_daily_sales('-infinity');", ""),
     (L, "app login may create roles", "login connection", "login createrole connection"),
     (L, "app login without connection limit", " connection limit 60", ""),
     (L, "app login without rights", "grant app_rw to shop_app;", ""),

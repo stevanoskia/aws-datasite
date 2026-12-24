@@ -161,11 +161,25 @@ each one adds to a write: [INV-06](investigations/06-index-review.md).
 | View | Type | Contents |
 |---|---|---|
 | `v_order_summary` | Plain, always current | One row per order with the customer, the number of lines and items, and the amount paid |
-| `mv_daily_sales` | Materialized | Orders, units and revenue per day and category, without cancelled and returned orders |
 | `mv_product_rating` | Materialized | Number of reviews and average rating per product |
+| `mv_daily_sales` | Plain | The table `daily_sales` under its former name, for older versions of the app |
 
-A materialized view is as old as its last refresh. Both have a unique index, so `refresh materialized view concurrently` is possible:
+A materialized view is as old as its last refresh. This one has a unique index, so `refresh materialized view concurrently` is possible:
 readers are not blocked.
+
+## Calculated tables
+
+Two tables hold what would be too expensive to calculate for every request. They have no foreign keys and are not in the diagram: every row can
+be calculated again from the orders. The application may only read them.
+
+| Table | Contents | Primary key |
+|---|---|---|
+| `daily_sales` | Orders, units and revenue per day and category, without cancelled and returned orders | `(day, category_id)` |
+| `top_products_lists` | The 100 products with the highest revenue of a period, as the report calculates them, and when that was done | `(start_day, end_day, rank)` |
+
+Both hold finished days only, in UTC. The [daily upkeep](adr/0005-database.md#daily-upkeep) fills them on weekday mornings and refreshes
+`mv_product_rating` ([0019](../db/migrations/0019_daily_upkeep.sql)). `daily_sales` was a materialized view before: PostgreSQL calculates such a view
+always in full, 1.4 GB read, while only the last 35 days can still change much.
 
 ## Schemas and roles
 
@@ -230,7 +244,8 @@ Measured on 2026-11-25, directly after the full load, before any additional inde
 
 The tables hold 41.7 million rows. The whole database is **4484 MB**, of which indexes take 23%. That is more than four times the instance's
 memory (1 GB), so large queries have to read from disk. `order_items_pkey` is the largest index, although `events` has as many rows,
-because it has two columns. The index of `events` was its primary key, which a later migration removed.
+because it has two columns. The index of `events` was its primary key, which a later migration removed; `mv_daily_sales` became the table
+`daily_sales`.
 
 The load took 31 minutes in two runs and used almost all CPU credits of the instance (20 before, less than 1 after).
 
@@ -242,7 +257,8 @@ The load took 31 minutes in two runs and used almost all CPU credits of the inst
 - **Most foreign keys have no index on the referencing side** (`orders.customer_id` has one): deleting a customer or a product still
   scans large tables.
 - **Nothing in the database keeps `orders.total` equal to the sum of its lines;** the application has to.
-- **The materialized views are not refreshed automatically.**
+- **The calculated tables and `mv_product_rating` are as old as the last weekday morning.** A return or cancellation of an order older than 35 days
+  doesn't reach `daily_sales` by itself.
 
 ## Validation
 
@@ -256,4 +272,4 @@ The load took 31 minutes in two runs and used almost all CPU credits of the inst
 
 ## Outcome and further improvements
 The schema and the data are in place, and the baseline gives every later index and growth figure something to compare with.
-Recommended improvements: partition `events` by month, and refresh the materialized views on a schedule.
+Recommended improvement: partition `events` by month.

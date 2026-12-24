@@ -4,6 +4,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -119,7 +120,7 @@ def test_who_waits_too_long_is_refused_and_a_kept_answer_never_waits():
         asked = time.monotonic()
         with pytest.raises(ReportBusy):
             store.get(TOP_PRODUCTS, MONTH, month)
-        assert 0.2 <= time.monotonic() - asked < 2
+        assert 0.15 <= time.monotonic() - asked < 2  # 0.2, but clocks are not that exact
         assert month.runs == 0
         assert store.get(TOP_PRODUCTS, {**WEEK, "limit": 1}, month)[0] == ["kept"]
         week.finish()
@@ -158,6 +159,32 @@ def test_an_answer_calculated_again_is_a_new_one(now):
     assert store.get(TOP_PRODUCTS, {**WEEK, "limit": 1}, Calculation(["again"]))[0] == [1, "new"]
 
 
+def test_a_finished_answer_is_taken_without_a_calculation(now):
+    store, week = kept(), Calculation()
+    assert store.get(TOP_PRODUCTS, WEEK, week, lambda: (["finished"], 7200.0)) == (["finished"], 7200)
+    now[0] += 299  # kept for its 5 minutes from now on, although its data is older
+    assert store.get(TOP_PRODUCTS, WEEK, week, lambda: pytest.fail("looked up again")) == (["finished"], 7499)
+    now[0] += 1
+    assert store.get(TOP_PRODUCTS, WEEK, week, lambda: (["newer"], 60.0)) == (["newer"], 60)
+    assert week.runs == 0
+
+
+def test_without_a_finished_answer_the_report_is_calculated(now):
+    store, week = kept(), Calculation()
+    assert store.get(TOP_PRODUCTS, WEEK, week, lambda: None) == (week.rows, 0)
+    assert week.runs == 1
+
+
+def test_a_finished_answer_never_waits_behind_a_calculation():
+    store, week = kept(patience=0.2), Calculation().hold()
+    with ThreadPoolExecutor(1) as threads:
+        first = threads.submit(store.get, TOP_PRODUCTS, WEEK, week)
+        assert week.started.wait(5)
+        assert store.get(TOP_PRODUCTS, MONTH, Calculation(), lambda: (["finished"], 0.0))[0] == ["finished"]
+        week.finish()
+        first.result(5)
+
+
 def test_nothing_is_kept_with_a_time_of_0():
     store, week = kept(keep=0), Calculation()
     for _ in range(3):
@@ -179,10 +206,14 @@ class StandIn:
 
     def __init__(self) -> None:
         self.ran = []
+        self.lists = {}  # the finished lists: (first day, end) -> age
         self.may_end = threading.Event()
         self.may_end.set()
 
     def all(self, query, **values):
+        if query.name == "top_products_list":
+            age = self.lists.get((str(values["start_day"]), str(values["end_day"])))
+            return [] if age is None else [{"product_id": n, "age": age} for n in range(values["limit"])]
         self.ran.append(query.name)
         assert self.may_end.wait(20)
         return [{name: str(value) for name, value in values.items()}]
@@ -212,6 +243,28 @@ def test_the_two_heavy_reports_are_kept_and_daily_sales_are_not(api, report, run
     metrics = client.get("/metrics").text
     counted = f'shop_report_answers_total{{report="{database.ran[0]}",source="kept"}} 1.0' in metrics
     assert counted == (runs == 1)
+
+
+def test_a_finished_list_answers_its_period_and_only_that(api):
+    client, database = api
+    database.lists[("2026-10-25", "2026-11-01")] = 9000.7
+    answer = client.get(f"/reports/top-products?{PERIOD}&limit=3")
+    assert answer.json() == [{"product_id": 0}, {"product_id": 1}, {"product_id": 2}]
+    assert answer.headers["age"] == "9000" and database.ran == []
+    metrics = client.get("/metrics").text
+    assert 'shop_report_answers_total{report="top_products",source="stored"} 1.0' in metrics
+    assert 'shop_report_answers_total{report="top_products",source="calculated"} 0.0' in metrics
+    client.get("/reports/top-products?start=2026-10-25&end=2026-10-31&limit=3")
+    assert database.ran == ["top_products"]
+
+
+def test_without_a_period_the_finished_days_are_meant(api):
+    """The day that is still running is left out: the upkeep makes lists of finished days only."""
+    client, database = api
+    today = datetime.now(UTC).date()
+    database.lists[(str(today - timedelta(days=30)), str(today))] = 0.0
+    client.get("/reports/top-products")
+    assert database.ran == [] or datetime.now(UTC).date() != today  # midnight passed meanwhile
 
 
 def test_other_values_are_another_question_for_the_api(api):

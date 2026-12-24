@@ -92,7 +92,7 @@ common = {
     "pattern": "%Lamp%", "category_id": None, "attributes": None, "product_ids": "{42,43}", "quantity": "1", "total": "30",
     "line_nos": "{101,102}", "quantities": "{1,1}", "prices": "{10,10}", "method": "card", "amount": "30", "rating": "5",
     "title": "Good", "body": "", "event_type": "view", "session_id": "a1b2c3d4-e5f6-4a7b-8c9d-aabbccddeeff", "payload": "{}",
-    "start": "2026-10-02", "end": "2026-11-01",
+    "start": "2026-10-02", "end": "2026-11-01", "start_day": "2026-10-02", "end_day": "2026-11-01",
 }
 special = {"orders_by_status": {"status": "pending"}, "set_order_status": {"status": "paid"}, "set_payment_status": {"status": "captured"},
            "event_counts": {"start": "2026-10-25"}}

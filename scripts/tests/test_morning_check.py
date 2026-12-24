@@ -36,8 +36,11 @@ def event(date: str, message: str) -> dict:
     return {"Date": date, "Message": message, "EventCategories": ["notification"]}
 
 
-def snapshot(at: str, status: str = "Success") -> dict:
-    return {"DocumentName": check.SNAPSHOT, "Status": status, "RequestedDateTime": f"{at}:01.120000+01:00"}
+def ran(at: str, status: str = "Success") -> dict:
+    return {"Status": status, "RequestedDateTime": f"{at}:01.120000+01:00"}
+
+
+SNAPSHOTS, UPKEEPS = f"ssm list-commands {check.SNAPSHOT}", f"ssm list-commands {check.UPKEEP}"
 
 
 def scan(critical: int = 0, high: int = 0, status: str = "COMPLETE") -> dict:
@@ -70,7 +73,8 @@ def healthy() -> dict:
         "ssm list-associations": {
             "Associations": [{"AssociationName": n, "Overview": {"Status": "Success"}} for n in check.INSTALLS]
         },
-        "ssm list-commands": {"Commands": [snapshot("2026-12-14T18:30"), snapshot("2026-12-11T18:30", "Failed")]},
+        SNAPSHOTS: {"Commands": [ran("2026-12-14T18:30"), ran("2026-12-11T18:30", "Failed")]},
+        UPKEEPS: {"Commands": [ran("2026-12-15T07:20"), ran("2026-12-14T07:20", "Failed")]},
         "running version": [{"running": VERSION}],
         "dockerfile": f"# Two images\nFROM python:3.14-slim@{OLD} AS app\nRUN x\n\nFROM postgres:18.7@{OLD} AS migrate\n",
         "ecr describe-image-scan-findings": scan(),
@@ -132,6 +136,8 @@ class Aws:
         if command == "cloudwatch get-metric-statistics":
             statistic = args[args.index("--statistics") + 1]
             return {"Datapoints": [{statistic: v} for v in self.answer(args[args.index("--metric-name") + 1])]}
+        if command == "ssm list-commands":  # answered per document
+            command += " " + args[args.index("--filters") + 1].removeprefix("key=DocumentName,value=")
         return self.answer(command)
 
     def hub(self, name: str, reference: str, method: str = "GET"):
@@ -208,9 +214,12 @@ FAULTS = {
     "an install is gone": ("SSM associations", changed("ssm list-associations", lambda a: a["Associations"].pop())),
     "the size snapshot failed": (
         "Size snapshot",
-        {"ssm list-commands": {"Commands": [snapshot("2026-12-11T18:30"), snapshot("2026-12-14T18:30", "Failed")]}},
+        {SNAPSHOTS: {"Commands": [ran("2026-12-11T18:30"), ran("2026-12-14T18:30", "Failed")]}},
     ),
-    "no size snapshot yesterday": ("Size snapshot", {"ssm list-commands": {"Commands": [snapshot("2026-12-11T18:30")]}}),
+    "no size snapshot yesterday": ("Size snapshot", {SNAPSHOTS: {"Commands": [ran("2026-12-11T18:30")]}}),
+    "a step of the upkeep failed": ("Daily upkeep", {UPKEEPS: {"Commands": [ran("2026-12-15T07:20", "Failed")]}}),
+    "no upkeep today": ("Daily upkeep", {UPKEEPS: {"Commands": [ran("2026-12-14T07:20")]}}),
+    "the upkeep never ran": ("Daily upkeep", {UPKEEPS: {"Commands": []}}),
     "the base image of the migrations was built anew": (
         "Image scan",
         changed("docker hub", lambda a: a.update({"postgres:18.7": NEW})),
@@ -341,8 +350,24 @@ def test_monday_looks_back_to_friday_morning(morning):
     ],
 )
 def test_the_size_snapshot_is_expected_from_the_last_weekday_evening(monkeypatch, now, last, result):
-    monkeypatch.setattr(check, "aws", lambda *_: {"Commands": [snapshot(last)]})
+    monkeypatch.setattr(check, "aws", lambda *_: {"Commands": [ran(last)]})
     assert check.size_snapshot(datetime.fromisoformat(now).replace(tzinfo=check.BERLIN)).result == result
+
+
+@pytest.mark.parametrize(
+    "now, last, status, result",
+    [
+        ("2026-12-15T07:15", "2026-12-14T07:20", "Success", "ok"),  # today's comes at 07:20
+        ("2026-12-14T07:15", "2026-12-11T07:20", "Success", "ok"),  # Monday: Friday's
+        ("2026-12-15T07:25", "2026-12-14T07:20", "Success", "ok"),
+        ("2026-12-15T07:31", "2026-12-15T07:20", "InProgress", "NOT CHECKED"),  # neither good nor bad yet
+        ("2026-12-15T08:31", "2026-12-15T07:20", "InProgress", "FINDING"),  # longer than it may take
+        ("2026-12-15T07:31", "2026-12-14T07:20", "Success", "FINDING"),
+    ],
+)
+def test_the_upkeep_is_expected_from_the_same_morning(monkeypatch, now, last, status, result):
+    monkeypatch.setattr(check, "aws", lambda *_: {"Commands": [ran(last, status)]})
+    assert check.daily_upkeep(datetime.fromisoformat(now).replace(tzinfo=check.BERLIN)).result == result
 
 
 def test_vulnerabilities_without_a_newer_base_image_are_shown_but_no_finding(morning):
@@ -473,13 +498,22 @@ def test_it_expects_every_installation_that_terraform_makes():
     assert len(check.INSTALLS) == 4
 
 
-def test_it_looks_for_the_size_snapshot_that_30_app_schedules_before_the_evening_stop():
+@pytest.mark.parametrize(
+    "module, document, expected, at",
+    [
+        ("size_snapshot", "snapshot", check.SNAPSHOT, check.SNAPSHOT_AT),
+        ("daily_upkeep", "upkeep", check.UPKEEP, check.UPKEEP_AT),
+    ],
+)
+def test_it_looks_for_the_scripts_that_30_app_schedules_while_the_servers_run(module, document, expected, at):
     stack = (ROOT / "terraform/live/30-app/main.tf").read_text(encoding="utf-8")
     prefix = re.search(r'document_prefix\s*=\s*"([^"]+)"', stack).group(1)
-    snapshot_name = re.search(r'resource "aws_ssm_document" "snapshot" \{\s*name\s*=\s*"([^"]+)"', (ROOT / "terraform/modules/app-deploy/main.tf").read_text(encoding="utf-8")).group(1)  # fmt: skip
-    assert check.SNAPSHOT == snapshot_name.replace("${var.document_prefix}", prefix)
+    name = re.search(rf'resource "aws_ssm_document" "{document}" \{{\s*name\s*=\s*"([^"]+)"', (ROOT / "terraform/modules/app-deploy/main.tf").read_text(encoding="utf-8")).group(1)  # fmt: skip
+    assert expected == name.replace("${var.document_prefix}", prefix)
 
-    minute, hour = re.search(r'cron\s*=\s*"cron\((\d+) (\d+) \? \* MON-FRI \*\)"', stack).groups()
-    assert check.SNAPSHOT_AT == check.time(int(hour), int(minute))
+    schedule = re.search(rf'\nmodule "{module}" \{{.*?\n\}}', stack, re.DOTALL).group(0)
+    assert f"module.deploy.{document}_document_name" in schedule
+    minute, hour = re.search(r'cron\s*=\s*"cron\((\d+) (\d+) \? \* MON-FRI \*\)"', schedule).groups()
+    assert at == check.time(int(hour), int(minute))
     stop_hour = re.search(r'variable "stop_cron" \{.*?cron\(0 (\d+) ', (ROOT / "terraform/modules/scheduler/variables.tf").read_text(encoding="utf-8"), re.DOTALL).group(1)  # fmt: skip
-    assert check.SNAPSHOT_AT < check.time(int(stop_hour)) == check.STOP
+    assert check.READY < at < check.time(int(stop_hour)) == check.STOP

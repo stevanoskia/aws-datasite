@@ -20,7 +20,13 @@ select pg_temp.expect(not exists (select from shop.orders o
   where o.total is distinct from (select sum(quantity * unit_price) from shop.order_items i where i.order_id = o.id)), 'every total is the sum of its lines');
 select pg_temp.expect(not exists (select from shop.orders o left join shop.payments p on p.order_id = o.id where p.amount is distinct from o.total), 'every order has one payment of its total');
 select pg_temp.expect(not exists (select from shop.order_items i join shop.products p on p.id = i.product_id where i.unit_price <> p.price), 'lines carry the product price');
-select pg_temp.expect((select sum(revenue) from shop.mv_daily_sales) = (select sum(total) from shop.orders where status not in ('cancelled', 'returned')), 'the stored sales view matches the orders');
+select pg_temp.expect((select sum(revenue) from shop.daily_sales) = (select sum(total) from shop.orders where status not in ('cancelled', 'returned')), 'the daily sales match the orders');
+select pg_temp.expect(not exists (
+  select day, category_id, orders, units, revenue from shop.daily_sales
+  except
+  select (o.created_at at time zone 'UTC')::date, p.category_id, count(distinct o.id), sum(i.quantity), sum(i.quantity * i.unit_price)
+  from shop.orders o join shop.order_items i on i.order_id = o.id join shop.products p on p.id = i.product_id
+  where o.status not in ('cancelled', 'returned') group by 1, 2), 'every row of the daily sales is what its orders give');
 
 -- the data is uneven on purpose
 select pg_temp.expect((select avg((customer_id <= 5)::integer) between 0.07 and 0.13 from shop.orders), 'five customers hold about 10% of the orders');
