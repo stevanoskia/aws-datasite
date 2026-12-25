@@ -1,0 +1,54 @@
+# Starts the monitoring server's containers with the servers' files, images and memory limits, sends traces to Tempo and reads them
+# back through Grafana (scripts/ci_test_traces.py). An apply only sees that the containers run, not that a trace arrives, that it survives
+# the evening stop, or that old ones are deleted before the disk is full. On the servers' kind of processor (ARM), because it measures
+# the memory. No AWS access.
+
+name: traces
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "terraform/modules/observability/files/obs/tempo.yaml"
+      - "terraform/modules/observability/files/obs/compose.yaml"
+      - "terraform/modules/observability/files/obs/grafana/datasources.yaml"
+      - "terraform/modules/observability/variables.tf" # the images
+      - "scripts/ci_test_traces.py"
+      - ".github/workflows/traces.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: traces
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test (traces arrive, are found, survive a stop, and are deleted in time)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Traces arrive, are found, survive a stop, and are deleted in time
+        run: |
+          set -euo pipefail
+          python scripts/ci_test_traces.py | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Logs on failure
+        if: failure()
+        run: |
+          docker ps --all || true
+          for name in $(docker ps --all --format '{{.Names}}'); do
+            echo "::group::$name"
+            docker logs "$name" 2>&1 | tail -80 || true
+            echo "::endgroup::"
+          done

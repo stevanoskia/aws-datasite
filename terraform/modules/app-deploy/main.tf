@@ -8,7 +8,7 @@
 #   schedule ──SSM Run Command "upkeep" (no input)──> app server: calculate the stored sales, ratings and lists again, every morning
 #
 # The scripts are fixed here; the pipeline can only choose the version, and one of two words for the banner. The server's rights to pull images and
-# read the addresses of the database and of Prometheus are added to its role.
+# read the addresses of the database, of Prometheus and for the traces are added to its role.
 
 data "aws_caller_identity" "current" {}
 data "aws_region" "current" {}
@@ -35,6 +35,7 @@ locals {
     deploy = merge(local.settings, {
       APP_SECRET                   = var.app_secret_name
       PROMETHEUS_ADDRESS_PARAMETER = var.prometheus_address_parameter
+      TRACES_ADDRESS_PARAMETER     = var.traces_address_parameter
     })
     migrate = merge(local.settings, {
       MIGRATE_SECRET = var.migrate_secret_name
@@ -118,7 +119,7 @@ resource "aws_iam_role_policy" "host" {
         Effect = "Allow"
         Action = "ssm:GetParameter"
         Resource = [
-          for name in [var.db_address_parameter, var.prometheus_address_parameter] : "arn:aws:ssm:${local.arn_end}:parameter${name}"
+          for name in [var.db_address_parameter, var.prometheus_address_parameter, var.traces_address_parameter] : "arn:aws:ssm:${local.arn_end}:parameter${name}"
         ]
       },
     ]

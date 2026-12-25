@@ -13,6 +13,14 @@ datasources:
       timeInterval: 15s
       prometheusType: Prometheus # else Grafana would write the alerts' states to another product's address (/api/v1/push)
 
+  # The steps of each request, found by the request's ID
+  - name: Tempo
+    uid: tempo
+    type: tempo
+    access: proxy
+    url: http://127.0.0.1:3200
+    editable: false
+
   # The database instance's metrics, the app's log and the database's log. No key: "default" takes the credentials of the
   # server's role, which may read these only (aws_iam_role_policy.grafana_cloudwatch)
   - name: CloudWatch

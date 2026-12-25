@@ -19,7 +19,7 @@ services:
       - --web.enable-remote-write-receiver # Alloy, and Grafana (the states of its alerts)
       - --web.enable-otlp-receiver # k6 (OpenTelemetry metrics)
     ports:
-      - "${prometheus_port}:9090" # the only open port; the security group allows the app server only
+      - "${prometheus_port}:9090" # one of two open ports (the other: tempo); the security group allows the app server only
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./banner.yaml:/etc/prometheus/banner.yaml:ro
@@ -31,6 +31,28 @@ services:
       options:
         <<: *log-options
         awslogs-stream: prometheus
+
+  # The steps of every request (ADR-0015). The app sends them to the open port; Grafana asks on the other one, on localhost.
+  # The image runs as a user of its own (10001), which owns the volume's folder
+  tempo:
+    image: ${images.tempo}
+    command: [-config.file=/etc/tempo.yaml]
+    ports:
+      - "${traces_port}:4318"
+      - "127.0.0.1:3200:3200"
+    volumes:
+      - ./tempo.yaml:/etc/tempo.yaml:ro
+      - tempo-data:/var/tempo
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 300m
+    restart: unless-stopped
+    logging:
+      driver: awslogs
+      options:
+        <<: *log-options
+        awslogs-stream: tempo
 
   # On the server's own network: only there does the metadata service give out the role's credentials (hop limit 1),
   # which Grafana needs to read CloudWatch. The other containers stay on the compose network and can't get them.
@@ -106,4 +128,5 @@ services:
 
 volumes:
   prometheus-data:
+  tempo-data:
   grafana-data:

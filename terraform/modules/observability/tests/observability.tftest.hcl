@@ -67,6 +67,41 @@ run "only_the_app_server_reaches_prometheus" {
   }
 }
 
+run "only_the_app_server_sends_traces" {
+  assert {
+    condition = (
+      aws_vpc_security_group_ingress_rule.traces_from_app.security_group_id == aws_security_group.obs.id
+      && aws_vpc_security_group_ingress_rule.traces_from_app.referenced_security_group_id == var.app_security_group_id
+      && aws_vpc_security_group_ingress_rule.traces_from_app.cidr_ipv4 == null
+      && aws_vpc_security_group_ingress_rule.traces_from_app.from_port == 4318
+      && aws_vpc_security_group_ingress_rule.traces_from_app.to_port == 4318
+    )
+    error_message = "Tempo must accept traces on port 4318 from the app server's security group only."
+  }
+
+  assert {
+    condition = (
+      aws_vpc_security_group_egress_rule.app_to_traces.security_group_id == var.app_security_group_id
+      && aws_vpc_security_group_egress_rule.app_to_traces.referenced_security_group_id == aws_security_group.obs.id
+      && aws_vpc_security_group_egress_rule.app_to_traces.cidr_ipv4 == null
+      && aws_vpc_security_group_egress_rule.app_to_traces.from_port == 4318
+      && aws_vpc_security_group_egress_rule.app_to_traces.to_port == 4318
+    )
+    error_message = "The app server may send traces to the monitoring server's port 4318, and nowhere else."
+  }
+
+  assert {
+    # The address the app gets, and the port Tempo is published on
+    condition = (
+      output.traces_address == "10.30.11.20:4318"
+      && strcontains(local.obs_files["compose.yaml"], "      - \"4318:4318\"\n")
+      && strcontains(local.obs_files["compose.yaml"], "      - \"127.0.0.1:3200:3200\"\n")
+      && contains(keys(local.obs_files), "tempo.yaml")
+    )
+    error_message = "The address for the traces must be the monitoring server's, on the port that Tempo is published on."
+  }
+}
+
 # --- The database exporter ----------------------------------------------------------------
 
 run "only_the_monitoring_server_reaches_the_database" {
@@ -339,6 +374,52 @@ run "an_alarm_mails_when_the_heartbeat_stops" {
   }
 }
 
+run "an_alarm_mails_before_the_monitoring_server_s_disk_is_full" {
+  assert {
+    # The figure is known by exactly these names. With any other the alarm would never have a value, and never ring
+    condition = (
+      aws_cloudwatch_metric_alarm.storage_low.namespace == "test/servers"
+      && aws_cloudwatch_metric_alarm.storage_low.metric_name == "disk_used_percent"
+      && aws_cloudwatch_metric_alarm.storage_low.dimensions == tomap({ Server = "obs", path = "/", fstype = "xfs" })
+      && jsondecode(local.agent_settings["obs"]).metrics.metrics_collected.disk == {
+        measurement       = ["used_percent"]
+        resources         = ["/"]
+        drop_device       = true
+        append_dimensions = { Server = "obs" }
+      }
+    )
+    error_message = "The alarm must read the figure that the monitoring server's agent sends."
+  }
+
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.storage_low.comparison_operator == "GreaterThanThreshold"
+      && aws_cloudwatch_metric_alarm.storage_low.threshold == 80
+      && aws_cloudwatch_metric_alarm.storage_low.statistic == "Maximum"
+      && aws_cloudwatch_metric_alarm.storage_low.period == 300
+      && aws_cloudwatch_metric_alarm.storage_low.evaluation_periods == 2
+      && aws_cloudwatch_metric_alarm.storage_low.datapoints_to_alarm == 2
+    )
+    error_message = "The alarm must fire above 80 % for two 5-minute values in a row."
+  }
+
+  assert {
+    # At night the server is off and sends nothing: a full disk must not be reported as over
+    condition     = aws_cloudwatch_metric_alarm.storage_low.treat_missing_data == "ignore"
+    error_message = "While the server is off the alarm must keep its state."
+  }
+
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.storage_low.actions_enabled
+      && toset(aws_cloudwatch_metric_alarm.storage_low.alarm_actions) == toset(["arn:aws:sns:eu-north-1:123456789012:test-alerts"])
+      && toset(aws_cloudwatch_metric_alarm.storage_low.ok_actions) == toset(["arn:aws:sns:eu-north-1:123456789012:test-alerts"])
+      && endswith(aws_cloudwatch_metric_alarm.storage_low.alarm_description, " What to do: https://example.com/runbooks/monitoring-storage-low.md")
+    )
+    error_message = "The alarm and its end must be mailed, with the link to the runbook."
+  }
+}
+
 run "a_server_that_is_off_is_silence_in_working_hours_only" {
   assert {
     # A topic without messages has no figures at all, which must count as 0
@@ -415,6 +496,7 @@ run "grafana_s_data_sources_are_filled_in" {
     condition = (
       strcontains(local.obs_files["grafana/provisioning/datasources/files.yaml"], "url: http://127.0.0.1:9090\n")
       && strcontains(local.obs_files["grafana/provisioning/datasources/files.yaml"], "defaultRegion: eu-north-1\n")
+      && strcontains(local.obs_files["grafana/provisioning/datasources/files.yaml"], "url: http://127.0.0.1:3200\n")
       && strcontains(local.obs_files["compose.yaml"], "GF_SERVER_HTTP_PORT: \"3000\"\n")
     )
     error_message = "Grafana must ask Prometheus on the server's port, CloudWatch in this region, and listen on the port the tunnel uses."
@@ -536,6 +618,7 @@ run "rejects_an_image_without_digest" {
       k6         = "grafana/k6:2.4.0@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276"
 
       postgres_exporter = "prometheuscommunity/postgres-exporter:v0.21.1@sha256:3b8e05a84282cd1199ad2fb6c66f362738bf4c68c1547d8f4226a34a7dd6d8d7"
+      tempo             = "grafana/tempo:3.1.2@sha256:9864b014568ad47fb5e8aab0a7b177c93fd4c0de73d80b2d7375a17cf0b0a731"
     }
   }
 

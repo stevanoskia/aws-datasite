@@ -438,13 +438,13 @@ jobs:
           if wanted != loaded:
               problems.append(f"dashboards in Git {sorted(wanted)}, loaded {sorted(loaded)}")
           sources = {s["uid"]: s for s in get("datasources")}
-          if set(sources) != {"prometheus", "cloudwatch", "database"} or not all(s["readOnly"] for s in sources.values()):
+          if set(sources) != {"prometheus", "cloudwatch", "database", "tempo"} or not all(s["readOnly"] for s in sources.values()):
               problems.append(f"data sources: {sorted(sources)}")
           health = get("datasources/uid/prometheus/health")  # through Grafana, with the provisioned address
           if health["status"] != "OK":
               problems.append(f"Grafana does not reach Prometheus: {health}")
           # Without its plugin a panel only says "datasource not found"
-          plugins = ", ".join(f"{name} {get(f'plugins/{name}/settings')['info']['version']}" for name in ("cloudwatch", "grafana-postgresql-datasource"))
+          plugins = ", ".join(f"{name} {get(f'plugins/{name}/settings')['info']['version']}" for name in ("cloudwatch", "grafana-postgresql-datasource", "tempo"))
           before = set(open(sys.argv[2]).read().split())
           after = subprocess.run("ss -ltnH | awk '{print $4}'", shell=True, check=True, capture_output=True, text=True).stdout.split()
           opened = sorted(set(after) - before)

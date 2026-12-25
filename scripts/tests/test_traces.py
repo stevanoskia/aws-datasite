@@ -1,0 +1,222 @@
+"""The script that tries out the trace store in the pipeline (scripts/ci_test_traces.py), here without Docker.
+
+What would hurt: a live test that stays green while traces are lost, are never deleted or lie open to other servers, or one that tests
+other settings than the servers get. So a stand-in for Docker, Tempo and Grafana goes wrong in each of these ways.
+"""
+
+import json
+import re
+import sys
+import threading
+import urllib.error
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+import ci_test_traces as live  # noqa: E402
+
+OBS = ROOT / "terraform/modules/observability/files/obs"
+TEMPO = (OBS / "tempo.yaml").read_text(encoding="utf-8")
+ALL_STEPS = sorted(name for name, _, _ in live.STEPS)
+
+
+# --- The files -------------------------------------------------------------------------------
+
+
+def test_the_containers_start_with_the_server_s_files(tmp_path):
+    live.write_files(tmp_path)
+    compose = (tmp_path / "project/compose.yaml").read_text()
+    original = (OBS / "compose.yaml").read_text(encoding="utf-8")
+    assert f"    image: {live.images()['tempo']}\n" in compose and '      - "4318:4318"\n' in compose
+    assert compose.count("mem_limit:") == original.count("mem_limit:") and "awslogs" not in compose.split("\nservices:\n")[1]
+    # Only what Docker Compose itself fills in from .env is left
+    left = set(re.findall(r"\$\{([A-Za-z_.]+)", compose))
+    assert left == {"ALERTS_TOPIC_ARN", "HEARTBEAT_TOPIC_ARN"} == set(re.findall(r"^(\w+)=arn:", (tmp_path / "project/.env").read_text(), re.MULTILINE))
+    assert (tmp_path / "project/tempo.yaml").read_text() == TEMPO
+    sources = (tmp_path / "project/grafana/provisioning/datasources/files.yaml").read_text()
+    assert "${" not in sources and "url: http://127.0.0.1:3200\n" in sources
+    # Every file that a container gets from the project's folder or from the login's is there: Docker would make a folder of a missing one
+    for path in re.findall(r"^      - (\.?/\S+?):/\S+$", compose, re.MULTILINE):
+        assert (tmp_path / "project" / path).exists(), path
+    logins = re.findall(rf"^      - {re.escape((tmp_path / 'login').as_posix())}/(\S+?):/\S+$", compose, re.MULTILINE)
+    assert len(logins) >= 3 and all((tmp_path / "login" / name).is_file() for name in logins)
+
+
+def test_the_second_tempo_differs_in_its_times_only():
+    short = live.short_lived(TEMPO)
+    added = [line.strip() for line in short.splitlines() if line not in TEMPO.splitlines()]
+    assert added == ["blocklist_poll: 5s", "retention:", "interval: 10s", "block_retention: 20s", "compacted_block_retention: 10s",
+                     "block_retention: 20s", "compacted_block_retention: 10s"]  # fmt: skip
+    assert "168h" not in short
+    for name in ("backend_scheduler", "backend_worker"):  # next to each other, or Tempo refuses the file
+        block = re.search(rf"^{name}:\n((?:  .*\n)+)", short, re.MULTILINE).group(1)
+        assert re.search(r"^( +)block_retention: 20s\n\1compacted_block_retention: 10s\n", block, re.MULTILINE)
+
+
+def test_settings_that_the_script_no_longer_knows_stop_it():
+    with pytest.raises(ValueError, match="no longer fit together"):
+        live.short_lived(TEMPO.replace("168h", "240h"))
+    with pytest.raises(ValueError, match="logging"):
+        live.output_stays_here("services:\n  tempo:\n    image: x\n")
+
+
+def test_a_trace_has_the_request_s_id_and_every_step_below_the_first():
+    trace = live.new_id()
+    assert re.fullmatch(r"[0-9a-f]{32}", trace)
+    spans = json.loads(live.payload([trace]))["resourceSpans"][0]["scopeSpans"][0]["spans"]
+    assert sorted(span["name"] for span in spans) == ALL_STEPS and {span["traceId"] for span in spans} == {trace}
+    assert spans[0]["parentSpanId"] == "" and {span["parentSpanId"] for span in spans[1:]} == {spans[0]["spanId"]}
+    assert all(int(span["startTimeUnixNano"]) < int(span["endTimeUnixNano"]) for span in spans)
+
+
+# --- The run, with a stand-in for everything outside ------------------------------------------
+
+
+class World:
+    """Docker, Tempo and Grafana as the script sees them. `wrong` names what goes wrong."""
+
+    def __init__(self, wrong: str = "") -> None:
+        self.wrong, self.now, self.looks = wrong, 0.0, 0
+        self.traces: list[str] = []
+        self.started = False
+
+    def sleep(self, seconds: float) -> None:
+        """Only the script's main thread moves the clock: its two watchers just take turns with it."""
+        if threading.current_thread() is threading.main_thread():
+            self.now += seconds
+        threading.Event().wait(0.0002)
+
+    def send(self, ids: list[str], address: str) -> int:
+        assert address in ("10.1.0.4:4318", live.SHORT_LIVED_TRACES)  # over the network, as from the app server
+        if address != live.SHORT_LIVED_TRACES:
+            self.traces += ids
+        return len(live.payload(ids))
+
+    def ask(self, url: str, body: dict | None = None) -> dict:
+        if body is not None:
+            names = ALL_STEPS[1:] if self.wrong == "a step is missing in the panel" else ALL_STEPS
+            assert body["queries"][0]["query"] in self.traces
+            frame = {"schema": {"fields": [{"name": "traceID"}, {"name": "operationName"}]}, "data": {"values": [["x"] * len(names), names]}}
+            return {"results": {"A": {"frames": [frame]}}}
+        if "/api/search" in url:
+            return {"traces": [] if self.wrong == "a search finds nothing" else [{"traceID": "x"}]}
+        if url.rsplit("/", 1)[1] not in self.traces:
+            raise urllib.error.URLError("404")  # what Tempo's "not found" is a kind of
+        return {"trace": {"resourceSpans": [{"scopeSpans": [{"spans": [{"name": name} for name in ALL_STEPS]}]}]}}
+
+    def run(self, *command: str, cwd: Path | None = None) -> str:  # noqa: ARG002 (as the real one)
+        text = " ".join(command)
+        if text.startswith("ss "):
+            lines = ["LISTEN 0 4096 0.0.0.0:22 0.0.0.0:*"]
+            if self.started:
+                query = "0.0.0.0" if self.wrong == "questions are open to other servers" else "127.0.0.1"
+                lines += [f"LISTEN 0 4096 {address} 0.0.0.0:*" for address in ("0.0.0.0:9090", "[::]:4318", "127.0.0.1:3000", f"{query}:3200")]
+            return "\n".join(lines)
+        if " up --detach" in text:
+            self.started = True
+        if text.startswith("hostname"):
+            return "10.1.0.4 172.17.0.1"
+        if text.startswith("docker ps"):
+            assert "--filter=label=com.docker.compose.service=tempo" in command
+            return "abc123"
+        if text.startswith("docker stats"):
+            self.sleep(1)
+            return "0B / 0B" if self.wrong == "the memory isn't measured" else "120.5MiB / 300MiB"
+        if text.startswith("docker inspect"):
+            killed = self.wrong == "stopped at its memory limit"
+            return json.dumps([{"State": {"OOMKilled": killed}, "RestartCount": 0, "HostConfig": {"Memory": 300 * 1024**2}}])
+        if text in ("docker stop abc123", "docker kill abc123") and self.wrong == f"{command[1]} loses the newest trace":
+            self.traces.pop()
+        if text.startswith("docker volume inspect"):
+            return "/volumes/" + command[-1]
+        if "find" in command:
+            return self.blocks(command[2])
+        if "du" in command:
+            return "2048\t/volumes/x"
+        return ""
+
+    def blocks(self, folder: str) -> str:
+        if folder.endswith("_tempo-data"):
+            return "" if self.wrong == "nothing reaches the disk" else "/v/blocks/a/meta.json\n/v/blocks/b/meta.json"
+        self.looks += 1
+        if self.wrong == "never written, so never deleted" or self.looks < 4:
+            return ""
+        return "/v/blocks/c/meta.compacted.json" if self.looks < 8 or self.wrong == "old traces stay" else ""
+
+
+@pytest.fixture
+def outside(monkeypatch, tmp_path):
+    def with_(wrong: str = "") -> World:
+        world = World(wrong)
+        monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+        for name in ("run", "ask", "send"):
+            monkeypatch.setattr(live, name, getattr(world, name))
+        monkeypatch.setattr(live, "answers", lambda url: world.started)  # noqa: ARG005
+        monkeypatch.setattr(live.time, "sleep", world.sleep)
+        monkeypatch.setattr(live.time, "monotonic", lambda: world.now)
+        return world
+
+    yield with_
+    for thread in threading.enumerate():  # what still runs after a failure must not reach the real Docker
+        if isinstance(thread, live.Memory):
+            thread.done.set()
+        elif isinstance(thread, live.Leaving):
+            thread.left = 1.0
+        else:
+            continue
+        thread.join(timeout=10)
+
+
+def test_a_run_without_a_fault_reports_its_figures(outside, capsys):
+    world = outside()
+    assert live.main() == 0
+    report = capsys.readouterr().out
+    assert len(world.traces) == 3 + live.LOAD_SECONDS * live.LOAD_RATE and "at most 120 MB of memory, limit 300 MB" in report
+    assert "docker stop: " in report and "docker kill: " in report and "all 3 earlier traces still there" in report
+
+
+@pytest.mark.parametrize(
+    ("wrong", "reason"),
+    [
+        ("questions are open to other servers", "open beyond this machine: \\['3200', '4318', '9090'\\]"),
+        ("a step is missing in the panel", "a panel would show these steps"),
+        ("stopped at its memory limit", "stopped at its memory limit of 300 MB"),
+        ("the memory isn't measured", "memory was not measured"),
+        ("a search finds nothing", "found by a search: 0"),
+        ("stop loses the newest trace", "after docker stop, 1 of 2 traces are gone"),
+        ("kill loses the newest trace", "after docker kill, 1 of 3 traces are gone"),
+        ("nothing reaches the disk", "finished blocks on the disk"),
+        ("old traces stay", "have left the second Tempo's disk"),
+        ("never written, so never deleted", "have left the second Tempo's disk"),
+    ],
+)
+def test_a_fault_fails_the_run(outside, wrong, reason):
+    outside(wrong)
+    with pytest.raises(RuntimeError, match=reason):
+        live.main()
+
+
+def test_traces_that_tempo_refuses_are_an_error(monkeypatch):
+    class Answer:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+        def read(self):
+            return b'{"partialSuccess": {"rejectedSpans": "8", "errorMessage": "rate limited"}}'
+
+    monkeypatch.setattr(live.urllib.request, "urlopen", lambda *_, **__: Answer())
+    with pytest.raises(RuntimeError, match="rejectedSpans"):
+        live.send([live.new_id()], "10.1.0.4:4318")
+
+
+def test_the_workflow_runs_when_a_file_changes_that_it_tests():
+    workflow = (ROOT / ".github/workflows/traces.yml").read_text(encoding="utf-8")
+    for file in ("files/obs/tempo.yaml", "files/obs/compose.yaml", "files/obs/grafana/datasources.yaml", "variables.tf"):
+        assert f'"terraform/modules/observability/{file}"' in workflow
+        assert (ROOT / "terraform/modules/observability" / file).is_file()
+    assert "runs-on: ubuntu-24.04-arm" in workflow  # the servers' processor: the memory is measured

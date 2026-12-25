@@ -44,8 +44,9 @@ and step that runs, and when a job waits for an approval. The percentage compare
 | 20 | The new version was unhealthy; the previous one runs again | Read the server's output (below), fix, push |
 | 21 | Unhealthy, and no earlier version could be started: **the app is down** | Deploy a known good version by hand (below) |
 
-**After the monitoring server was replaced:** deploy the running version again (below, with its own commit). The app gets the address of Prometheus
-only when a version starts, and shows no banner until then ([ADR-0014](adr/0014-banner.md)).
+**After the monitoring server was replaced:** deploy the running version again (below, with its own commit). The app gets the addresses of Prometheus
+and of the trace store only when a version starts. Until then it shows no banner ([ADR-0014](adr/0014-banner.md)) and sends no traces
+([ADR-0015](adr/0015-traces.md)).
 
 ### Announcing maintenance
 ```

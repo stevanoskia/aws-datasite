@@ -30,6 +30,7 @@ answers the same questions: what, why, how, alternatives, why this one, drawback
 | [0012](adr/0012-central-logs.md) | Central logs in CloudWatch Logs |
 | [0013](adr/0013-database-alerts.md) | Alerts about the database and the app |
 | [0014](adr/0014-banner.md) | A banner on the shop's pages while it has a problem |
+| [0015](adr/0015-traces.md) | The steps of a request, as traces in Tempo |
 
 ## Query investigations
 
@@ -64,3 +65,4 @@ answers the same questions: what, why, how, alternatives, why this one, drawback
 | [`app-errors`](runbooks/app-errors.md) | The app answers with server errors (5xx) |
 | [`targets-down`](runbooks/targets-down.md) | No figures from the app, the app server or the database exporter |
 | [`aws-datasite-obs-silent`](runbooks/monitoring-silent.md) | Grafana sends no sign of life, so its alerts would not come either |
+| [`aws-datasite-obs-storage-low`](runbooks/monitoring-storage-low.md) | The monitoring server's disk fills up |

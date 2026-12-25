@@ -83,6 +83,8 @@ case "$*" in
   *"get-parameter "*"--name /test/db/address "*) echo db.internal.example ;;
   *"get-parameter "*"--name /test/obs/prometheus "*)
     [ -e "$FAKE/no_prometheus" ] && {{ echo "ParameterNotFound" >&2; exit 254; }}; echo 10.0.0.9:9090 ;;
+  *"get-parameter "*"--name /test/obs/traces "*)
+    [ -e "$FAKE/no_traces" ] && {{ echo "ParameterNotFound" >&2; exit 254; }}; echo 10.0.0.9:4318 ;;
   *) exit 99 ;;
 esac
 """
@@ -117,7 +119,7 @@ class Server:
             (self.bin / name).chmod(0o755)  # Linux runs only executable files (Windows doesn't check)
         self.values = {**settings(), "REPOSITORY": REPOSITORY, "REGION": "eu-north-1", "DB_ADDRESS_PARAMETER": "/test/db/address",
                        "STATE": self.state.as_posix(), "RUN_DIR": self.run_dir.as_posix(), "APP_UID": "10001", "CONTAINER": "test-app",
-                       "PROMETHEUS_ADDRESS_PARAMETER": "/test/obs/prometheus", "PORT": "8000", "APP_SECRET": "test/app-db", "MIGRATE_SECRET": "test/migrate-db",
+                       "PROMETHEUS_ADDRESS_PARAMETER": "/test/obs/prometheus", "TRACES_ADDRESS_PARAMETER": "/test/obs/traces", "PORT": "8000", "APP_SECRET": "test/app-db", "MIGRATE_SECRET": "test/migrate-db",
                        "AGENTS_PROJECT": "test-agents", "DATA_END": "2026-11-01", "LOCK_WAIT": "600", "STEP_TIMEOUT": "300",
                        "LOG_GROUP": "/test/app"}  # fmt: skip
         self.set(schema_code="0", migrate_code="0", weekday="2", healthy=TAG, images=f"{TAG} {OLD} {'c' * 40}")
@@ -193,6 +195,21 @@ def test_without_an_address_of_prometheus_the_app_is_deployed_without_a_banner(s
     started = [line for line in server.read("docker.log").splitlines() if line.startswith("run -d")][-1]
     assert code == 0 and "-e PROMETHEUS_ADDRESS= " in started
     assert "banner: off" in output
+
+
+def test_the_app_gets_the_address_for_its_traces(server):
+    code, output = server.run("deploy")
+    started = [line for line in server.read("docker.log").splitlines() if line.startswith("run -d")][-1]
+    assert code == 0 and "-e TRACES_ADDRESS=10.0.0.9:4318 " in started and "-e PROMETHEUS_ADDRESS=10.0.0.9:9090 " in started
+    assert "traces: on" in output
+
+
+def test_without_an_address_for_traces_the_app_is_deployed_without_them(server):
+    server.set(no_traces="yes")
+    code, output = server.run("deploy")
+    started = [line for line in server.read("docker.log").splitlines() if line.startswith("run -d")][-1]
+    assert code == 0 and "-e TRACES_ADDRESS= " in started and "-e PROMETHEUS_ADDRESS=10.0.0.9:9090 " in started
+    assert "traces: off" in output
 
 
 def test_the_app_sees_the_switch_of_the_banner_and_cannot_change_it(server):

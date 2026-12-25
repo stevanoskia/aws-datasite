@@ -556,7 +556,7 @@ def test_it_expects_every_alarm_that_terraform_makes():
     assert 'full_name = "${var.name_prefix}-obs"' in monitoring
     silent = re.findall(r'alarm_name\s*= "\$\{local.full_name\}-([a-z-]+)"', monitoring)
     assert sorted(check.ALARMS) == sorted([f"{check.DATABASE}-{name}" for name in made] + [f"{check.PROJECT}-obs-{name}" for name in silent])
-    assert len(check.ALARMS) == 6
+    assert len(check.ALARMS) == 7
 
 
 def test_it_expects_every_installation_that_terraform_makes():

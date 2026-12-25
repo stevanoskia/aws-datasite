@@ -4,12 +4,14 @@
 #   data.app        reads the outputs of 30-app (the app server)
 #   data.db         the database's security group and the database itself (20-data), found by their names: the exporter
 #                   gets a way in, and Grafana asks Performance Insights for the database by its resource ID
-#   module.obs      monitoring server (Prometheus, the database exporter, and Grafana, which also reads CloudWatch and
+#   module.obs      monitoring server (Prometheus, Tempo, the database exporter, and Grafana, which also reads CloudWatch and
 #                   mails its alerts through the topic of 00-bootstrap) and,
 #                   on the app server, the collector (Alloy) and the background traffic (k6 with loadgen/: a change there
-#                   is applied through this stack). Also the alarm in CloudWatch that mails when Grafana falls silent,
+#                   is applied through this stack). Also the alarms in CloudWatch that mail when Grafana falls silent or this
+#                   server's disk fills up,
 #                   and the CloudWatch agent on the monitoring and the NAT server, which sends their figures
 #   aws_ssm_parameter.prometheus_address  where the app finds Prometheus (its banner, ADR-0014)
+#   aws_ssm_parameter.traces_address      where the app sends the steps of its requests (ADR-0015)
 #   module.schedule weekdays 07:00-19:00 only, like the app server
 
 data "terraform_remote_state" "network" {
@@ -83,6 +85,14 @@ resource "aws_ssm_parameter" "prometheus_address" {
   description = "Private address and port of Prometheus"
   type        = "String"
   value       = module.obs.prometheus_address
+}
+
+# The same for Tempo
+resource "aws_ssm_parameter" "traces_address" {
+  name        = "/datasite/obs/traces"
+  description = "Private address and port on which Tempo takes traces (OpenTelemetry over HTTP)"
+  type        = "String"
+  value       = module.obs.traces_address
 }
 
 module "schedule" {

@@ -37,7 +37,8 @@ START, START_OVER, READY, STOP = time(7, 0), time(7, 6), time(7, 10), time(19, 0
 
 SERVERS = [f"{PROJECT}-{name}" for name in ("nat", "app", "obs")]
 DATABASE = f"{PROJECT}-db"
-ALARMS = [f"{DATABASE}-{name}" for name in ("cpu-high", "disk-burst-low", "logins-failed", "reads-slow", "storage-low")] + [f"{PROJECT}-obs-silent"]
+ALARMS = [f"{DATABASE}-{name}" for name in ("cpu-high", "disk-burst-low", "logins-failed", "reads-slow", "storage-low")]
+ALARMS += [f"{PROJECT}-obs-{name}" for name in ("silent", "storage-low")]
 INSTALLS = ["datasite-app-stack", "datasite-nat-metrics", "datasite-obs-metrics", "datasite-obs-stack"]
 SNAPSHOT, SNAPSHOT_AT = "datasite-snapshot", time(18, 30)  # weekdays: the sizes and the use of the tables and indexes
 UPKEEP, UPKEEP_AT = "datasite-upkeep", time(7, 20)  # weekdays: the stored sales, ratings and lists of top products

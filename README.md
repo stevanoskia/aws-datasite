@@ -27,11 +27,12 @@ Target architecture. Parts marked ✅ exist.
  │ private-app subnets (2 AZs), no public IPs                                                 │
  │   app host:  FastAPI app ✅ · k6 traffic generator · Grafana Alloy (metrics ✅)            │
  │   obs host:  Prometheus ✅ · Grafana ✅ (reads CloudWatch, the db) · postgres_exporter ✅  │
+ │              Tempo ✅ (store for the steps of a request)                                   │
  │                                                                                            │
  │ private-db subnets (2 AZs), no route out                                                   │
  │   RDS PostgreSQL 18 (db.t4g.micro), encrypted, not public, point-in-time recovery ✅       │
  │                                                                                            │
- │ Security groups chained: app → db, app → obs (metrics), obs → db; nothing open to internet │
+ │ SGs chained: app → db, app → obs (metrics, traces), obs → db; nothing open to the internet │
  │ VPC flow logs · S3 gateway endpoint · container and RDS logs → CloudWatch Logs → Grafana   │
  └────────────────────────────────────────────────────────────────────────────────────────────┘
 
@@ -39,7 +40,7 @@ Target architecture. Parts marked ✅ exist.
    Terraform state: S3 bucket, versioned, encrypted, locked ✅
    Alerts: database alarms (CloudWatch) and RDS events (EventBridge) → SNS topic → email ✅ · monthly budget with alerts ✅
            rules about the inside of the database, the app's connections and answers, and monitoring's sources (Grafana) → the same topic ✅
-           Grafana's heartbeat → its own topic, and an alarm (CloudWatch) when it stops ✅
+           Grafana's heartbeat → its own topic, and an alarm (CloudWatch) when it stops ✅ · alarm on the monitoring server's disk ✅
    Scheduler: stops and starts hosts and database outside working hours ✅
 ```
 
@@ -49,7 +50,7 @@ Target architecture. Parts marked ✅ exist.
 | `10-network` | VPC, subnets, NAT instance, flow logs ([ADR-0003](docs/adr/0003-network-isolation-and-private-access.md)) |
 | `20-data` | RDS PostgreSQL, its settings, its log export and automatic stop ([ADR-0005](docs/adr/0005-database.md), [ADR-0012](docs/adr/0012-central-logs.md)), email alerts about the instance and refused logins ([ADR-0013](docs/adr/0013-database-alerts.md)) |
 | `30-app` | App server with Docker, automatic stop ([ADR-0004](docs/adr/0004-servers-and-automatic-stop.md)), the app's database password ([ADR-0006](docs/adr/0006-application-database-login.md)), image registry and deploy scripts ([ADR-0008](docs/adr/0008-deployment.md)), a daily snapshot of the table and index sizes ([ADR-0005](docs/adr/0005-database.md#size-history)), a daily upkeep that calculates the shop's expensive figures and renews the database's statistics ([ADR-0005](docs/adr/0005-database.md#daily-upkeep)), log groups of the app server ([ADR-0012](docs/adr/0012-central-logs.md)); the app shows a banner while it has a problem ([ADR-0014](docs/adr/0014-banner.md)) |
-| `40-observability` | Monitoring server with Prometheus, Grafana (which also reads the instance's metrics and the logs from CloudWatch, and statement statistics and index sizes from the database) and the database exporter (and its way into the database), email alerts about the database, the app, the monitoring's own sources and Grafana falling silent ([ADR-0013](docs/adr/0013-database-alerts.md)), the CloudWatch agent on the monitoring and the NAT server, and on the app server the collector, the background traffic and the load-test script ([ADR-0009](docs/adr/0009-metrics-prometheus-grafana.md), [ADR-0010](docs/adr/0010-traffic-generator.md), [ADR-0011](docs/adr/0011-load-tests-from-the-pipeline.md)) |
+| `40-observability` | Monitoring server with Prometheus, Grafana (which also reads the instance's metrics and the logs from CloudWatch, and statement statistics and index sizes from the database) the database exporter (and its way into the database) and Tempo for the steps of each request ([ADR-0015](docs/adr/0015-traces.md)), email alerts about the database, the app, the monitoring's own sources, Grafana falling silent and the server's disk ([ADR-0013](docs/adr/0013-database-alerts.md)), the CloudWatch agent on the monitoring and the NAT server, and on the app server the collector, the background traffic and the load-test script ([ADR-0009](docs/adr/0009-metrics-prometheus-grafana.md), [ADR-0010](docs/adr/0010-traffic-generator.md), [ADR-0011](docs/adr/0011-load-tests-from-the-pipeline.md)) |
 
 ## Documentation
 

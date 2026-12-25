@@ -91,12 +91,13 @@ Files: [`alerting/rules.json`](../../terraform/modules/observability/files/obs/a
   `shop:banner_level` is 1 while one of them fires, 2 after three incidents within an hour, otherwise 0. Incidents are counted, not alerts:
   one failure often fires several of them, so what fires again within 5 minutes belongs to the same incident.
 
-### The monitoring itself: a heartbeat
-Code: the rule, its topic and the alarm are in the module [`observability`](../../terraform/modules/observability/main.tf).
+### The monitoring itself: a heartbeat, and its disk
+Code: the rule, its topic and the two alarms are in the module [`observability`](../../terraform/modules/observability/main.tf).
 
 | Alert | Fires | Runbook |
 |---|---|---|
 | `aws-datasite-obs-silent` | no heartbeat from Grafana for 15 minutes, on working days between 07:00 and 19:00 | [monitoring-silent](../runbooks/monitoring-silent.md) |
+| `aws-datasite-obs-storage-low` | the monitoring server's disk is more than 80 % full for 10 minutes | [monitoring-storage-low](../runbooks/monitoring-storage-low.md) |
 
 - **One Grafana rule always fires** (`heartbeat`). It goes the way of every alert: Prometheus answers its query, Grafana works it out, and the
   message leaves with the server's role through the NAT server. Whatever stops the alerts on that way stops the heartbeat too.
@@ -111,6 +112,9 @@ Code: the rule, its topic and the alarm are in the module [`observability`](../.
   both emails together mean the monitoring, not the database.
 - **The heartbeat's end is not sent** (`disableResolveMessage`): that message would count as one more sign of life.
 - **What no route takes is mailed:** an alert in a new folder reaches the emails, not the silent topic.
+- **The disk has an alarm of its own** because the heartbeat speaks only after the disk is full. The figure comes from the server's CloudWatch agent
+  ([ADR-0009](0009-metrics-prometheus-grafana.md)), not from Grafana, which needs that disk itself. While the server is off, the alarm
+  keeps its state.
 
 ## Alternatives considered
 | Option | Pros | Cons | Why not chosen |
@@ -195,6 +199,8 @@ Code: the rule, its topic and the alarm are in the module [`observability`](../.
   Each alarm recovered once; none flapped.
 - The processor alarm's rule replayed over 24 November to 24 December (3,178 values): median 5 %, highest 55.8 % (the data load). No alarm with any
   limit from 50 to 80 %, one with 40 %. 7 deliberate mistakes in it, all caught.
+- The alarm on the monitoring server's disk replayed over 24 and 25 December (165 values, 25.2 to 25.5 %): no alarm. Module test: it watches
+  the root disk of this server only, two values above the limit, and missing values change nothing.
 - In the account, the processor alarm caused on purpose: two sessions ran an empty loop, and the processors were 99 % busy. The alarm fired
   11 min 27 s after the start, on two values of 88 and 99 %. The load ended 16 s later, and the alarm was over 3 min 44 s after that, on a value
   of 67 %; the topic delivered both emails. Meanwhile the shop answered 1,220 requests without an error, with a median of 19 ms (4 ms

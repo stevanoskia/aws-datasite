@@ -20,6 +20,7 @@ def parameter(file: str, resource: str) -> str:
 PREFIX = value("terraform/live/30-app/main.tf", "document_prefix")
 PARAMETER = parameter("terraform/live/20-data/main.tf", "db_address")
 PROMETHEUS = parameter("terraform/live/40-observability/main.tf", "prometheus_address")
+TRACES = parameter("terraform/live/40-observability/main.tf", "traces_address")
 
 
 def test_the_deploy_user_may_run_the_document_that_30_app_makes():
@@ -48,6 +49,11 @@ def test_the_servers_read_the_parameter_that_20_data_makes():
 def test_the_app_server_reads_the_address_of_prometheus_that_40_observability_makes():
     # A wrong name fails nowhere: the app would just run without its banner
     assert value("terraform/live/30-app/main.tf", "prometheus_address_parameter") == PROMETHEUS
+
+
+def test_the_app_server_reads_the_address_for_its_traces_that_40_observability_makes():
+    # A wrong name fails nowhere: the app would just send no traces
+    assert value("terraform/live/30-app/main.tf", "traces_address_parameter") == TRACES
 
 
 def log_groups_of(file: str) -> set[str]:
@@ -114,10 +120,13 @@ def test_every_database_alert_has_the_runbook_its_email_links():
     assert url.endswith("/aws-datasite/blob/main/docs/runbooks")
 
 
-def test_the_alarm_on_silence_has_the_runbook_its_email_links():
+def test_the_alarms_on_the_monitoring_have_the_runbooks_their_emails_link():
     module = (ROOT / "terraform/modules/observability/main.tf").read_text(encoding="utf-8")
-    assert re.findall(r"\$\{var\.runbooks_url\}/([a-z-]+)\.md", module) == ["monitoring-silent"]
-    assert "`aws-datasite-obs-silent`" in (ROOT / "docs/runbooks/monitoring-silent.md").read_text(encoding="utf-8")
+    alarms = re.findall(r'alarm_name\s*= "\$\{local\.full_name\}-([a-z-]+)"', module)
+    assert alarms == ["silent", "storage-low"]
+    assert re.findall(r"\$\{var\.runbooks_url\}/([a-z-]+)\.md", module) == [f"monitoring-{alarm}" for alarm in alarms]
+    for alarm in alarms:
+        assert f"`aws-datasite-obs-{alarm}`" in (ROOT / f"docs/runbooks/monitoring-{alarm}.md").read_text(encoding="utf-8")
     places = [value(f"terraform/live/{stack}/main.tf", "runbooks_url") for stack in ("20-data", "40-observability")]
     assert places[0] == places[1]
 
@@ -141,5 +150,5 @@ def test_every_postgresql_image_is_the_same_build_in_the_version_of_the_database
 
 
 def test_no_ssm_name_is_reserved_by_aws():
-    for name in (PREFIX, PARAMETER.lstrip("/"), PROMETHEUS.lstrip("/")):
+    for name in (PREFIX, PARAMETER.lstrip("/"), PROMETHEUS.lstrip("/"), TRACES.lstrip("/")):
         assert not re.match(r"(aws|amazon|amzn|ssm)", name, re.IGNORECASE), name

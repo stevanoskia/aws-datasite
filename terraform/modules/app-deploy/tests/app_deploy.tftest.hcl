@@ -24,6 +24,7 @@ variables {
   app_secret_name      = "test/app-db"
 
   prometheus_address_parameter = "/test/obs/prometheus"
+  traces_address_parameter     = "/test/obs/traces"
   migrate_secret_name          = "test/migrate-db"
   log_group_name               = "/test/app"
   agents_project               = "test-agents"
@@ -189,8 +190,9 @@ run "the_server_may_pull_from_this_registry_only" {
       ])) == toset([
       "arn:aws:ssm:eu-north-1:123456789012:parameter/test/db/address",
       "arn:aws:ssm:eu-north-1:123456789012:parameter/test/obs/prometheus",
+      "arn:aws:ssm:eu-north-1:123456789012:parameter/test/obs/traces",
     ])
-    error_message = "The server may read the addresses of the database and of Prometheus, and no other parameter."
+    error_message = "The server may read the addresses of the database, of Prometheus and for the traces, and no other parameter."
   }
 }
 
@@ -229,6 +231,26 @@ run "rejects_a_reserved_parameter_name_for_prometheus" {
   }
 
   expect_failures = [var.prometheus_address_parameter]
+}
+
+run "rejects_a_reserved_parameter_name_for_the_traces" {
+  command = plan
+
+  variables {
+    traces_address_parameter = "/aws/obs/traces"
+  }
+
+  expect_failures = [var.traces_address_parameter]
+}
+
+run "the_deploy_script_gets_the_names_of_its_parameters" {
+  assert {
+    condition = alltrue([
+      for line in ["DB_ADDRESS_PARAMETER='/test/db/address'", "PROMETHEUS_ADDRESS_PARAMETER='/test/obs/prometheus'", "TRACES_ADDRESS_PARAMETER='/test/obs/traces'"] :
+      contains(jsondecode(aws_ssm_document.this["deploy"].content).mainSteps[0].inputs.runCommand, line)
+    ])
+    error_message = "The deploy script reads three addresses: each needs the name of its parameter."
+  }
 }
 
 run "rejects_a_relative_parameter_name" {

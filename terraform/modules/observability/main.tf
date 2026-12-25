@@ -2,13 +2,14 @@
 #
 #   app server: Alloy ──scrapes──> app /metrics (localhost) and the server itself (CPU, memory, disk, network)
 #               Alloy, k6 ──remote write :9090──> monitoring server: Prometheus <── Grafana (localhost:3000, through the tunnel only)
+#               the app ──the steps of its requests :4318──> monitoring server: Tempo <── Grafana (localhost:3200)
 #   monitoring server: Prometheus ──scrapes──> postgres_exporter (same server) ──5432, TLS──> database (login shop_monitor)
 #                      Grafana ──reads──> CloudWatch (the database instance's metrics, the app's log, the database's log),
 #                                         and through it Performance Insights (the instance's swap traffic and processor time),
 #                                     the database itself (same login as the exporter: statistics and the size history)
 #   monitoring and NAT server: CloudWatch agent ──HTTPS──> CloudWatch (processor, memory, disk, network of the server itself)
 #
-# Nothing on the monitoring server accepts a connection except Prometheus' port, and only from the app server's
+# Nothing on the monitoring server accepts a connection except Prometheus' port and Tempo's, and only from the app server's
 # security group. Grafana listens on the server's localhost: the SSM tunnel (operator role, company address) is its door.
 # It is the only container on the server's own network, and so the only one that gets the role's credentials.
 # The exporter opens no port; the database lets in the monitoring server's security group on 5432 (rule made here).
@@ -26,6 +27,7 @@
 # Grafana also checks the alert rules (files/obs/alerting) and sends them to the alerts topic with this server's role.
 # The topic's address holds the account's number, so it is not in the files: scripts/alerts_topic.sh finds it out.
 # What Grafana can't report is that it has stopped itself. So it sends a heartbeat, and CloudWatch mails when that ends (below).
+# CloudWatch also mails when this server's disk fills up.
 # It also writes the alerts' states to Prometheus, whose rules (files/obs/alerting/banner.yaml) make the banner's level of them.
 #
 # The configuration files live in files/. Terraform puts them into two SSM documents, and an association runs each
@@ -43,6 +45,7 @@ locals {
   # Values the files need, filled in by templatefile()
   values = {
     prometheus_port = var.prometheus_port
+    traces_port     = var.traces_port
     grafana_port    = var.grafana_port
     app_port        = var.app_port
     images          = var.images
@@ -50,6 +53,7 @@ locals {
   }
 
   prometheus_address = "${module.host.private_ip}:${var.prometheus_port}"
+  traces_address     = "${module.host.private_ip}:${var.traces_port}"
 
   # The two topics Grafana sends to
   topics = { for key, name in { alerts = var.alerts_topic_name, heartbeat = aws_sns_topic.heartbeat.name } :
@@ -68,6 +72,7 @@ locals {
     }))
     "prometheus.yml"                              = file("${path.module}/files/obs/prometheus.yml")
     "banner.yaml"                                 = file("${path.module}/files/obs/alerting/banner.yaml")
+    "tempo.yaml"                                  = file("${path.module}/files/obs/tempo.yaml")
     "grafana/provisioning/datasources/files.yaml" = templatefile("${path.module}/files/obs/grafana/datasources.yaml", merge(local.values, { db_name = var.db_name, monitor_login = var.monitor_login }))
     "grafana/provisioning/dashboards/files.yaml"  = file("${path.module}/files/obs/grafana/dashboards.yaml")
     "grafana/dashboards/service.json"             = file("${path.module}/files/obs/grafana/service.json")
@@ -192,6 +197,25 @@ resource "aws_vpc_security_group_egress_rule" "app_to_prometheus" {
   ip_protocol                  = "tcp"
   from_port                    = var.prometheus_port
   to_port                      = var.prometheus_port
+  referenced_security_group_id = aws_security_group.obs.id
+}
+
+# The app sends the steps of its requests to Tempo: the same two servers, a second port
+resource "aws_vpc_security_group_ingress_rule" "traces_from_app" {
+  security_group_id            = aws_security_group.obs.id
+  description                  = "Traces from the app server (the app)"
+  ip_protocol                  = "tcp"
+  from_port                    = var.traces_port
+  to_port                      = var.traces_port
+  referenced_security_group_id = var.app_security_group_id
+}
+
+resource "aws_vpc_security_group_egress_rule" "app_to_traces" {
+  security_group_id            = var.app_security_group_id
+  description                  = "Traces to Tempo on the monitoring server"
+  ip_protocol                  = "tcp"
+  from_port                    = var.traces_port
+  to_port                      = var.traces_port
   referenced_security_group_id = aws_security_group.obs.id
 }
 
@@ -507,6 +531,33 @@ resource "aws_cloudwatch_metric_alarm" "silent" {
 
   # The association has waited until Grafana runs: the first figures arrive soon after the alarm is made
   depends_on = [aws_ssm_association.stack]
+}
+
+# --- Is there room on the monitoring server's disk? ------------------------------------------
+# Prometheus stops at 12 GB by itself, Tempo deletes by age only. A full disk stops both, and Docker with them. The figure comes from
+# the CloudWatch agent (above), under exactly these names; Grafana could not report the disk it needs itself.
+
+resource "aws_cloudwatch_metric_alarm" "storage_low" {
+  alarm_name        = "${local.full_name}-storage-low"
+  alarm_description = "The monitoring server's disk is more than ${var.disk_max_percent} % full (normal: about 25 %). When it is full, the metrics, the traces and Grafana's alerts stop. The shop isn't affected. What to do: ${var.runbooks_url}/monitoring-storage-low.md"
+
+  namespace   = var.metrics_namespace
+  metric_name = "disk_used_percent"
+  dimensions  = { Server = "obs", path = "/", fstype = "xfs" }
+  statistic   = "Maximum"
+  period      = 300
+
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = var.disk_max_percent
+  evaluation_periods  = 2
+  datapoints_to_alarm = 2
+
+  # The server is off at night and sends nothing: the alarm keeps its state
+  treat_missing_data = "ignore"
+
+  actions_enabled = true
+  alarm_actions   = [local.topics.alerts]
+  ok_actions      = [local.topics.alerts]
 }
 
 # --- Load tests -----------------------------------------------------------------------------

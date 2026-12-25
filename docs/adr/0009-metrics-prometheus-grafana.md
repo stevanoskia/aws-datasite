@@ -23,7 +23,7 @@ laptop:      tunnel.ps1 grafana ── SSM port forwarding ──> Grafana
 ```
 
 - **Network:** the monitoring server's security group accepts port 9090 from the app server's group only; the app server's group
-  gets one outbound rule to it. Grafana listens on the monitoring server's localhost, so the only way to it is an SSM
+  gets one outbound rule to it. (A second pair of rules, port 4318, is for the traces: [ADR-0015](0015-traces.md).) Grafana listens on the monitoring server's localhost, so the only way to it is an SSM
   session (operator role, company address). Alloy's status page also stays on localhost.
 - **Push, not scrape:** Prometheus runs with `--web.enable-remote-write-receiver` (Alloy) and `--web.enable-otlp-receiver`
   (k6, [ADR-0010](0010-traffic-generator.md)) and scrapes only itself. OpenTelemetry metrics may arrive up to 30 minutes
@@ -39,7 +39,7 @@ laptop:      tunnel.ps1 grafana ── SSM port forwarding ──> Grafana
   waits for the server, and a broken configuration fails the apply. Each file's folder is computed with `/` as separator,
   not with `dirname()`, which returns `\` on Windows.
 - **Limits:** memory per container (Prometheus 700 MB, Grafana 350 MB, Alloy 200 MB), Prometheus keeps 30 days and at most
-  12 GB. Images are pinned by digest. Grafana's own update of its plugins at every start is switched off
+  12 GB. An alarm mails when the server's disk is more than 80 % full ([ADR-0013](0013-database-alerts.md)). Images are pinned by digest. Grafana's own update of its plugins at every start is switched off
   (`GF_PLUGINS_PREINSTALL_AUTO_UPDATE`): it replaced plugins of the pinned image with newer ones from the internet.
 - **The containers' own output:** CloudWatch Logs, 14 days: `/datasite/obs` for Prometheus and Grafana, `/datasite/agents`
   for Alloy and the background traffic ([ADR-0012](0012-central-logs.md)).

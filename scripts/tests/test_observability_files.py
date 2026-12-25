@@ -52,12 +52,46 @@ def test_every_image_comes_from_the_pinned_list():
             assert re.search(r"^    image: \$\{images\.[a-z0-9_]+\}$", block, re.MULTILINE), f"{name}: image not from var.images"
 
 
-def test_only_prometheus_is_reachable_from_other_servers():
-    obs = services(OBS)
-    assert published_ports(obs["prometheus"]) == ["${prometheus_port}:9090"]
-    for name, block in obs.items():
-        if name != "prometheus":
-            assert all(port.startswith("127.0.0.1:") for port in published_ports(block)), f"{name}: port beyond localhost"
+def test_the_monitoring_server_s_containers_leave_it_half_a_gigabyte():
+    limits = {name: int(re.search(r"^    mem_limit: (\d+)m$", block, re.MULTILINE).group(1)) for name, block in services(OBS).items()}
+    assert sum(limits.values()) <= 1536, f"{limits}: the server has 2 GB, and the system, Docker and the agents need a share"
+
+
+def test_only_prometheus_and_the_traces_receiver_are_reachable_from_other_servers():
+    open_ports = {name: [port for port in published_ports(block) if not port.startswith("127.0.0.1:")] for name, block in services(OBS).items()}
+    # The security group opens the same two for the app server. What Tempo answers questions on is not one of them
+    assert {name: ports for name, ports in open_ports.items() if ports} == {
+        "prometheus": ["${prometheus_port}:9090"],
+        "tempo": ["${traces_port}:4318"],
+    }
+
+
+TEMPO = (FILES / "obs/tempo.yaml").read_text(encoding="utf-8")
+
+
+def test_the_trace_store_gets_no_rights_and_keeps_its_data_in_a_volume():
+    tempo = services(OBS)["tempo"]
+    for line in ("read_only: true", "cap_drop: [ALL]", "security_opt: [no-new-privileges:true]"):
+        assert f"    {line}\n" in tempo, f"tempo: {line} missing"
+    assert "      - tempo-data:/var/tempo\n" in tempo and "\n  tempo-data:\n" in OBS  # else every changed file would empty it
+    # Everything it writes has to lie in that volume: the rest of the container can't be written
+    assert set(re.findall(r"^ +path: (\S+)", TEMPO, re.MULTILINE)) == {"/var/tempo/wal", "/var/tempo/blocks"}
+
+
+def test_the_traces_are_kept_for_a_week_and_can_t_fill_the_memory():
+    # Two programs in one: the scheduler decides which blocks are too old, the worker deletes them. Tempo knows no limit by size
+    assert re.findall(r"^ +block_retention: (\S+)", TEMPO, re.MULTILINE) == ["168h", "168h"]
+    assert "backend_scheduler:" in TEMPO and "backend_worker:" in TEMPO
+    assert re.search(r"^  automemlimit_enabled: true\b", TEMPO, re.MULTILINE), "Go would not know the container's limit"
+    limit = int(re.search(r"^    mem_limit: (\d+)m$", services(OBS)["tempo"], re.MULTILINE).group(1)) * 1024**2
+    waiting = int(re.search(r"^  max_live_traces_bytes: (\d+)", TEMPO, re.MULTILINE).group(1))
+    assert waiting <= limit / 4, "traces that are still arriving may take up to this much memory"
+
+
+def test_the_trace_store_reports_nothing_outside_and_takes_traces_one_way_only():
+    assert re.search(r"^usage_report:\n  reporting_enabled: false\b", TEMPO, re.MULTILINE)
+    receivers = re.search(r"^  receivers:\n((?:    .*\n)+)", TEMPO, re.MULTILINE).group(1)
+    assert re.findall(r"^ +endpoint: (\S+)", receivers, re.MULTILINE) == ["0.0.0.0:4318"] and "grpc" not in receivers
 
 
 def test_grafana_listens_on_localhost_only():
@@ -211,13 +245,15 @@ def test_dashboards_use_the_app_s_metrics():
 
 def test_grafana_s_datasources_hold_no_key_and_are_fixed():
     known = datasources()
-    assert set(known) == {"prometheus", "cloudwatch", "database"}
+    assert set(known) == {"prometheus", "cloudwatch", "database", "tempo"}
     assert all("    editable: false\n" in block for block in known.values())
     # Grafana is not on the compose network, where Prometheus has a name: it uses the port on the server itself
     assert "    url: http://127.0.0.1:${prometheus_port}\n" in known["prometheus"]
+    port = re.search(r'- "(127\.0\.0\.1:\d+):3200"', services(OBS)["tempo"]).group(1)
+    assert f"    url: http://{port}\n" in known["tempo"] and re.search(r"^  http_listen_port: 3200\b", TEMPO, re.MULTILINE)
     # "default": the server's role, whose credentials change by themselves. No key may ever be written here
     assert "      authType: default\n" in known["cloudwatch"] and "      defaultRegion: ${region}\n" in known["cloudwatch"]
-    for name in ("prometheus", "cloudwatch"):
+    for name in ("prometheus", "cloudwatch", "tempo"):
         for word in ("secureJsonData", "accessKey", "secretKey", "assumeRoleArn", "password"):
             assert word.lower() not in known[name].lower(), f"{name}: {word}"
 

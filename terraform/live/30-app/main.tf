@@ -65,6 +65,7 @@ module "deploy" {
   host_role_name               = module.app_host.role_name
   db_address_parameter         = "/datasite/db/address"     # made by 20-data
   prometheus_address_parameter = "/datasite/obs/prometheus" # made by 40-observability, which may not exist yet
+  traces_address_parameter     = "/datasite/obs/traces"     # the same
   app_secret_name              = module.db_secret.name
   migrate_secret_name          = module.migrate_secret.name
   log_group_name               = module.app_logs.name

@@ -24,7 +24,7 @@ variable "subnet_id" {
 }
 
 variable "app_security_group_id" {
-  description = "Security group of the app server, the only sender to Prometheus"
+  description = "Security group of the app server, the only sender to Prometheus and Tempo"
   type        = string
 }
 
@@ -151,15 +151,32 @@ variable "instance_type" {
 }
 
 variable "volume_size" {
-  description = "Disk of the monitoring server in GB (Prometheus is capped at 12 GB of it)"
+  description = "Disk of the monitoring server in GB (Prometheus is capped at 12 GB of it; Tempo keeps a week, without a cap)"
   type        = number
   default     = 20
+}
+
+variable "disk_max_percent" {
+  description = "Alarm when the monitoring server's disk is fuller than this, in percent"
+  type        = number
+  default     = 80
+
+  validation {
+    condition     = var.disk_max_percent >= 50 && var.disk_max_percent <= 90
+    error_message = "50 to 90: below, normal use rings; above, there is no time left to do something."
+  }
 }
 
 variable "prometheus_port" {
   description = "Port of Prometheus on the monitoring server"
   type        = number
   default     = 9090
+}
+
+variable "traces_port" {
+  description = "Port of the monitoring server on which Tempo takes traces (OpenTelemetry over HTTP) from the app server"
+  type        = number
+  default     = 4318
 }
 
 variable "grafana_port" {
@@ -182,6 +199,7 @@ variable "images" {
     alloy             = string
     k6                = string
     postgres_exporter = string
+    tempo             = string
   })
   default = {
     prometheus        = "prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06"
@@ -189,6 +207,7 @@ variable "images" {
     alloy             = "grafana/alloy:v1.22.0@sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189"
     k6                = "grafana/k6:2.4.0@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276"
     postgres_exporter = "prometheuscommunity/postgres-exporter:v0.21.1@sha256:3b8e05a84282cd1199ad2fb6c66f362738bf4c68c1547d8f4226a34a7dd6d8d7"
+    tempo             = "grafana/tempo:3.1.2@sha256:9864b014568ad47fb5e8aab0a7b177c93fd4c0de73d80b2d7375a17cf0b0a731"
   }
 
   validation {

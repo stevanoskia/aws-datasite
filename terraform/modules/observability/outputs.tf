@@ -13,6 +13,11 @@ output "prometheus_address" {
   value       = local.prometheus_address
 }
 
+output "traces_address" {
+  description = "Private address and port on which Tempo takes the app's traces; only the app server gets through to it"
+  value       = local.traces_address
+}
+
 output "document_names" {
   description = "SSM documents that configure the two servers"
   value       = { for key, document in aws_ssm_document.stack : key => document.name }

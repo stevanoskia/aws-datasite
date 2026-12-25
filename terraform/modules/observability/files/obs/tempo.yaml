@@ -1,0 +1,51 @@
+# Tempo keeps the traces: for each request of the shop its steps, one below the other, with the time each one took.
+# One process does everything ("all"), with its data on this server's disk. Unknown keys stop the start, so a mistake in here
+# fails the apply. The workflow "traces" starts it with this file and reads traces back.
+target: all
+
+server:
+  http_listen_port: 3200 # Grafana's questions; published on the server's localhost only (compose.yaml)
+  log_level: warn
+
+memory:
+  automemlimit_enabled: true # Go cleans up before the container's memory limit is reached, instead of being stopped at it
+
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        http:
+          endpoint: 0.0.0.0:4318 # from the app server; every other way of sending traces stays closed
+
+# A trace waits in memory until nothing new has come for a few seconds, then it is written to disk
+live_store:
+  max_live_traces_bytes: 50000000 # what comes on top is dropped (default: 250 MB, nearly the container's whole limit)
+
+overrides:
+  defaults:
+    ingestion:
+      rate_limit_bytes: 3000000 # per second; a load test sends a tenth of it. More is refused, and the app drops it
+      burst_size_bytes: 6000000
+
+storage:
+  trace:
+    backend: local
+    wal:
+      path: /var/tempo/wal
+    local:
+      path: /var/tempo/blocks
+
+# Traces are deleted after a week. The scheduler decides which are too old, the worker deletes them: both need the number.
+# There is no limit by size, so CloudWatch watches the disk (alarm aws-datasite-obs-storage-low)
+backend_scheduler:
+  provider:
+    compaction:
+      compaction:
+        block_retention: 168h
+
+backend_worker:
+  compaction:
+    block_retention: 168h
+
+usage_report:
+  reporting_enabled: false
