@@ -187,6 +187,10 @@ In the account:
   No alert fired, and the next plan showed no changes.
 - The first size snapshot ran on 21 December at 18:30 Berlin time, started by the schedule: 8 seconds, 27 rows (the database, every
   table and every index). The morning check reads its result.
+- The first daily upkeep, started by hand on 25 December, took 57 seconds with all steps done: the ratings 3 s, the daily sales 4 s (3,672 rows), the
+  lists until yesterday 14 s, those of the load tests' period 28 s (300 rows each). The background traffic paused; no request failed, no alarm fired. For
+  two minutes the server swapped, up to 2.2 MB/s. While the lists were calculated the whole database was slow for about 15 seconds: a new connection took
+  3.5 s, and one round of the exporter's queries failed at its limit of 5 s, so the dashboards miss one point.
 
 ## Outcome and further improvements
 The database is private, encrypted and ready for the investigations. Recommended improvements: clients verify the server's certificate

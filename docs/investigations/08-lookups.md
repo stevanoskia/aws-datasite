@@ -2,7 +2,8 @@
 
 **Result:** two indexes of 49 MB together take these requests from 18,536 pages to 11.5 (a product's reviews) and from 5,637 to 3.7 (a
 customer by email). Alone, their medians fall from 110 to 12 ms and from 173 to 3 ms. With the whole read-heavy traffic the shop still can't keep up:
-since 15 December the failed requests went from 86 to 57 %, and what is left is mostly the report of top products.
+since 15 December the failed requests went from 86 to 57 %, and what is left is mostly the report of top products. Once that report was calculated ahead,
+every morning, no request failed any more (section 7).
 
 - **Measured:** 2026-12-22, PostgreSQL 18.7 on `db.t4g.micro` (2 processors, 1 GB memory); the options on a copy of the data in the pipeline
 - **Endpoints:** `GET /products/{id}` (shows a product with its 10 newest reviews) and `GET /customers?email=` (finds a customer)
@@ -180,7 +181,26 @@ requests as well as expensive ones. In the warm-up before, the app also could no
 
   It removed the event counts from the load, but not the top products. A month or a quarter needs more than 30 s under this load, is cancelled, and leaves
   nothing to keep, so the next request starts it again. Although only one ran at a time, the other requests failed as often as before. Each column
-  is one run, so the 4 points between them say only that nothing improved. Whether the report also causes the swapping stays open: one was running in both tests.
+  is one run, so the 4 points between them say only that nothing improved.
+- **What helped was not to calculate the report under load at all.** A daily upkeep stores its answers for the usual periods
+  ([ADR-0005](../adr/0005-database.md#daily-upkeep)). The same test on 2026-12-25, a few minutes after the first upkeep:
+
+  | | 2026-12-24, reports kept | 2026-12-25, finished lists |
+  |---|---|---|
+  | Requests | 1,479 | 1,501 |
+  | **Failed** | **61 %** | **0** |
+  | Median | 5.0 s | 5 ms |
+  | 95th percentile | 9.0 s | 18 ms |
+  | Slowest | 44.1 s | 0.45 s |
+  | Top products, failed | 73 % | 0, slowest 13 ms |
+  | Processors waiting, highest minute | 76 % | 6 % |
+  | Read from disk, highest minute | 27 MB/s | 1.4 MB/s |
+  | Swapping in, highest minute | 5.6 MB/s | 0.4 MB/s |
+
+  So one report, 2 % of the requests, was what made all the others fail, and very likely also what caused most of the swapping: every change between the two runs
+  belongs to the upkeep. Again each column is one run, but the difference is far larger than between any two runs before.
+- **The load test asks only for periods that have a finished list.** For any other period the report still calculates, up to 0.4 GB, and one such request
+  can slow the shop down for some seconds ([ADR-0007](../adr/0007-application.md)).
 
 ## 8. How it is protected
 | Test | Notices |
