@@ -53,11 +53,15 @@ monitoring server:  Grafana ── localhost:3200 ──> Tempo
 | Only a share of the requests | Less disk | The interesting request is usually not among them | All of them fit |
 
 ## Consequences
-- **Cost:** no new server and no paid service. The disk has 15 GB free, and Prometheus may take 7 GB more of it.
+- **Cost:** no new server and no paid service. The disk has 15 GB free, and Prometheus may take 7 GB more of it. A trace of 8 steps takes about
+  1.1 KB (measured below), so a week of background traffic, about 330,000 traces, takes less than 1 GB.
 - **Security:** a second port of the monitoring server that the app server reaches. Whoever takes over the app can write traces, but not read them.
 - **Memory:** the containers of the monitoring server may take 1.4 of its 2 GB together, and a test keeps that sum below 1.5 GB.
 - **A gap instead of a queue:** while the monitoring server restarts, no traces are kept. Nothing reports that Tempo has stopped; Docker
   starts it again.
+- **Every stop is a hard one:** Tempo doesn't end within the 10 seconds that Docker gives it. That costs only the traces of the last seconds,
+  because everything older is already on the disk.
+- **About two lines a minute in its log say "no jobs found",** one of them as an error: its worker asks for work, and there is none. That is normal.
 - **An apply that changes a file restarts all containers of the monitoring server,** Tempo too.
 - **PostgreSQL adds no steps of its own.** What happens inside a statement is still read from its plan in the database's log.
 
@@ -66,12 +70,19 @@ monitoring server:  Grafana ── localhost:3200 ──> Tempo
   [files](../../scripts/tests/test_observability_files.py)): who may reach which port, the limits, the rights, the volume, both retention
   times, the address the app gets. 37 of 37 deliberate mistakes were caught, 7 of them in the live test's own script.
 - The workflow [`traces`](../../.github/workflows/traces.yml) starts the containers with the servers' files, images and limits, on the same kind of
-  processor (ARM), and sends traces over the network ([`ci_test_traces.py`](../../scripts/ci_test_traces.py)). It fails unless:
-  - only the ports 4318 and 9090 are open beyond the machine;
-  - a trace is found by its ID through Grafana, with all its steps, directly and with the question a panel asks;
-  - 50 traces a second for a minute, the most a load test can cause, stay below the memory limit;
-  - the traces are still there after `docker stop` (the evening stop) and after `docker kill` (a crash);
-  - old traces leave the disk: a second Tempo with the same settings keeps them for 20 seconds instead of a week.
+  processor (ARM), and sends traces over the network ([`ci_test_traces.py`](../../scripts/ci_test_traces.py)). The run of 25 December:
+
+  | What it checks | Result |
+  |---|---|
+  | Ports open beyond the machine | 4318 and 9090 only |
+  | A trace is found by its ID through Grafana, directly and with the question a panel asks | at once, all 8 steps |
+  | 50 traces a second for a minute, the most a load test can cause | at most 82 MB of memory (limit 300 MB); the first, the middle and the last trace are found |
+  | `docker stop` (the evening stop) and `docker kill` (a crash), 15 seconds after the last trace | ready again after 1 s, no trace lost |
+  | On the disk after 3,000 traces | 3.2 MB |
+  | Old traces leave the disk: a second Tempo with the same settings keeps them for 20 seconds instead of a week | gone 26 s after they were written |
+
+- The first run failed at its last check, by a mistake in the test: it also counted the copies of finished blocks that Tempo keeps for
+  20 minutes for quick answers. The unit tests of the script now have such copies.
 
 ## Outcome and further improvements
 Tempo runs next to Prometheus and accepts traces from the app server on one port.
