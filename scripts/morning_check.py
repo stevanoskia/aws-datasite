@@ -53,6 +53,12 @@ TRAFFIC_SILENT = timedelta(minutes=5)  # the background traffic sends more than 
 LOG_SILENT = timedelta(minutes=10)  # the exporter's logins write to the database log every 30 seconds
 PERSONAL_LOGIN = "dbadmin"  # a typing error in a SQL tool is not a fault of the system
 
+# The upkeep needs the whole database for some seconds, and the queries of the monitoring are cut off after 5: by the
+# database, or by the exporter that gives up. One that began just before the end of the upkeep fails just after it
+MONITORING_LOGIN = "shop_monitor"
+CUT_OFF = re.compile(r"canceling statement due to (statement timeout|user request)")
+CUT_OFF_LATE = timedelta(seconds=10)
+
 # Database events that belong to a start at 07:00, and to nothing else
 START_EVENTS = re.compile(r"recovery|restarted|shutdown", re.IGNORECASE)
 BAD_EVENTS = re.compile(r"critically low|failover|failed|failure|storage.*(full|exhausted|run out)|incompatible", re.IGNORECASE)
@@ -314,6 +320,30 @@ def server_errors(now: datetime) -> Row:
     return Row("App 5xx after the start", FINDING if bad else OK, "; ".join(bad) or "none since 07:06")
 
 
+def upkeep_times(now: datetime) -> list[tuple[datetime, datetime]]:
+    """From when until when the upkeep ran today, started by its schedule or by hand."""
+    times = []
+    for run in aws("ssm", "list-commands", "--filters", f"key=DocumentName,value={UPKEEP}")["Commands"]:
+        began = berlin(run["RequestedDateTime"])
+        if began.date() != now.date():
+            continue
+        if run["Status"] in ("Pending", "InProgress"):
+            times.append((began, now))
+            continue
+        found = aws("ssm", "list-command-invocations", "--command-id", run["CommandId"], "--details")["CommandInvocations"]
+        ended = [berlin(step["ResponseFinishDateTime"]) for server in found for step in server["CommandPlugins"]]
+        if ended:  # else it never reached the server
+            times.append((began, max(ended) + CUT_OFF_LATE))
+    return times
+
+
+def cut_off_by_the_upkeep(errors: list[dict], now: datetime) -> list[dict]:
+    """The queries of the monitoring that were cut off while the upkeep ran. A row that also counts later ones is not among them."""
+    cut = [r for r in errors if r["level"] == "ERROR" and r.get("login") == MONITORING_LOGIN and CUT_OFF.match(r["text"])]
+    times = upkeep_times(now) if cut else []
+    return [r for r in cut if any(began <= berlin(r["first"]) and berlin(r["last"]) <= ended for began, ended in times)]
+
+
 def database_errors(now: datetime) -> Row:
     rows = search(DATABASE_LOG, today_at(now, START_OVER), now, DATABASE_LINES)
     if not rows:
@@ -323,11 +353,17 @@ def database_errors(now: datetime) -> Row:
         return Row("Database errors", NOT_CHECKED, f"no line in the database log since {last:%H:%M:%S}")
     errors = [r for r in rows if r.get("level")]
     own = [r for r in errors if r.get("login") == PERSONAL_LOGIN and r["level"] != "PANIC"]
-    bad = [r for r in errors if r not in own]
-    shown = [f"{r['n']} x {r['level']} {r.get('login') or '(no login)'}: {r['text']} {span(r)}" for r in (bad or own)[:5]]
-    more = f"; and {len(bad or own) - 5} other kinds" if len(bad or own) > 5 else ""
+    cut = cut_off_by_the_upkeep(errors, now)
+    bad = [r for r in errors if r not in own and r not in cut]
+    listed = bad or own + cut
+    shown = [
+        f"{r['n']} x {r['level']} {r.get('login') or '(no login)'}: {r['text']} {span(r)}"
+        + (" (during the daily upkeep)" if r in cut else "")
+        for r in listed[:5]
+    ]
+    more = f"; and {len(listed) - 5} other kinds" if len(listed) > 5 else ""
     lines = sum(int(r["n"]) for r in rows)
-    result = FINDING if bad else NOTE if own else OK
+    result = FINDING if bad else NOTE if listed else OK
     return Row("Database errors", result, "; ".join(shown) + more if shown else f"none in {lines} log lines since 07:06")
 
 

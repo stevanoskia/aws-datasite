@@ -37,7 +37,7 @@ def event(date: str, message: str) -> dict:
 
 
 def ran(at: str, status: str = "Success") -> dict:
-    return {"Status": status, "RequestedDateTime": f"{at}:01.120000+01:00"}
+    return {"CommandId": f"run {at}", "Status": status, "RequestedDateTime": f"{at}:01.120000+01:00"}
 
 
 SNAPSHOTS, UPKEEPS = f"ssm list-commands {check.SNAPSHOT}", f"ssm list-commands {check.UPKEEP}"
@@ -138,6 +138,8 @@ class Aws:
             return {"Datapoints": [{statistic: v} for v in self.answer(args[args.index("--metric-name") + 1])]}
         if command == "ssm list-commands":  # answered per document
             command += " " + args[args.index("--filters") + 1].removeprefix("key=DocumentName,value=")
+        if command == "ssm list-command-invocations":  # answered per run
+            command = f"end of {args[args.index('--command-id') + 1]}"
         return self.answer(command)
 
     def hub(self, name: str, reference: str, method: str = "GET"):
@@ -309,6 +311,77 @@ def test_a_typing_error_in_the_sql_tool_is_shown_but_no_finding(morning):
         {"database lines": [{"n": "1", "level": "ERROR", "login": "dbadmin", "text": "syntax error"} | FIRST]}
     )
     assert code == 0 and results(output)["Database errors"] == "note" and "syntax error" in output
+
+
+def monitoring(first: str, last: str | None = None, **other: str) -> dict:
+    """The database log with cancelled queries of the monitoring, times in UTC, next to its ordinary lines."""
+    text = "canceling statement due to statement timeout"
+    error = {"n": "2", "level": "ERROR", "login": "shop_monitor", "text": text}
+    times = {"first": f"2026-12-15 {first}.000", "last": f"2026-12-15 {last or first}.000"}
+    return {"database lines": healthy()["database lines"] + [error | times | other]}
+
+
+def ended(*times: str) -> dict:
+    return {"CommandInvocations": [{"CommandPlugins": [{"ResponseFinishDateTime": f"{at}.500000+01:00"} for at in times]}]}
+
+
+# Today's upkeep ran from 07:20:01 until 07:21:10 in Berlin, 06:20:01 until 06:21:10 UTC
+UPKEEP_ENDED = {"end of run 2026-12-15T07:20": ended("2026-12-15T07:21:10")}
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        monitoring("06:20:30", "06:20:50"),
+        monitoring("06:20:30", text="canceling statement due to user request"),
+        monitoring("06:21:15"),  # began during the upkeep
+    ],
+)
+def test_the_monitoring_that_the_upkeep_cut_off_is_shown_but_no_finding(morning, lines):
+    code, output, _ = morning(UPKEEP_ENDED | lines)
+    assert code == 0 and results(output)["Database errors"] == "note" and "(during the daily upkeep)" in output
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        monitoring("06:19:50"),
+        monitoring("06:21:40"),
+        monitoring("06:20:30", "07:10:00"),  # some of them later
+        monitoring("06:20:30", login="shop_app"),
+        monitoring("06:20:30", level="FATAL"),
+        monitoring("06:20:30", text="permission denied for table orders"),
+    ],
+)
+def test_any_other_database_error_stays_a_finding(morning, lines):
+    code, output, _ = morning(UPKEEP_ENDED | lines)
+    assert code == 1 and results(output)["Database errors"] == "FINDING" and "upkeep)" not in output
+
+
+def test_a_cut_off_query_doesnt_hide_another_error(morning):
+    lines = monitoring("06:20:30")["database lines"] + monitoring("06:20:30", login="shop_app")["database lines"]
+    code, output, _ = morning(UPKEEP_ENDED | {"database lines": lines})
+    assert code == 1 and "shop_app" in output and "ERROR shop_monitor" not in output
+
+
+def test_only_an_upkeep_of_today_that_reached_the_server_explains_it(morning):
+    lines = monitoring("06:20:30")
+    by_hand = {UPKEEPS: {"Commands": [ran("2026-12-15T07:20"), ran("2026-12-15T08:05")]}}
+    ends = UPKEEP_ENDED | {"end of run 2026-12-15T08:05": ended("2026-12-15T08:06:00", "2026-12-15T08:06:30")}
+    assert results(morning(by_hand | ends | monitoring("07:06:25"))[1])["Database errors"] == "note"
+    assert results(morning({"end of run 2026-12-15T07:20": ended()} | lines)[1])["Database errors"] == "FINDING"
+    yesterday = {UPKEEPS: {"Commands": [ran("2026-12-14T07:20")]}, "end of run 2026-12-14T07:20": ended("2026-12-15T07:21:10")}
+    assert results(morning(yesterday | lines)[1])["Database errors"] == "FINDING"
+
+
+def test_while_the_upkeep_still_runs_its_end_is_not_asked_for(morning):
+    running = {UPKEEPS: {"Commands": [ran("2026-12-15T08:20", "InProgress")]}}
+    assert results(morning(running | monitoring("07:25:00"))[1])["Database errors"] == "note"
+
+
+def test_without_the_times_of_the_upkeep_a_cut_off_query_is_neither_good_nor_bad(morning):
+    code, output, _ = morning(monitoring("06:20:30") | {"end of run 2026-12-15T07:20": check.NoAnswer("refused")})
+    assert code == 2 and results(output)["Database errors"] == "NOT CHECKED"
 
 
 def test_the_start_is_left_out_of_the_error_searches_in_winter_and_summer(morning):

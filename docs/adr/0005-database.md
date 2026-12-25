@@ -119,6 +119,8 @@ again in temporary files, for 35 days that can still change. How the app uses th
 - **The upkeep looks back 35 days:** an order that is cancelled or returned later than that stays in the daily sales. `ops.refresh_daily_sales` takes
   an earlier day by hand.
 - **Daily sales end with yesterday** (UTC). At the weekend nothing is calculated, so on Monday until 07:20 they end with Thursday.
+- **The upkeep needs the whole database for some seconds.** Queries of the monitoring can be cut off then. The morning check shows them as a note when they fall
+  into the time of an upkeep; any other error, login or time stays a finding.
 - **The background traffic pauses during the upkeep,** and a deploy or a load test that starts meanwhile waits for it.
 - **The size history has gaps:** no snapshot on weekends, and none on a day when the servers are stopped before 18:30. What happens
   between 18:30 and the stop is counted nowhere.
@@ -166,7 +168,8 @@ The daily upkeep was tried before it was built, on a copy with all 41.7 million 
 
 [`db/tests/schema.sql`](../../db/tests/schema.sql) checks both functions on PostgreSQL 18: only finished days, days in UTC whatever the session's time
 zone is, changes inside the 35 days, days that were missed, old lists removed, nothing changeable by the app. The server's script runs against
-stand-ins like the snapshot's; 24 mistakes planted one at a time in it, the schedule and the morning check were all caught.
+stand-ins like the snapshot's; 24 mistakes planted one at a time in it, the schedule and the morning check were all caught, and
+19 more in how the check explains the monitoring's cut-off queries.
 
 In the account:
 - The settings applied at a reload, without a restart; the log lists each changed parameter, and the next plan showed no
