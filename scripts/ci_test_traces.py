@@ -226,11 +226,14 @@ class Memory(threading.Thread):
             self.most = max(self.most, megabytes(used))
 
 
-def blocks(volume: str) -> tuple[int, int]:
-    """How many finished blocks of traces lie in a volume, and the kilobytes of everything in it."""
-    folder = run("docker", "volume", "inspect", "--format", "{{.Mountpoint}}", volume)
-    found = run("sudo", "find", folder, "-path", "*/blocks/*", "-name", "meta*.json")
-    return len(found.splitlines()), int(run("sudo", "du", "-sk", folder).split()[0])
+def store(volume: str) -> str:
+    """Where Tempo keeps the finished blocks. (For 20 minutes it has a copy of each in "live-store" as well, for quick answers.)"""
+    return run("docker", "volume", "inspect", "--format", "{{.Mountpoint}}", volume) + "/blocks"
+
+
+def blocks(folder: str) -> int:
+    """How many blocks lie there, also those that are only marked as old. Tempo may delete some while find is looking."""
+    return len(run("sudo", "find", folder, "-ignore_readdir_race", "-name", "meta*.json").splitlines())
 
 
 class Leaving(threading.Thread):
@@ -241,8 +244,9 @@ class Leaving(threading.Thread):
         self.start_time, self.came, self.left = time.monotonic(), 0.0, 0.0
 
     def run(self) -> None:
+        folder = store(SHORT_LIVED)
         while not self.left:
-            there = blocks(SHORT_LIVED)[0] > 0
+            there = blocks(folder) > 0
             if there and not self.came:
                 self.came = time.monotonic() - self.start_time
             if self.came and not there:
@@ -324,11 +328,19 @@ def stops(address: str, traces: list[str]) -> list[str]:
     return lines
 
 
+def report(lines: list[str]) -> None:
+    """At once: when a later step fails, the figures up to there are in the log."""
+    for line in lines:
+        print(f"- {line}", flush=True)
+
+
 def main() -> int:
+    print("### Traces\n")
     folder = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "traces"
     folder.mkdir()
     write_files(folder)
     address, lines = start(folder)
+    report(lines)
     receiver = f"{address}:4318"
 
     first = new_id()
@@ -340,21 +352,18 @@ def main() -> int:
     steps = shown_by_grafana(first)
     if steps != sorted(name for name, _, _ in STEPS):
         raise RuntimeError(f"a panel would show these steps: {steps}")
-    lines.append(f"a trace sent over the network is found by its ID through Grafana after {seconds:.1f} s, with all {len(steps)} steps")
+    report([f"a trace sent over the network is found by its ID through Grafana after {seconds:.1f} s, with all {len(steps)} steps"])
 
-    lines += load(receiver)
-    lines += stops(receiver, [first])
+    report(load(receiver))
+    report(stops(receiver, [first]))
 
-    wait_for("finished blocks on the disk", lambda: blocks(f"{PROJECT}_tempo-data")[0] > 0, 90)
-    count, size = blocks(f"{PROJECT}_tempo-data")
-    lines.append(f"on the disk: {size / 1024:.1f} MB for {LOAD_SECONDS * LOAD_RATE} traces, {count} blocks")
+    kept = store(f"{PROJECT}_tempo-data")
+    wait_for("finished blocks on the disk", lambda: blocks(kept) > 0, 90)
+    size = int(run("sudo", "du", "-sk", kept).split()[0])
+    report([f"on the disk: {size / 1024:.1f} MB for {LOAD_SECONDS * LOAD_RATE} traces, {blocks(kept)} blocks"])
 
-    wait_for("traces older than 20 s have left the second Tempo's disk", lambda: leaving.left > 0, 240)
-    lines.append(f"kept for 20 s instead of a week: on the disk after {leaving.came:.0f} s, deleted after {leaving.left:.0f} s")
-
-    print("### Traces\n")
-    for line in lines:
-        print(f"- {line}")
+    wait_for("traces older than 20 s have left the second Tempo's disk", lambda: leaving.left > 0, 120)
+    report([f"kept for 20 s instead of a week: on the disk after {leaving.came:.0f} s, deleted after {leaving.left:.0f} s"])
     return 0
 
 

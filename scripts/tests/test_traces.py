@@ -138,7 +138,9 @@ class World:
         return ""
 
     def blocks(self, folder: str) -> str:
-        if folder.endswith("_tempo-data"):
+        if not folder.endswith("/blocks"):  # the whole volume: Tempo's second copy is in it for 20 minutes, whatever is deleted
+            return "/v/live-store/traces/blocks/c/meta.json"
+        if "_tempo-data" in folder:
             return "" if self.wrong == "nothing reaches the disk" else "/v/blocks/a/meta.json\n/v/blocks/b/meta.json"
         self.looks += 1
         if self.wrong == "never written, so never deleted" or self.looks < 4:
@@ -192,10 +194,12 @@ def test_a_run_without_a_fault_reports_its_figures(outside, capsys):
         ("never written, so never deleted", "have left the second Tempo's disk"),
     ],
 )
-def test_a_fault_fails_the_run(outside, wrong, reason):
+def test_a_fault_fails_the_run(outside, wrong, reason, capsys):
     outside(wrong)
     with pytest.raises(RuntimeError, match=reason):
         live.main()
+    if wrong == "old traces stay":  # what was measured before the failure is in the log all the same
+        assert "limit 300 MB" in capsys.readouterr().out
 
 
 def test_traces_that_tempo_refuses_are_an_error(monkeypatch):
