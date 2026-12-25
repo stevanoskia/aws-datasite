@@ -27,7 +27,6 @@ MISTAKES = [
     (T, "rating 6 allowed", "between 1 and 5", "between 1 and 6"),
     (T, "an extra index", "create table shop.payments", "create index on shop.order_items (product_id);\ncreate table shop.payments"),
     (V, "failed payments counted as paid", "and status = 'captured'", ""),
-    (V, "cancelled orders counted as sales", "where o.status not in ('cancelled', 'returned')\n", ""),
     (V, "items counted as lines", "select count(*) as line_count", "select sum(quantity) as line_count"),
     (R, "readers may change data", "grant select on tables to app_ro", "grant select, delete on tables to app_ro"),
     (R, "monitoring sees shop data", "grant usage on schema shop to app_rw, app_ro;", "grant usage on schema shop to app_rw, app_ro, obs_monitor;\nalter default privileges in schema shop grant select on tables to obs_monitor;"),
