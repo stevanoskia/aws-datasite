@@ -129,7 +129,8 @@ app: a duration and its trace ID, on /metrics ──> Alloy ──> Prometheus (
 ## Validation
 - Offline tests ([module](../../terraform/modules/observability/tests/observability.tftest.hcl),
   [files](../../scripts/tests/test_observability_files.py)): who may reach which port, the limits, the rights, the volume, both retention
-  times, the address the app gets. 37 of 37 deliberate mistakes were caught, 7 of them in the live test's own script.
+  times, the address the app gets, and that every dot and link opens the dashboard *Request* with the right field. 37 of 37 deliberate mistakes
+  in the store and 29 of 29 in the way to a request were caught, some of them in the live tests' own scripts.
 - The workflow [`traces`](../../.github/workflows/traces.yml) starts the containers with the servers' files, images and limits, on the same kind of
   processor (ARM), and sends traces over the network ([`ci_test_traces.py`](../../scripts/ci_test_traces.py)). The run of 28 December:
 
@@ -137,21 +138,25 @@ app: a duration and its trace ID, on /metrics ──> Alloy ──> Prometheus (
   |---|---|
   | Ports open beyond the machine | 4318 and 9090 only |
   | A trace is found by its ID through Grafana, directly and with the question a panel asks | at once, with the request and its 8 steps |
-  | 50 traces a second for a minute, the most a load test can cause | at most 80 MB of memory (limit 300 MB); the first, the middle and the last trace are found |
+  | 50 traces a second for a minute, the most a load test can cause | at most 90 MB of memory (limit 300 MB); the first, the middle and the last trace are found |
+  | The dashboard's table, asked right after that | 50 requests with their time and status; the first row opens the request with its 8 steps; both filters leave the others out |
   | `docker stop` (the evening stop) and `docker kill` (a crash), 15 seconds after the last trace | ready again after 1 s, no trace lost |
-  | On the disk after 3,000 traces | 3.4 MB |
-  | Old traces leave the disk: a second Tempo with the same settings keeps them for 20 seconds instead of a week | gone 27 s after they were written |
+  | The dashboard's time per step, after the stop and the crash | 126.1 s shown, 126.1 s sent; each step within 10 % of its time, none counted twice |
+  | On the disk after 3,000 traces | 3.5 MB |
+  | Old traces leave the disk: a second Tempo with the same settings keeps them for 20 seconds instead of a week | gone 28 s after they were written |
 
+- The workflow [`alerts`](../../.github/workflows/alerts.yml) follows the dots with the servers' settings, from the app through Alloy and Prometheus to
+  Grafana: both charts of *Service* named the traces of single requests, 3 seconds after the first look.
 - The shop's part ([unit tests](../../app/tests/unit/test_traces.py), [tests on PostgreSQL](../../app/tests/integration/test_request_steps.py)):
 
   | What is checked | Result |
   |---|---|
-  | 20 tests with stand-ins for Tempo and the database's connections: every step in its order and inside its request, the failed one marked, requests at the same time kept apart, no value and no address in any message, IDs of another form, refused traces dropped and the next ones sent, a full list, a stop sends the rest | Pass |
+  | 23 tests with stand-ins for Tempo and the database's connections: every step in its order and inside its request, the failed one marked, requests at the same time kept apart, no value and no address in any message, IDs of another form, refused traces dropped and the next ones sent, a full list, a stop sends the rest; a duration names its trace, and only in the format that has a place for it | Pass |
   | 20 requests while Tempo hangs for 3 s per message | All answered within 2 s together |
   | 3 tests on PostgreSQL 18: every statement of an order and its commit, a rollback, a request that waits 0.5 s for a locked row | Pass; the wait is in the one step that stood in the queue |
   | Noting six steps, on a laptop | 3 millionths of a second per request |
   | Building the message of 100 requests, which the heaviest load test makes in 2 s | 2 ms |
-  | 35 deliberate mistakes in the code ([list](../../app/tests/break_it.py)), among them a value, an address or the database's message kept in a trace | 35 of 35 caught |
+  | 40 deliberate mistakes in the code ([list](../../app/tests/break_it.py)), among them a value, an address or the database's message kept in a trace | 40 of 40 caught |
 
 - The live test above sends with the shop's own code, so a format that this version of Tempo doesn't take fails there.
 - In the account, the first 11 minutes with the background traffic against the 3 hours before:
@@ -163,11 +168,18 @@ app: a duration and its trace ID, on /metrics ──> Alloy ──> Prometheus (
   | Median of the four most frequent requests | 4.2, 2.3, 4.7 and 4.4 ms; before 4.2, 2.8, 4.8 and 4.5 ms |
   | Processor of the app server | 1.8 %; before 1.7 % |
   | Free memory of the monitoring server | From 58 % to about 51 % within 20 minutes, then level for the 15 minutes watched |
+  | One request, found by its ID | `/shop/products/1`, 15.0 ms: 0.5 waiting for a connection, 2.9 and 2.6 in its two statements, 7.9 making the page |
+  | The first 11 minutes with dots on the charts | 65 requests on the two charts. Of the 40 slowest, 38 lead to a trace with the same time and route; the other two were answered while the apply restarted Tempo |
+  | Traces lost in that restart | 28 within 12 seconds, counted by the shop; no request failed |
+  | Free memory with the dots, half an hour before and 10 minutes after | about 50 % and 52 % |
 
 - The first run failed at its last check, by a mistake in the test: it also counted the copies of finished blocks that Tempo keeps for
   20 minutes for quick answers. The unit tests of the script now have such copies.
+- The first run with the dashboard's questions failed too: it asked for the time per step right after the load, but a chart ends 30 to 90 seconds ago.
+  It now waits for the last request, and the unit tests' Tempo leaves the newest seconds out as well.
 
 ## Outcome and further improvements
-The shop sends the steps of every request to Tempo, which runs next to Prometheus. A request's ID leads to its log line and to its trace.
+The shop sends the steps of every request to Tempo, which runs next to Prometheus. A request's ID, a dot on a chart and a row in a table lead to its
+steps and its log lines, and a chart shows which steps take the time.
 
 Possible improvements: an alert when the shop drops traces (`shop_traces_total` counts them).
