@@ -111,7 +111,7 @@ A small module of the shop, [`traces.py`](../../app/shop/traces.py), with Python
   | On the disk after 3,000 traces | 3.2 MB |
   | Old traces leave the disk: a second Tempo with the same settings keeps them for 20 seconds instead of a week | gone 26 s after they were written |
 
-- The shop's part ([unit tests](../../app/tests/unit/test_traces.py), [tests on PostgreSQL](../../app/tests/integration/test_traces.py)):
+- The shop's part ([unit tests](../../app/tests/unit/test_traces.py), [tests on PostgreSQL](../../app/tests/integration/test_request_steps.py)):
 
   | What is checked | Result |
   |---|---|

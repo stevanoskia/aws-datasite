@@ -18,7 +18,7 @@ BASE = "shop/templates/base.html"
 AWAY = "shop/templates/unavailable.html"
 # For mistakes that quicker tests also catch: the slow test then runs on its own, so that it is seen to fail too
 OUTAGE = ["tests/integration/test_outage.py"]
-REAL_STEPS = ["tests/integration/test_traces.py"]
+REAL_STEPS = ["tests/integration/test_request_steps.py"]
 PRIVATE = ["tests/unit/test_traces.py::test_no_trace_holds_a_value_or_an_address"]
 PAGER = "shop/templates/_pager.html"
 MISTAKES = [
