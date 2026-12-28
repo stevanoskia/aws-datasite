@@ -187,7 +187,6 @@ class ObserveMiddleware:
             if stats.error and route not in ("/health", "/metrics"):
                 self.metrics.errors.labels(stats.error, route).inc()
             self.metrics.requests.labels(method, route, str(status)).inc()
-            self.metrics.request_seconds.labels(method, route).observe(seconds)
             # No address and no query string: they can hold personal data, such as an email
             fields = {
                 "method": scope["method"],
@@ -200,16 +199,19 @@ class ObserveMiddleware:
             }
             if stats.error:
                 fields["error"] = stats.error
+            exemplar = None
             if self.traces.address and route not in UNTRACED:
                 # An ID that the caller chose may not have the form of a trace's ID: then the log line names both
                 trace_id = request_id if re.fullmatch(r"(?!0{32})[0-9a-f]{32}", request_id) else uuid.uuid4().hex
                 if trace_id != request_id:
                     fields["trace_id"] = trace_id
+                exemplar = {"trace_id": trace_id}  # leads from a chart of the durations to this request
                 attributes = {"http.request.method": method, "http.route": route, "http.response.status_code": status}
                 if stats.error:
                     attributes["error.type"] = stats.error
                 whole = Step(f"{method} {route}", stats.started, ended, stats.error if status >= 500 else "")
                 self.traces.add(Trace(trace_id, whole, stats.began, attributes, stats.steps))
+            self.metrics.request_seconds.labels(method, route).observe(seconds, exemplar)
             if route not in ("/health", "/metrics"):
                 log.info("request", extra={"fields": fields})
             current_request.reset(token)

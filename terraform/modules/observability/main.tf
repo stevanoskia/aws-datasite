@@ -83,6 +83,7 @@ locals {
     "grafana/dashboards/storage.json"             = file("${path.module}/files/obs/grafana/storage.json")
     "grafana/dashboards/dblog.json"               = file("${path.module}/files/obs/grafana/dblog.json")
     "grafana/dashboards/errors.json"              = file("${path.module}/files/obs/grafana/errors.json")
+    "grafana/dashboards/request.json"             = file("${path.module}/files/obs/grafana/request.json")
     # Written as JSON, which every test can read, and shipped as YAML, which it also is: Grafana reads its notification
     # policies from YAML files only
     "grafana/provisioning/alerting/rules.yaml"         = file("${path.module}/files/obs/alerting/rules.json")

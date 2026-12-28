@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from test_deploy_scripts import shell_path
 from test_infra_workflow import BASH
-from test_observability_files import datasources, jobs_that_exist
+from test_observability_files import datasources, dots, jobs_that_exist
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -360,8 +360,8 @@ def test_the_live_test_runs_when_a_file_it_reads_changes():
     read += [f"terraform/modules/observability/files/obs/{path}" for path in re.findall(r'obs / "([^"]+)"', script)]
     triggers = re.findall(r'^      - "([^"]+)"', (ROOT / ".github/workflows/alerts.yml").read_text(encoding="utf-8"), re.MULTILINE)
     read = [path for path in read if "." in path.rsplit("/", 1)[1]]  # files, not the folder they are in
-    assert len(read) >= 7  # rules, notifications, prometheus.yml, Alloy, data sources, compose (Grafana), images
-    read += ["app/shop/errors.py", "app/shop/observe.py", "app/shop/banner.py", "app/shop/templates/base.html"]  # the app as it runs there
+    assert len(read) >= 8  # rules, notifications, prometheus.yml, Alloy, data sources, compose, the charts, images
+    read += ["app/shop/errors.py", "app/shop/observe.py", "app/shop/main.py", "app/shop/banner.py", "app/shop/templates/base.html"]  # the app as it runs there
     for path in read:
         assert any(fnmatch.fnmatch(path, trigger.replace("**", "*")) for trigger in triggers), f"{path} changes untried"
 
@@ -372,16 +372,21 @@ def test_the_live_test_prepares_every_file_its_containers_get(tmp_path, monkeypa
     monkeypatch.setattr(live, "run", lambda *command, env=None: commands.append(command) or "")
     monkeypatch.setattr(live, "wait_for", lambda *_: 0.0)
     monkeypatch.setattr(live, "Topic", lambda: SimpleNamespace(mails=[]))
-    monkeypatch.setattr(live.subprocess, "Popen", lambda command, **_: commands.append(tuple(command)))
+    monkeypatch.setattr(live, "TraceStore", lambda: None)
+    apps = []
+    monkeypatch.setattr(live.subprocess, "Popen", lambda command, env, **_: (commands.append(tuple(command)), apps.append(env)))
     for name in ("PGHOST", "PGUSER", "PGPASSWORD", "POSTGRES_IMAGE"):  # the start sets them: put back afterwards
         monkeypatch.setenv(name, "postgres")
     live.Stack(tmp_path).start()
 
     assert [c[c.index("--port") + 1] for c in commands if "--port" in c] == ["8000", "8001"]
+    assert [env.get("TRACES_ADDRESS") for env in apps] == ["127.0.0.1:4318", None]
     started = [c[c.index("--name") + 1] for c in commands if c[:2] == ("docker", "run")]
     assert started == ["database", "postgres-exporter", "prometheus", "alloy", "grafana"]
     (prometheus,) = [c for c in commands if c[:2] == ("docker", "run") and "prometheus" in c]
     assert "--web.enable-remote-write-receiver" in prometheus  # else nothing Alloy sends arrives, as on the server
+    server = re.findall(r"^      - (--\S+)", (MODULE / "files/obs/compose.yaml").read_text(encoding="utf-8").split("\n  tempo:\n")[0], re.MULTILINE)
+    assert len(server) >= 7 and prometheus[-1 - len(server) : -1] == tuple(server)  # what it keeps, and what it accepts
     mounted = [c[i + 1].rsplit(":", 2)[0] for c in commands for i, part in enumerate(c) if part == "-v" and c[0] == "docker"]
     written = [path for path in mounted if path.startswith(str(tmp_path))]  # the others are the runner's own (/proc, /sys)
     assert len(written) == 9 and all(Path(path).exists() for path in written), mounted
@@ -429,6 +434,69 @@ def test_the_live_test_uses_the_servers_prometheus_and_grafana():
     settings = live.grafana_settings((MODULE / "files/obs/compose.yaml").read_text(encoding="utf-8"))
     assert settings["GF_SERVER_HTTP_ADDR"] == "127.0.0.1" and settings["GF_SERVER_HTTP_PORT"] == "3000"
     assert {"grafana", "prometheus", "postgres_exporter", "alloy"} <= set(live.images())
+
+
+class Shop:
+    """The shop, its traces and Grafana, as the test of the dots sees them. `wrong` names what goes wrong."""
+
+    def __init__(self, wrong: str = "") -> None:
+        self.wrong, self.now, self.asked, self.charts = wrong, 0.0, [], []
+        self.traces = SimpleNamespace(ids=set())
+        self.leads_to = "/explore" if wrong == "leads elsewhere" else live.A_CLICK_ON_A_DOT
+
+    def ask(self, url: str, headers: dict[str, str]) -> int:  # noqa: ARG002 (as the real one)
+        self.asked.append(headers["X-Request-ID"])
+        self.traces.ids.add(headers["X-Request-ID"])
+        return 404
+
+    def urlopen(self, request, timeout: int):  # noqa: ARG002
+        if isinstance(request, str):
+            answer = {"jsonData": {"exemplarTraceIdDestinations": [{"name": "trace_id", "url": self.leads_to}]}}
+        else:
+            (question,) = json.loads(request.data)["queries"]
+            assert question["exemplar"] is True and question["range"] is True and question["datasource"]["uid"] == "prometheus"
+            self.charts.append(question["expr"])
+            line = {"schema": {"fields": [{"name": "Time"}, {"name": "Value"}]}, "data": {"values": [[1], [0.5]]}}
+            ids = [self.asked[-1], "f" * 32 if self.wrong == "an unknown trace" else self.asked[0]]
+            marks = {"schema": {"fields": [{"name": "Time"}, {"name": "Value"}, {"name": "trace_id"}]}, "data": {"values": [[1, 1], [0.5, 0.5], ids]}}
+            one_empty = self.wrong == "one chart without dots" and "route" in question["expr"]
+            answer = {"results": {"A": {"frames": [line] if one_empty else [line, marks]}}}
+        return nullcontext(SimpleNamespace(read=lambda *_: json.dumps(answer).encode()))
+
+    def try_it(self, monkeypatch) -> None:
+        monkeypatch.setattr(live, "ask", self.ask)
+        monkeypatch.setattr(live.urllib.request, "urlopen", self.urlopen)
+        monkeypatch.setattr(live.time, "monotonic", lambda: self.now)
+        monkeypatch.setattr(live.time, "sleep", lambda seconds: setattr(self, "now", self.now + seconds))
+        live.try_the_dots(SimpleNamespace(traces=self.traces))
+
+
+def test_the_live_test_follows_a_dot_to_its_request(monkeypatch, capsys):
+    shop = Shop()
+    shop.try_it(monkeypatch)
+    assert "2 charts name the traces of single requests" in capsys.readouterr().out
+    assert len(set(shop.charts)) == 2 and len(set(shop.asked)) == 5
+    assert dots() == ("trace_id", live.A_CLICK_ON_A_DOT)  # what it compares with is what the file says
+
+
+@pytest.mark.parametrize(
+    ("wrong", "reason"),
+    [("leads elsewhere", "would lead to"), ("one chart without dots", "know the traces"), ("an unknown trace", "know the traces")],
+)
+def test_dots_that_lead_nowhere_fail_the_live_test(monkeypatch, wrong, reason):
+    with pytest.raises(SystemExit, match=reason):
+        Shop(wrong).try_it(monkeypatch)
+
+
+def test_the_stand_in_for_tempo_reads_the_shop_s_own_messages():
+    from ci_test_traces import new_id, payload
+
+    store, ids = live.TraceStore(port=0), {new_id(), new_id()}
+    address = f"http://127.0.0.1:{store.server.server_port}/v1/traces"
+    with urllib.request.urlopen(urllib.request.Request(address, data=payload(sorted(ids)))) as answer:
+        assert (answer.status, answer.read()) == (200, b"{}")
+    store.server.shutdown()
+    assert store.ids == ids
 
 
 NOW = datetime(2026, 12, 11, 14, 30)

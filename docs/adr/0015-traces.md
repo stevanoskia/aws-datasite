@@ -59,7 +59,36 @@ A small module of the shop, [`traces.py`](../../app/shop/traces.py), with Python
   the answer. What Tempo doesn't take is dropped, not tried again. The list holds 1,000 requests at most, and a normal stop sends the rest.
 - **What gets lost is counted:** the metric `shop_traces_total` counts sent and dropped requests, and the log says once when Tempo stops taking them
   and once when it takes them again.
-- **To read one:** Grafana, *Explore*, data source *Tempo*, and the request's ID from a page's last line, the log or the header `X-Request-ID`.
+
+### From a chart to one request
+A trace helps only if the way to it is short. Grafana's dashboard *Request*
+([`request.json`](../../terraform/modules/observability/files/obs/grafana/request.json)) has three parts:
+
+| Part | What it shows |
+|---|---|
+| One request | For the ID at the top (from a page's last line, an error's body, the log or the header `X-Request-ID`): its steps, and everything the app wrote about it |
+| Slow requests to choose from | The 50 latest requests that took longer than 20 ms, 100 ms or 1 s, of all routes or one. A click on a row shows that request above |
+| Where the time goes | The time of all requests per minute, by step, next to the time of the whole requests. The gap between the two is the app's own work |
+
+Two other dashboards lead there:
+
+- **A dot on a chart.** *Service* shows dots on "Duration of all requests" and "Duration p95, by route". Each one is a real request, and a click
+  on it opens its steps. (OpenTelemetry and Prometheus call this an exemplar.)
+- **A row in a table.** On *Errors*, a click on the request ID of a failed request does the same.
+
+How a dot comes about:
+
+```
+app: a duration and its trace ID, on /metrics ──> Alloy ──> Prometheus (keeps both) ──> Grafana draws the dot
+```
+
+- **The app** names the trace next to the duration it has just counted. The older text format of `/metrics` has no place for that, so the app
+  answers in the format that the reader asks for: Alloy asks for OpenMetrics, which has one. Everybody else gets the text as before.
+- **Prometheus** keeps the IDs only with `--enable-feature=exemplar-storage`. It keeps the latest 100,000 in memory (its default), about 10 MB.
+- **Grafana's data source** names the address that a click opens.
+- **Limits:** a dot is there for one request per scrape (15 seconds) and step of the histogram, so not for every request, and only for the same
+  day: Prometheus keeps them in memory, and after the evening stop at most the last hours' are left. The table finds requests of all 7 days.
+- **Personal data:** a dot holds a random ID and nothing else.
 
 ### The store's limits and rights
 - **The disk is watched from outside.** Tempo deletes by age and knows no limit by size, so an alarm in CloudWatch mails when the
@@ -78,6 +107,8 @@ A small module of the shop, [`traces.py`](../../app/shop/traces.py), with Python
 | Recording with FastAPI's own support for OpenTelemetry | Built in, only to be switched on | It writes the address and the query string into every trace, so `/customers?email=...` would store an email; it knows nothing of the pool, the statements or the transactions; it needs 13 more packages to send | Personal data in the traces |
 | Recording with OpenTelemetry's library and own steps | The standard way, with many extras | The same 13 packages in the app's image, to be kept up to date, for one message format | About 100 lines do what is needed here. The format is the standard one, so the library can still take their place |
 | Only a share of the requests | Less disk | The interesting request is usually not among them | All of them fit |
+| For the way to a request: Grafana's *Explore* with the ID pasted in | Nothing to build | The ID has to be known first, and copied by hand; no list of slow requests without writing a query | It is still there for questions that the dashboard doesn't answer |
+| For the time per step: figures that Tempo makes itself and sends to Prometheus (its metrics generator) | Quick over long periods, usable in an alert | One more part of Tempo to run and to limit, and more series in Prometheus | Tempo answers the same question from the traces, for up to 24 hours at a time |
 
 ## Consequences
 - **Cost:** no new server and no paid service. The disk has 15 GB free, and Prometheus may take 7 GB more of it. A trace of 8 steps takes about

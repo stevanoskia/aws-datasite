@@ -12,6 +12,12 @@ datasources:
     jsonData:
       timeInterval: 15s
       prometheusType: Prometheus # else Grafana would write the alerts' states to another product's address (/api/v1/push)
+      # A dot on a chart of the durations is one request, and a click on it opens that request. \x24 is a dollar sign: Terraform would
+      # take a real one for a place of its own to fill in, and Grafana needs two to leave the place for the chart
+      exemplarTraceIdDestinations:
+        - name: trace_id # as app/shop/observe.py calls it
+          url: "/d/request?var-request_id=\x24\x24{__value.raw}&\x24\x24{__url_time_range}"
+          urlDisplayLabel: Open this request
 
   # The steps of each request, found by the request's ID
   - name: Tempo

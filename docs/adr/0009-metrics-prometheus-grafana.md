@@ -48,7 +48,8 @@ laptop:      tunnel.ps1 grafana ── SSM port forwarding ──> Grafana
 - **Dashboards:** *Service* (requests per route and status, 5xx share, duration p50/p95/p99, statement duration per query,
   pool wait, failed statements), *Servers* (CPU, memory, disk and network of all three servers; Prometheus' own memory and intake) and *Load test*
   (k6: requests, unexpected answers, duration and time to first byte per endpoint, virtual users; selectable by profile,
-  [ADR-0010](0010-traffic-generator.md)), and *Database*, *Errors*, *Database log*, *Queries* and *Storage and indexes* (below).
+  [ADR-0010](0010-traffic-generator.md)), *Request* (the steps of one request, and which steps take the time,
+  [ADR-0015](0015-traces.md)), and *Database*, *Errors*, *Database log*, *Queries* and *Storage and indexes* (below).
   The `loadgen` workflow checks that every k6 and database metric and label a dashboard uses arrives in Prometheus, that Grafana
   loads every file, and that every panel that asks the database itself gets the right answer.
 

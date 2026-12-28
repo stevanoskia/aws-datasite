@@ -22,6 +22,8 @@ The app answers, but slowly. The time is the app's own, from a request's arrival
    - "Duration p95, by route": which pages or endpoints are slow?
    - "Wait for a free database connection: p95": high means the requests queue for one of the app's 4 connections.
    - "Statement duration p95, by query": high means the database itself is slow.
+   - One slow request in detail: a click on a dot of the two duration charts, or the table on the dashboard *Request*. Its steps say where
+     the time went: waiting for a connection, one statement, or the app itself.
 2. Is a load test running? Dashboard *Load test*, or the latest runs of the `loadtest` workflow.
 3. Slow statements: dashboard *Database log*, "Slow statements, by name" and "Latest slow statements, with their plans" (the database
    logs every statement over 0.5 seconds). Which one takes the most time, and how many pages it reads: dashboard *Queries*.

@@ -33,7 +33,7 @@ If the database itself is away, [db-down](db-down.md) reports it and this alert 
    ```
    `blocked_by` filled: another session holds a lock, see [db-long-transaction](db-long-transaction.md). `DataFileRead`: slow
    statements, see [db-statement-timeouts](db-statement-timeouts.md).
-3. One failed request in detail: dashboard *Errors*, "Latest requests the app could not answer (5xx)", then its request ID in the box at the top.
+3. One failed request in detail: dashboard *Errors*, "Latest requests the app could not answer (5xx)", then a click on its request ID.
 
 ## Fix / mitigation
 - **Load test:** it ends by itself (at most 50 minutes).

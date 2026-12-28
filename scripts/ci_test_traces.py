@@ -6,9 +6,10 @@ The files of terraform/modules/observability are filled in as Terraform does it 
 memory limits, rights and volumes. Only the containers' output stays on the runner, which has no AWS access.
 
 What it proves: Tempo accepts its settings and starts without any rights; it takes traces from another machine on one port and answers
-questions on this machine only; Grafana finds a trace by a request's ID; more traffic than the shop gets stays inside the memory limit; the
-traces are still there after the evening stop, and after a crash; and old traces really leave the disk. For the last one a second Tempo
-runs with the same settings and shorter times (short_lived()).
+questions on this machine only; Grafana finds a trace by a request's ID; this Tempo understands every question of the dashboard "Request"
+and answers it with what the panels should show (a misspelt question would be an empty panel there, not an error); more traffic than the
+shop gets stays inside the memory limit; the traces are still there after the evening stop, and after a crash; and old traces really leave
+the disk. For the last one a second Tempo runs with the same settings and shorter times (short_lived()).
 
 The messages are built and sent by the shop's own code (app/shop/traces.py), so that a format this Tempo doesn't take is seen here.
 """
@@ -33,6 +34,7 @@ sys.path.insert(0, str(ROOT / "app"))
 from shop import traces as shop  # noqa: E402
 
 OBS = MODULE / "files/obs"
+DASHBOARD = json.loads((OBS / "grafana/request.json").read_text(encoding="utf-8"))
 PROJECT = "datasite-obs"
 TEMPO, GRAFANA = "http://127.0.0.1:3200", "http://127.0.0.1:3000"
 SHORT_LIVED, SHORT_LIVED_TRACES = "tempo-short-lived", "127.0.0.1:4319"
@@ -145,16 +147,59 @@ def complete(trace: str) -> bool:
         return False
 
 
+def panel(kind: str, **fields: str) -> dict[str, list[dict[str, list]]]:
+    """What a panel of the dashboard gets: its own questions, with the fields at the top filled in as Grafana's page does it. For each
+    question its tables: the name of a column (a line of a chart: its name) and the values."""
+    (asked,) = [one for one in DASHBOARD["panels"] if one["type"] == kind]
+    queries = [
+        {**target, "datasource": asked["datasource"], "query": re.sub(r"\$([a-z_]+)", lambda found: fields[found.group(1)], target["query"])}
+        for target in asked["targets"]
+    ]
+    times = {"from": "0", "to": "0"} if kind == "traces" else {"from": "now-1h", "to": "now"}  # by its ID a trace is found in any time
+    try:
+        results = ask(f"{GRAFANA}/api/ds/query", {"queries": queries, **times})["results"]
+    except urllib.error.HTTPError as refused:
+        raise RuntimeError(f"{asked['title']}: {refused.read().decode()[:500]}") from refused
+    tables = {}
+    for name, result in results.items():
+        if "error" in result:
+            raise RuntimeError(f"{asked['title']}, question {name}: {result['error']}")
+        tables[name] = [
+            {field["name"]: values for field, values in zip(frame["schema"]["fields"], frame["data"]["values"], strict=False)}
+            for frame in result.get("frames", [])
+        ]
+    return tables
+
+
 def shown_by_grafana(trace: str) -> list[str]:
-    """The steps as a panel gets them: Grafana's own question to its data source."""
-    query = {"refId": "A", "datasource": {"type": "tempo", "uid": "tempo"}, "queryType": "traceId", "query": trace}
-    result = ask(f"{GRAFANA}/api/ds/query", {"queries": [query], "from": "now-1h", "to": "now"})["results"]["A"]
-    steps = []
-    for frame in result.get("frames", []):
-        names = [field["name"] for field in frame["schema"]["fields"]]
-        if "operationName" in names:
-            steps += frame["data"]["values"][names.index("operationName")]
-    return sorted(steps)
+    """The steps of a request in the panel that draws them."""
+    return sorted(step for table in panel("traces", request_id=trace)["A"] for step in table.get("operationName", []))
+
+
+def dashboard_answers() -> list[str]:
+    """The other panels of the dashboard, asked after the load: each request there took 42 ms, and each of its steps as long as in STEPS."""
+    took = time.monotonic()
+    (slow,) = panel("table", slower_than="20ms", route=".*")["A"]
+    columns = {"traceIdHidden", "traceName", "time", "duration", "http.response.status_code"}
+    if not columns <= set(slow) or len(slow["duration"]) != 50 or {round(value / 1e6) for value in slow["duration"]} != {STEPS[0][2]}:
+        raise RuntimeError(f"the table of slow requests would show {({name: values[:2] for name, values in slow.items()})}")
+    if set(shown_by_grafana(slow["traceIdHidden"][0])) != {name for name, _, _ in STEPS}:
+        raise RuntimeError("a click on a row of the table would open no request")
+    for wrong in ({"slower_than": "100ms", "route": ".*"}, {"slower_than": "20ms", "route": "/products"}):
+        if any(table.get("traceIdHidden") for table in panel("table", **wrong)["A"]):
+            raise RuntimeError(f"the table shows other requests than chosen: {wrong}")
+
+    chart = panel("timeseries", route="/orders")
+    steps = {name: sum(filter(None, values)) for line in chart["A"] for name, values in line.items() if name != "time"}
+    ((whole,),) = [[sum(filter(None, values)) for name, values in line.items() if name != "time"] for line in chart["B"]]
+    if set(steps) != {name for name, _, _ in STEPS[1:]} or not whole:
+        raise RuntimeError(f"the chart of the steps would show {steps}, and {whole} s in all")
+    for name, _, milliseconds in STEPS[1:]:
+        if abs(steps[name] / whole / (milliseconds / STEPS[0][2]) - 1) > 0.1:
+            raise RuntimeError(f"the chart gives {name} {steps[name]:.1f} s of {whole:.1f} s, but it takes {milliseconds} of {STEPS[0][2]} ms")
+    if any(panel("timeseries", route="/products").values()):
+        raise RuntimeError("the chart shows the steps of another route")
+    return [f"the dashboard's 3 other questions answered in {time.monotonic() - took:.1f} s in all: 50 slow requests, {len(steps)} steps, {whole:.0f} s of requests"]
 
 
 # --- The run ---------------------------------------------------------------------------------
@@ -280,7 +325,8 @@ def load(address: str) -> list[str]:
         size += send(ids, address)
         sent += ids
         time.sleep(max(0.0, 1 - (time.monotonic() - second)))
-    found = ask(f"{GRAFANA}/api/datasources/proxy/uid/tempo/api/search?limit=20&q=%7Bname%3D%22add_order_lines%22%7D").get("traces", [])
+    ended = wait_until_complete(sent[-1])
+    answered = dashboard_answers() if ended else []
     memory.done.set()
     memory.join()
 
@@ -291,11 +337,11 @@ def load(address: str) -> list[str]:
         raise RuntimeError(f"Tempo was stopped at its memory limit of {limit:.0f} MB")
     if not memory.most:
         raise RuntimeError("Tempo's memory was not measured")
-    if lost or not found:
-        raise RuntimeError(f"traces sent under load are missing: {lost}, found by a search: {len(found)}")
+    if lost:
+        raise RuntimeError(f"traces sent under load are missing: {lost}")
     kilobytes = size / len(sent) / 1024
     return [f"{len(sent)} traces of {len(STEPS)} steps in {LOAD_SECONDS} s ({kilobytes:.1f} KB each as sent): "
-            f"at most {memory.most:.0f} MB of memory, limit {limit:.0f} MB"]  # fmt: skip
+            f"at most {memory.most:.0f} MB of memory, limit {limit:.0f} MB", *answered]  # fmt: skip
 
 
 def wait_until_complete(trace: str, seconds: float = 20) -> bool:

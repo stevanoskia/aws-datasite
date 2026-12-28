@@ -25,8 +25,8 @@ limit (504). The last two have their own alerts, [app-no-connection](app-no-conn
    - `statement_timeout`: see [db-statement-timeouts](db-statement-timeouts.md).
    - `transaction_conflict`, `database_resources`: the database refused or ended a transaction; *Database log*, "Warnings and errors
      by code".
-2. One failed request in detail: "Latest requests the app could not answer (5xx)", then its request ID in the box at the top. For an
-   `internal_error` the app's log holds the exception with its traceback.
+2. One failed request in detail: "Latest requests the app could not answer (5xx)", then a click on its request ID: its steps, the failed one
+   marked, and everything the app wrote about it. For an `internal_error` that holds the exception with its traceback.
 3. Did it start with a deploy? Latest runs of the `app` and `redeploy` workflows; the version is in every line of the app's log.
 
 ## Fix / mitigation

@@ -148,7 +148,7 @@
    "id": 4,
    "type": "timeseries",
    "title": "Duration of all requests: p50, p95, p99",
-   "description": "",
+   "description": "Each dot is one request: a click on it leads to its steps.",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"
@@ -183,7 +183,8 @@
     {
      "refId": "A",
      "expr": "histogram_quantile(0.5, sum by (le) (rate(shop_http_request_duration_seconds_bucket[5m])))",
-     "legendFormat": "p50"
+     "legendFormat": "p50",
+     "exemplar": true
     },
     {
      "refId": "B",
@@ -201,7 +202,7 @@
    "id": 5,
    "type": "timeseries",
    "title": "Duration p95, by route",
-   "description": "",
+   "description": "Each dot is one request: a click on it leads to its steps.",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"
@@ -236,7 +237,8 @@
     {
      "refId": "A",
      "expr": "histogram_quantile(0.95, sum by (le, route) (rate(shop_http_request_duration_seconds_bucket[5m])))",
-     "legendFormat": "{{route}}"
+     "legendFormat": "{{route}}",
+     "exemplar": true
     }
    ]
   },

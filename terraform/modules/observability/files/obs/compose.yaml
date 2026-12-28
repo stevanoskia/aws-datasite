@@ -18,6 +18,7 @@ services:
       - --storage.tsdb.retention.size=12GB
       - --web.enable-remote-write-receiver # Alloy, and Grafana (the states of its alerts)
       - --web.enable-otlp-receiver # k6 (OpenTelemetry metrics)
+      - --enable-feature=exemplar-storage # keeps the trace IDs next to the durations: the dots on the charts (ADR-0015)
     ports:
       - "${prometheus_port}:9090" # one of two open ports (the other: tempo); the security group allows the app server only
     volumes:

@@ -12,10 +12,12 @@ on:
       - "terraform/modules/observability/files/obs/prometheus.yml"
       - "terraform/modules/observability/files/obs/compose.yaml" # Grafana's settings
       - "terraform/modules/observability/files/obs/grafana/datasources.yaml"
+      - "terraform/modules/observability/files/obs/grafana/service.json" # the dots on its charts
       - "terraform/modules/observability/files/app/config.alloy" # what reaches Prometheus from the app server
       - "terraform/modules/observability/variables.tf" # the images
       - "app/shop/errors.py" # the kinds of errors the alerts count
       - "app/shop/observe.py"
+      - "app/shop/main.py" # the page with its figures
       - "app/shop/banner.py" # the app asks Prometheus for the level of its banner
       - "app/shop/templates/base.html"
       - "scripts/ci_test_alerts.py"

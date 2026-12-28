@@ -67,7 +67,7 @@ page, so that reloading can't place it twice.
 |---|---|
 | Metrics | Requests and durations per route and status, duration and errors per statement, waiting time for a connection, state of the pool, error answers by kind and route (`shop_errors_total`), failed attempts to open a connection by kind (`shop_db_connect_failures_total`), whether the last attempt worked (`shop_database_up`), answers of the kept reports by source: kept, stored (a finished list), calculated, busy (`shop_report_answers_total`) |
 | Log | One JSON line per request: request ID, route, status, duration, number of statements, time in the database, and the error's kind if it failed. A warning per failed request and per failed attempt to connect, with kind, class and SQLSTATE |
-| Trace | The steps of every request with their times: the wait for a connection, each statement, begin and commit, drawing the page. Found by the request ID ([ADR-0015](0015-traces.md)) |
+| Trace | The steps of every request with their times: the wait for a connection, each statement, begin and commit, drawing the page. Found by the request ID, or from a chart: the durations on `/metrics` name the trace of a request, for a reader that asks for OpenMetrics ([ADR-0015](0015-traces.md)) |
 | Response | `X-Request-ID` and `Server-Timing` (time and number of statements); an error answer also names its kind and the request ID. A kept report carries its age in seconds (`Age`) |
 
 Routes are recorded as patterns (`/orders/{order_id}`), never as addresses: each order would otherwise be its own time series. Addresses, query

@@ -4,6 +4,7 @@ What would hurt: a live test that stays green while traces are lost, are never d
 other settings than the servers get. So a stand-in for Docker, Tempo and Grafana goes wrong in each of these ways.
 """
 
+import io
 import json
 import re
 import sys
@@ -94,14 +95,42 @@ class World:
             self.traces += ids
         return len(live.payload(ids))
 
+    def frames(self, question: dict) -> list[dict]:
+        """Grafana's answer to one question of the dashboard: its tables, each as column -> values."""
+        text = question["query"]
+        assert "$" not in text and question["datasource"]["uid"] == "tempo"
+        if question["queryType"] == "traceId":
+            names = ALL_STEPS[1:] if self.wrong == "a step is missing in the panel" else ALL_STEPS
+            return [{"traceID": ["x"] * len(names), "operationName": names}] if text in self.traces else []
+        if "tableType" in question:
+            limit, route = int(re.search(r"duration >= (\d+)ms", text).group(1)), re.search(r'route =~ "([^"]+)"', text).group(1)
+            fits = limit <= 42 or self.wrong == "the table ignores the limit", re.fullmatch(route, "/orders") or self.wrong == "the table ignores the route"
+            rows = question["limit"] if all(fits) else 0
+            trace = "0" * 32 if self.wrong == "a row leads nowhere" else self.traces[-1]
+            columns = {"traceIdHidden": trace, "traceName": "POST /orders", "time": 1, "http.response.status_code": 201, "duration": 42e6}
+            if self.wrong == "the table has no status":
+                del columns["http.response.status_code"]
+            return [{name: [value] * rows for name, value in columns.items()}]
+        if "/orders" not in text and self.wrong != "the chart ignores the route":
+            return []
+        if " by (name) " not in text:
+            return [{"time": [1, 2], "sum_over_time": [None, 42.0]}]
+        seconds = {name: float(took) for name, _, took in live.STEPS[1:]}
+        if self.wrong == "the chart misses a step":
+            del seconds["commit"]
+        if self.wrong == "the chart counts a step twice":
+            seconds["commit"] *= 2
+        return [{"time": [1, 2], name: [None, value]} for name, value in seconds.items()]
+
     def ask(self, url: str, body: dict | None = None) -> dict:
         if body is not None:
-            names = ALL_STEPS[1:] if self.wrong == "a step is missing in the panel" else ALL_STEPS
-            assert body["queries"][0]["query"] in self.traces
-            frame = {"schema": {"fields": [{"name": "traceID"}, {"name": "operationName"}]}, "data": {"values": [["x"] * len(names), names]}}
-            return {"results": {"A": {"frames": [frame]}}}
-        if "/api/search" in url:
-            return {"traces": [] if self.wrong == "a search finds nothing" else [{"traceID": "x"}]}
+            by_id = body["queries"][0]["queryType"] == "traceId"
+            assert (body["from"], body["to"]) == (("0", "0") if by_id else ("now-1h", "now"))
+            if self.wrong == "Tempo refuses a question" and len(body["queries"]) == 2:
+                raise urllib.error.HTTPError(url, 400, "Bad Request", None, io.BytesIO(b"parse error at line 1"))
+            return {"results": {question["refId"]: {"frames": [
+                {"schema": {"fields": [{"name": name} for name in table]}, "data": {"values": list(table.values())}} for table in self.frames(question)
+            ]} for question in body["queries"]}}  # fmt: skip
         if url.rsplit("/", 1)[1] not in self.traces:
             raise urllib.error.URLError("404")  # what Tempo's "not found" is a kind of
         return {"trace": {"resourceSpans": [{"scopeSpans": [{"spans": [{"name": name} for name in ALL_STEPS]}]}]}}
@@ -176,6 +205,7 @@ def test_a_run_without_a_fault_reports_its_figures(outside, capsys):
     assert live.main() == 0
     report = capsys.readouterr().out
     assert len(world.traces) == 3 + live.LOAD_SECONDS * live.LOAD_RATE and "at most 120 MB of memory, limit 300 MB" in report
+    assert "3 other questions answered in " in report and "50 slow requests, 8 steps, 42 s of requests" in report
     assert "docker stop: " in report and "docker kill: " in report and "all 3 earlier traces still there" in report
 
 
@@ -200,7 +230,14 @@ def test_the_watcher_of_the_disk_needs_no_moving_clock(outside, monkeypatch):
         ("a step is missing in the panel", "a panel would show these steps"),
         ("stopped at its memory limit", "stopped at its memory limit of 300 MB"),
         ("the memory isn't measured", "memory was not measured"),
-        ("a search finds nothing", "found by a search: 0"),
+        ("Tempo refuses a question", "Time spent per minute.*: parse error at line 1"),
+        ("the table has no status", "the table of slow requests would show"),
+        ("the table ignores the limit", "shows other requests than chosen: .*100ms"),
+        ("the table ignores the route", "shows other requests than chosen: .*/products"),
+        ("a row leads nowhere", "would open no request"),
+        ("the chart misses a step", "the chart of the steps would show"),
+        ("the chart counts a step twice", "gives commit 10.0 s of 42.0 s, but it takes 5 of 42 ms"),
+        ("the chart ignores the route", "the steps of another route"),
         ("stop loses the newest trace", "after docker stop, 1 of 2 traces are gone"),
         ("kill loses the newest trace", "after docker kill, 1 of 3 traces are gone"),
         ("nothing reaches the disk", "finished blocks on the disk"),
@@ -235,7 +272,7 @@ def test_the_shop_s_own_code_sends_and_what_tempo_refuses_is_an_error(monkeypatc
 
 def test_the_workflow_runs_when_a_file_changes_that_it_tests():
     workflow = (ROOT / ".github/workflows/traces.yml").read_text(encoding="utf-8")
-    for file in ("files/obs/tempo.yaml", "files/obs/compose.yaml", "files/obs/grafana/datasources.yaml", "variables.tf"):
+    for file in ("files/obs/tempo.yaml", "files/obs/compose.yaml", "files/obs/grafana/datasources.yaml", "files/obs/grafana/request.json", "variables.tf"):
         assert f'"terraform/modules/observability/{file}"' in workflow
         assert (ROOT / "terraform/modules/observability" / file).is_file()
     assert '"app/shop/traces.py"' in workflow and Path(live.shop.__file__) == ROOT / "app/shop/traces.py"  # it sends with the shop's code

@@ -196,7 +196,9 @@ def test_a_search_that_counts_over_time_draws_one_line_per_group():
 
 
 def test_the_request_search_finds_exactly_the_id_that_was_typed():
-    dashboard = json.loads((FILES / "errors.json").read_text(encoding="utf-8"))
-    [box] = dashboard["templating"]["list"]
-    assert (box["name"], box["type"]) == ("request_id", "textbox")
-    assert any('request_id = "$request_id"' in target["expression"] for _, target in searches(APP_GROUP))
+    dashboard = json.loads((FILES / "request.json").read_text(encoding="utf-8"))
+    [box] = [variable for variable in dashboard["templating"]["list"] if variable["type"] == "textbox"]
+    assert box["name"] == "request_id"
+    # A request whose caller chose the ID has a trace with another one: its log line names both, and both find it
+    [search] = [target["expression"] for where, target in searches(APP_GROUP) if where.startswith("request.json")]
+    assert search.startswith('filter request_id = "$request_id" or trace_id = "$request_id" |')

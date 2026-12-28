@@ -6,7 +6,7 @@ from typing import Annotated
 import psycopg
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
-from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from prometheus_client.exposition import choose_encoder
 from psycopg.types.json import Jsonb
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -107,8 +107,10 @@ def add_routes(app: FastAPI, database: Database, metrics: Metrics, settings: Set
         return {"status": "database not available", "error": problem.name, "version": settings.version}
 
     @app.get("/metrics")
-    def get_metrics():
-        return Response(generate_latest(metrics.registry), media_type=CONTENT_TYPE_LATEST)
+    def get_metrics(request: Request):
+        # Only a reader that asks for OpenMetrics, as Alloy does, also gets the trace IDs of the durations
+        encode, content_type = choose_encoder(request.headers.get("accept", ""))
+        return Response(encode(metrics.registry), media_type=content_type)
 
     # --- Customers -------------------------------------------------------------------------
 

@@ -15,28 +15,6 @@
     "from": "now-3h",
     "to": "now"
   },
-  "templating": {
-    "list": [
-      {
-        "name": "request_id",
-        "label": "Request ID",
-        "type": "textbox",
-        "query": "",
-        "current": {
-          "text": "",
-          "value": ""
-        },
-        "options": [
-          {
-            "text": "",
-            "value": "",
-            "selected": true
-          }
-        ],
-        "hide": 0
-      }
-    ]
-  },
   "panels": [
     {
       "id": 1,
@@ -663,7 +641,7 @@
       "id": 13,
       "type": "table",
       "title": "Latest requests the app could not answer (5xx)",
-      "description": "Newest first, at most 100 of the chosen time. Copy a request ID into the box at the top to see everything the app wrote about it.",
+      "description": "Newest first, at most 100 of the chosen time. A click on a request ID shows the request's steps and its log lines.",
       "datasource": {
         "type": "cloudwatch",
         "uid": "cloudwatch"
@@ -765,6 +743,23 @@
                 "value": 90
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "request ID"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Open this request",
+                    "url": "/d/request?var-request_id=${__value.raw}&${__url_time_range}"
+                  }
+                ]
+              }
+            ]
           }
         ]
       },
@@ -814,54 +809,6 @@
           }
         }
       ]
-    },
-    {
-      "id": 14,
-      "type": "logs",
-      "title": "Everything the app wrote about one request",
-      "description": "For the request ID typed at the top (every answer carries it: header x-request-id, and in an error's body). The request must be inside the chosen time.",
-      "datasource": {
-        "type": "cloudwatch",
-        "uid": "cloudwatch"
-      },
-      "gridPos": {
-        "x": 0,
-        "y": 44,
-        "w": 24,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {},
-        "overrides": []
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "queryMode": "Logs",
-          "logsMode": "Insights",
-          "queryLanguage": "CWLI",
-          "id": "",
-          "region": "default",
-          "logGroups": [
-            {
-              "name": "/datasite/app",
-              "arn": ""
-            }
-          ],
-          "expression": "filter request_id = \"$request_id\" | fields @timestamp, @message | sort @timestamp desc | limit 50",
-          "statsGroups": []
-        }
-      ],
-      "options": {
-        "showTime": true,
-        "showLabels": false,
-        "showCommonLabels": false,
-        "wrapLogMessage": true,
-        "prettifyLogMessage": false,
-        "enableLogDetails": true,
-        "dedupStrategy": "none",
-        "sortOrder": "Descending"
-      }
     }
   ]
 }

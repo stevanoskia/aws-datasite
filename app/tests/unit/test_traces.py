@@ -5,6 +5,7 @@ while Tempo is away, and a trace that names the wrong step."""
 
 import asyncio
 import json
+import re
 import threading
 import time
 import uuid
@@ -255,6 +256,58 @@ def test_requests_at_the_same_time_keep_their_steps_apart(client, tempo):
         assert {answer.status_code for answer in people.map(lambda trace_id: change_status(client, trace_id), ids)} == {200}
     for trace_id in ids:
         assert [step["name"] for step in tempo.trace(trace_id)[1]] == [*STATUS_CHANGE, "commit"]
+
+
+# --- From a chart of the durations to the request --------------------------------------------
+
+# What Alloy asks for (its default order: OpenMetrics first)
+AS_ALLOY = (
+    "application/openmetrics-text;version=1.0.0;q=0.6,"
+    "application/openmetrics-text;version=0.0.1;q=0.5,text/plain;version=0.0.4;q=0.4"
+)
+MARK = re.compile(r"^shop_http_request_duration_seconds_bucket\{(.*?)\} \S+ # \{(.*?)\} (\S+)", re.MULTILINE)
+
+
+def marks(client) -> dict[str, tuple[str, float]]:
+    """trace ID -> route and duration, as they stand next to the durations."""
+    answer = client.get("/metrics", headers={"Accept": AS_ALLOY})
+    assert answer.headers["content-type"].startswith("application/openmetrics-text") and answer.text.endswith("# EOF\n")
+    found = {}
+    for labels, mark, seconds in MARK.findall(answer.text):
+        name, trace_id = mark.split("=")
+        assert name == "trace_id"
+        found[trace_id.strip('"')] = (re.search('route="(.*?)"', labels)[1], float(seconds))
+    return found
+
+
+def test_a_duration_names_the_trace_of_its_request(client, tempo, capsys):
+    """Also for a request whose own ID is no trace's ID: then it is the one from the log line."""
+    change_status(client, new_id(70))
+    route, seconds = marks(client)[new_id(70)]
+    whole, _ = tempo.trace(new_id(70))
+    assert route == "/orders/{order_id}/status"
+    assert abs(seconds - (int(whole["endTimeUnixNano"]) - int(whole["startTimeUnixNano"])) / 1e9) < 0.001
+    capsys.readouterr()
+    client.get("/customers/1", headers={"X-Request-ID": "order-page-9"})
+    (line,) = [json.loads(text) for text in capsys.readouterr().out.splitlines() if "order-page-9" in text]
+    assert marks(client)[line["trace_id"]][0] == "/customers/{customer_id}"
+
+
+def test_only_requests_with_a_trace_are_named(client, shop):
+    for address in ("/health", "/metrics", "/static/shop.css", "/unknown"):
+        client.get(address)
+    assert not {"/health", "/metrics", "unmatched"} & {route for route, _ in marks(client).values()}
+    without = shop[3]("")  # no address of Tempo
+    change_status(without, new_id(71))
+    assert marks(without) == {}
+
+
+def test_a_reader_of_the_old_format_still_gets_it(client):
+    change_status(client, new_id(72))
+    for accept in ("*/*", "text/plain;version=0.0.4"):
+        answer = client.get("/metrics", headers={"Accept": accept})
+        assert answer.headers["content-type"].startswith("text/plain; version=0.0.4")
+        assert "shop_http_request_duration_seconds_bucket" in answer.text and "trace_id" not in answer.text
 
 
 # --- What it must not say --------------------------------------------------------------------

@@ -12,6 +12,9 @@ The same alerts decide the shop's banner. Its rules are tried twice: unchanged, 
 second), and on the real ones above, whose states Grafana writes to Prometheus. The app asks for the level there as on its server
 (every 30 s, not shortened), and the test reads the bar on its page.
 
+The way from a chart of the durations to one request leads through the same programs, so it is tried here too (try_the_dots): the app
+names the trace of a duration, Alloy passes it on, Prometheus keeps it, and Grafana gets it with the chart's own question.
+
 One more rule always fires, the heartbeat, and nobody gets it as an email. An alarm in CloudWatch, which this test doesn't have, counts its
 messages. So the test measures how often they come, at the servers' own times, and sees them stop without Prometheus.
 """
@@ -27,6 +30,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -38,8 +42,10 @@ MODULE = ROOT / "terraform/modules/observability"
 RULES = json.loads((MODULE / "files/obs/alerting/rules.json").read_text(encoding="utf-8"))
 NOTIFICATIONS = json.loads((MODULE / "files/obs/alerting/notifications.json").read_text(encoding="utf-8"))
 BANNER = (MODULE / "files/obs/alerting/banner.yaml").read_text(encoding="utf-8")
+CHARTS = json.loads((MODULE / "files/obs/grafana/service.json").read_text(encoding="utf-8"))["panels"]
 
-TOPIC_PORT = 4566
+TOPIC_PORT, TRACES_PORT = 4566, 4318
+A_CLICK_ON_A_DOT = "/d/request?var-request_id=${__value.raw}&${__url_time_range}"  # as Grafana must have it, after reading its file
 TOPIC_ARN = "arn:aws:sns:eu-north-1:123456789012:test-alerts"
 HEARTBEAT, HEARTBEAT_ARN = "heartbeat", "arn:aws:sns:eu-north-1:123456789012:test-heartbeat"  # the rule, and the topic of its own
 APP, FAST_APP = "http://127.0.0.1:8000", "http://127.0.0.1:8001"  # the second app has a time limit of 300 ms
@@ -109,6 +115,12 @@ def alloy_config(text: str) -> str:
     time limit below that: Alloy's own, 10 s, would be longer, and Alloy then starts nothing."""
     return replaced(text, {"${app_port}": "8000", "${remote_write_url}": "http://127.0.0.1:9090/api/v1/write",
                            'scrape_interval = "15s"': 'scrape_interval = "5s"\n  scrape_timeout  = "4s"'})  # fmt: skip
+
+
+def prometheus_options(compose: str) -> list[str]:
+    """Prometheus' options on the server: what it accepts and what it keeps."""
+    service = compose.split("\n  prometheus:\n", 1)[1].split("\n    volumes:\n", 1)[0]
+    return re.findall(r"^      - (--\S+)", service, re.MULTILINE)
 
 
 def grafana_settings(compose: str) -> dict[str, str]:
@@ -211,6 +223,28 @@ class Topic:
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
 
+class TraceStore:
+    """Stands in for Tempo: keeps the ID of every trace the app sends."""
+
+    def __init__(self, port: int = TRACES_PORT) -> None:
+        self.ids: set[str] = set()
+        store = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                store.ids.update(re.findall(r'"traceId": ?"([0-9a-f]{32})"', self.rfile.read(int(self.headers["Content-Length"])).decode()))
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def log_message(self, *_: object) -> None:
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+
 def read_mail(mail: dict[str, str], titles: dict[str, str], now: datetime) -> tuple[set[str], set[str], list[str]]:
     """The alerts an email reports as firing and as over (uid, or uid:source), and what is wrong with it. `titles`: uid of each title."""
     problems = []
@@ -298,10 +332,28 @@ def fired(since: str) -> dict[str, str]:
     return {one["metric"]["grafana_rule_uid"]: one["metric"].get("banner", "") for one in series}
 
 
-def ask(url: str) -> int:
+def dots(target: dict) -> set[str]:
+    """The trace IDs next to the durations of a chart, by the question that Grafana's page asks for it."""
+    question = {**target, "datasource": {"type": "prometheus", "uid": "prometheus"}, "range": True, "intervalMs": 5000, "maxDataPoints": 500}
+    body = json.dumps({"queries": [question], "from": "now-5m", "to": "now"}).encode()
+    request = urllib.request.Request("http://127.0.0.1:3000/api/ds/query", data=body, headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=10) as answer:
+            frames = json.load(answer)["results"][target["refId"]].get("frames", [])
+    except (urllib.error.URLError, OSError, LookupError, ValueError):
+        return set()
+    ids = set()
+    for frame in frames:
+        names = [field["name"] for field in frame["schema"]["fields"]]
+        if "trace_id" in names:
+            ids.update(frame["data"]["values"][names.index("trace_id")])
+    return ids
+
+
+def ask(url: str, headers: dict[str, str] | None = None) -> int:
     """Status of one request."""
     try:
-        with urllib.request.urlopen(url, timeout=40) as answer:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers or {}), timeout=40) as answer:
             return answer.status
     except urllib.error.HTTPError as error:
         return error.code
@@ -353,7 +405,7 @@ class Stack:
     """Everything the alerts need, started as on the servers."""
 
     def __init__(self, folder: Path) -> None:
-        self.folder, self.images, self.topic = folder, images(), Topic()
+        self.folder, self.images, self.topic, self.traces = folder, images(), Topic(), TraceStore()
         self.titles = {rule["title"]: rule["uid"] for group in RULES["groups"] for rule in group["rules"]}
         self.apps: dict[int, subprocess.Popen] = {}
 
@@ -369,7 +421,7 @@ class Stack:
             run("psql", "-X", "-q", "-d", "alerts", "-v", "ON_ERROR_STOP=1", "-c", f"alter role {login} password 'throwaway'")
         (self.folder / "password").write_text("throwaway")  # for both apps and the exporter
         (self.folder / "password").chmod(0o444)
-        self.start_app(8000)
+        self.start_app(8000, {"TRACES_ADDRESS": f"127.0.0.1:{TRACES_PORT}"})
         self.start_app(8001, {"DB_USER": "postgres", "STATEMENT_TIMEOUT_MS": "300"})
         self.start_monitoring()
 
@@ -400,7 +452,7 @@ class Stack:
         run("docker", "run", "-d", "--name", "prometheus", "--network", "host", "--add-host", "postgres-exporter:127.0.0.1",
             "-v", f"{self.folder}/prometheus.yml:/etc/prometheus/prometheus.yml:ro",
             "-v", f"{self.folder}/banner.yaml:/etc/prometheus/banner.yaml:ro", self.images["prometheus"],
-            "--config.file=/etc/prometheus/prometheus.yml", "--web.listen-address=127.0.0.1:9090", "--web.enable-remote-write-receiver")  # fmt: skip
+            *prometheus_options((obs / "compose.yaml").read_text(encoding="utf-8")), "--web.listen-address=127.0.0.1:9090")  # fmt: skip
         wait_for("Prometheus is ready", lambda: answers("http://127.0.0.1:9090/-/ready"), 30)
 
         # As on the app server (files/app/compose.yaml); before Grafana, so that no source is missing when the rules start
@@ -468,6 +520,7 @@ def scenario(stack: Stack) -> None:
     quiet = dict.fromkeys(everything, "inactive") | {HEARTBEAT: "firing"}
     took = wait_for("every rule evaluated and quiet, but the heartbeat", lambda: stack.states() == quiet, 120)
     say(f"{len(everything)} rules loaded, evaluated without error and quiet after {took:.0f} s, but the heartbeat")
+    try_the_dots(stack)
 
     # 1. The database is up, and everything else goes wrong
     held = [psycopg.connect(dbname="alerts", autocommit=True) for _ in range(84)]  # of 97
@@ -585,6 +638,28 @@ def scenario(stack: Stack) -> None:
         print(f"::error::{problem}")
     if problems:
         raise SystemExit(1)
+
+
+def try_the_dots(stack: Stack) -> None:
+    """A duration on a chart of the dashboard "Service" leads to its request: the ID next to it is the one of a trace that the app sent."""
+    with urllib.request.urlopen("http://127.0.0.1:3000/api/datasources/uid/prometheus", timeout=10) as answer:
+        (leads,) = json.load(answer)["jsonData"]["exemplarTraceIdDestinations"]
+    if (leads["name"], leads["url"]) != ("trace_id", A_CLICK_ON_A_DOT):
+        raise SystemExit(f"::error::a click on a dot would lead to {leads}")
+    marked = [target for panel in CHARTS for target in panel.get("targets", []) if target.get("exemplar")]
+    ours = [uuid.uuid4().hex for _ in range(5)]
+    for trace in ours:
+        ask(f"{APP}/products/1", {"X-Request-ID": trace})
+        time.sleep(1)
+    seen: dict[str, set[str]] = {}
+
+    def arrived() -> bool:
+        seen.update({target["expr"]: dots(target) for target in marked})
+        # Prometheus keeps the newest one of each scrape, and Grafana leaves some out: one of ours is enough, but none may be unknown
+        return all(ids & set(ours) and ids <= stack.traces.ids for ids in seen.values())
+
+    took = wait_for("the charts of the durations know the traces of our requests", arrived, 60)
+    print(f"- {len(marked)} charts name the traces of single requests ({took:.0f} s later: {[len(ids) for ids in seen.values()]} dots)", flush=True)
 
 
 def try_banner_cases(stack: Stack) -> None:

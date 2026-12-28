@@ -160,6 +160,7 @@ def test_prometheus_accepts_remote_write_and_keeps_its_disk_share():
     prometheus = services(OBS)["prometheus"]
     assert "--web.enable-remote-write-receiver" in prometheus  # Alloy pushes, nothing is scraped across servers
     assert "--web.enable-otlp-receiver" in prometheus  # k6 pushes OpenTelemetry metrics
+    assert "      - --enable-feature=exemplar-storage" in prometheus  # else it drops the trace IDs of the durations without a word
     assert re.search(r"--storage\.tsdb\.retention\.size=\d+GB", prometheus)
 
 
@@ -238,6 +239,94 @@ def test_dashboards_use_the_app_s_metrics():
         for metric in re.findall(r"\b(shop_[a-z_]+)", outside_values):
             base = re.sub(r"_(total|bucket|sum|count)$", "", metric)
             assert base in defined, f"{name}, {title}: {metric} is not a metric of the app"
+
+
+# --- From a chart or a table to one request -------------------------------------------------
+
+OBSERVE = (ROOT / "app/shop/observe.py").read_text(encoding="utf-8")
+
+
+def variables(dashboard: dict) -> set[str]:
+    """The fields at the top of a dashboard."""
+    return {variable["name"] for variable in dashboard.get("templating", {}).get("list", [])}
+
+
+def links(part) -> list[str]:
+    """Every address that a click leads to, anywhere in a dashboard."""
+    if isinstance(part, dict):
+        return [value for key, value in part.items() if key == "url"] + [url for value in part.values() for url in links(value)]
+    return [url for value in part for url in links(value)] if isinstance(part, list) else []
+
+
+def dots() -> tuple[str, str]:
+    """What the dots on a chart are called, and where a click on one leads: as Grafana has it after reading the file."""
+    found = re.search(r'exemplarTraceIdDestinations:\n +- name: (\S+).*\n +url: "(.+)"\n', datasources()["prometheus"])
+    parts = found.group(2).replace(r"\x24", "$").split("$$")
+    assert not any("$" in part for part in parts), "Grafana takes a single $ for a value of its own, and leaves nothing for the chart"
+    return found.group(1), "$".join(parts)
+
+
+def test_every_link_opens_an_existing_dashboard_with_its_fields_filled_in():
+    known = {dashboard["uid"]: dashboard for dashboard in DASHBOARDS.values()}
+    to_a_request = {name: links(dashboard) for name, dashboard in DASHBOARDS.items() if links(dashboard)} | {"dots": [dots()[1]]}
+    assert set(to_a_request) == {"errors.json", "request.json", "dots"}
+    for name, urls in to_a_request.items():
+        for url in urls:
+            uid, asked = re.fullmatch(r"/d/([a-z]+)\?(.+)", url).groups()
+            filled = set(re.findall(r"var-([a-z_]+)=", asked)) | set(re.findall(r"\$\{([a-z_]+):queryparam\}", asked))
+            assert "request_id" in filled <= variables(known[uid]), f"{name}: {url}"
+            assert asked.endswith("&${__url_time_range}"), f"{name}: the log lines of the request would be searched in another time"
+    # Terraform fills in every ${...} of this file, and Grafana every $...: neither may find the chart's own places there
+    assert "${__" not in datasources()["prometheus"]
+
+
+def test_the_dots_are_the_traces_that_the_app_names():
+    assert f'exemplar = {{"{dots()[0]}": trace_id}}' in OBSERVE
+    marked = {}
+    for name, dashboard in DASHBOARDS.items():
+        for panel in panels(dashboard):
+            for number, target in enumerate(panel["targets"]):
+                if target.get("exemplar"):
+                    # Grafana asks for a metric's dots with the first query of a chart that uses it, and forgets a later one
+                    assert (panel["type"], number) == ("timeseries", 0), f"{name}, {panel['title']}"
+                    marked[panel["title"]] = set(re.findall(r"\b(shop_[a-z_]+)", target["expr"]))
+    assert len(marked) == 2 and set.union(*marked.values()) == {"shop_http_request_duration_seconds_bucket"}
+
+
+def test_every_field_that_a_dashboard_uses_is_there():
+    # Grafana shows an unknown one as it is written: a search for "$request_id" finds nothing
+    for name, dashboard in DASHBOARDS.items():
+        used = set(re.findall(r"\$\{?([a-z][a-z_]*)", json.dumps(dashboard["panels"]))) - {"db_resource_id"}  # Terraform fills that in
+        assert used == variables(dashboard), f"{name}: uses {sorted(used)}, has {sorted(variables(dashboard))}"
+
+
+def test_the_questions_about_requests_use_what_the_app_sends():
+    # An attribute that no request has is no error: Tempo finds nothing, and an empty panel looks like a quiet shop
+    traces = (ROOT / "app/shop/traces.py").read_text(encoding="utf-8")
+    sent = set(re.findall(r'"((?:http|error)\.[a-z_.]+)"', OBSERVE))
+    assert {"http.route", "http.response.status_code"} <= sent
+    asked = [(title, target) for name, title, target in queries("tempo") if target["queryType"] == "traceql"]
+    assert len(asked) == 3
+    for title, target in asked:
+        query = target["query"]
+        assert '{ resource.service.name = "shop" && kind ' in query and '"service.name": "shop"' in traces, title
+        assert set(re.findall(r"span\.([a-z_.]+)", query)) <= sent, title
+        # A search ends at its limit; a chart gets one value a minute, whatever time is chosen
+        assert target.get("limit", 100) <= 50 if "tableType" in target else target["step"] == "1m", title
+    # The list of routes leaves out the requests without a trace
+    (untraced,) = re.findall(r"^UNTRACED = \((.+)\)$", OBSERVE, re.MULTILINE)
+    (routes,) = [variable for variable in DASHBOARDS["request.json"]["templating"]["list"] if variable["name"] == "route"]
+    assert set(re.search(r'route!~"([^"]+)"', routes["query"]["query"]).group(1).split("|")) == set(re.findall(r'"([^"]+)"', untraced))
+
+
+def test_the_table_of_requests_formats_and_sorts_columns_that_it_has():
+    (table,) = [panel for panel in panels(DASHBOARDS["request.json"]) if panel["type"] == "table"]
+    columns = table["transformations"][0]["options"]
+    named = set(columns["renameByName"].values())
+    assert {override["matcher"]["options"] for override in table["fieldConfig"]["overrides"]} <= named
+    assert {column["displayName"] for column in table["options"]["sortBy"]} <= named
+    # The link reads the trace's ID from a column that Grafana hides; a removed one it could not read
+    assert "${__data.fields.traceIdHidden}" in links(table["fieldConfig"])[0] and "traceIdHidden" not in columns["excludeByName"]
 
 
 # --- CloudWatch ----------------------------------------------------------------------------
@@ -334,7 +423,7 @@ def test_a_dashboard_that_queries_cloudwatch_does_not_refresh_all_day():
         elif modes:
             number, unit = re.fullmatch(r"(\d+)(s|m|h)", dashboard["refresh"]).groups()
             assert int(number) * {"s": 1, "m": 60, "h": 3600}[unit] >= 300, f"{name}: not more often than every 5 minutes"
-    assert {"database.json", "host.json", "errors.json"} <= {name for name, _, _ in queries("cloudwatch")}
+    assert {"database.json", "host.json", "errors.json", "request.json"} <= {name for name, _, _ in queries("cloudwatch")}
 
 
 def test_the_servers_dashboard_shows_all_three_servers():
