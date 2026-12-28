@@ -68,7 +68,7 @@ A trace helps only if the way to it is short. Grafana's dashboard *Request*
 |---|---|
 | One request | For the ID at the top (from a page's last line, an error's body, the log or the header `X-Request-ID`): its steps, and everything the app wrote about it |
 | Slow requests to choose from | The 50 latest requests that took longer than 20 ms, 100 ms or 1 s, of all routes or one. A click on a row shows that request above |
-| Where the time goes | The time of all requests per minute, by step, next to the time of the whole requests. The gap between the two is the app's own work |
+| Where the time goes | The time of all requests per minute, by step, next to the time of the whole requests. The gap between the two is the app's own work. It ends 30 to 90 seconds ago: Tempo waits until a minute is complete |
 
 Two other dashboards lead there:
 

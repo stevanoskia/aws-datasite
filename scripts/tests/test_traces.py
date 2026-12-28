@@ -81,6 +81,7 @@ class World:
     def __init__(self, wrong: str = "") -> None:
         self.wrong, self.now, self.looks = wrong, 0.0, 0
         self.traces: list[str] = []
+        self.times: list[float] = []  # when each of them was sent
         self.started = False
 
     def sleep(self, seconds: float) -> None:
@@ -93,6 +94,7 @@ class World:
         assert address in ("10.1.0.4:4318", live.SHORT_LIVED_TRACES)  # over the network, as from the app server
         if address != live.SHORT_LIVED_TRACES:
             self.traces += ids
+            self.times += [self.now] * len(ids)
         return len(live.payload(ids))
 
     def frames(self, question: dict) -> list[dict]:
@@ -113,9 +115,13 @@ class World:
             return [{name: [value] * rows for name, value in columns.items()}]
         if "/orders" not in text and self.wrong != "the chart ignores the route":
             return []
+        full_minute = (self.now - 30) // 60 * 60  # what is newer isn't in a chart yet
+        requests = sum(sent <= full_minute for sent in self.times) / 1000 * (2 if self.wrong == "the chart counts requests twice" else 1)
+        if not requests or self.wrong == "the chart stays empty":
+            return []
         if " by (name) " not in text:
-            return [{"time": [1, 2], "sum_over_time": [None, 42.0]}]
-        seconds = {name: float(took) for name, _, took in live.STEPS[1:]}
+            return [{"time": [1, 2], "sum_over_time": [None, 42 * requests]}]
+        seconds = {name: took * requests for name, _, took in live.STEPS[1:]}
         if self.wrong == "the chart misses a step":
             del seconds["commit"]
         if self.wrong == "the chart counts a step twice":
@@ -205,7 +211,7 @@ def test_a_run_without_a_fault_reports_its_figures(outside, capsys):
     assert live.main() == 0
     report = capsys.readouterr().out
     assert len(world.traces) == 3 + live.LOAD_SECONDS * live.LOAD_RATE and "at most 120 MB of memory, limit 300 MB" in report
-    assert "3 other questions answered in " in report and "50 slow requests, 8 steps, 42 s of requests" in report
+    assert "table of slow requests: 50 rows" in report and "chart: 8 steps, 126.1 s of requests (126.1 s were sent)" in report
     assert "docker stop: " in report and "docker kill: " in report and "all 3 earlier traces still there" in report
 
 
@@ -235,8 +241,10 @@ def test_the_watcher_of_the_disk_needs_no_moving_clock(outside, monkeypatch):
         ("the table ignores the limit", "shows other requests than chosen: .*100ms"),
         ("the table ignores the route", "shows other requests than chosen: .*/products"),
         ("a row leads nowhere", "would open no request"),
+        ("the chart stays empty", "the chart shows 0.0 s of requests, but they took 126.1 s"),
+        ("the chart counts requests twice", "counts requests twice: 252.2 s, but they took 126.1 s"),
         ("the chart misses a step", "the chart of the steps would show"),
-        ("the chart counts a step twice", "gives commit 10.0 s of 42.0 s, but it takes 5 of 42 ms"),
+        ("the chart counts a step twice", "gives commit 30.0 s of 126.1 s, but it takes 5 of 42 ms"),
         ("the chart ignores the route", "the steps of another route"),
         ("stop loses the newest trace", "after docker stop, 1 of 2 traces are gone"),
         ("kill loses the newest trace", "after docker kill, 1 of 3 traces are gone"),

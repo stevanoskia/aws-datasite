@@ -176,8 +176,8 @@ def shown_by_grafana(trace: str) -> list[str]:
     return sorted(step for table in panel("traces", request_id=trace)["A"] for step in table.get("operationName", []))
 
 
-def dashboard_answers() -> list[str]:
-    """The other panels of the dashboard, asked after the load: each request there took 42 ms, and each of its steps as long as in STEPS."""
+def table_answers() -> list[str]:
+    """The table of slow requests, asked after the load: each request there took 42 ms."""
     took = time.monotonic()
     (slow,) = panel("table", slower_than="20ms", route=".*")["A"]
     columns = {"traceIdHidden", "traceName", "time", "duration", "http.response.status_code"}
@@ -188,18 +188,34 @@ def dashboard_answers() -> list[str]:
     for wrong in ({"slower_than": "100ms", "route": ".*"}, {"slower_than": "20ms", "route": "/products"}):
         if any(table.get("traceIdHidden") for table in panel("table", **wrong)["A"]):
             raise RuntimeError(f"the table shows other requests than chosen: {wrong}")
+    return [f"the dashboard's table of slow requests: 50 rows, a click opens one, both filters work ({time.monotonic() - took:.1f} s for 4 questions)"]
 
-    chart = panel("timeseries", route="/orders")
-    steps = {name: sum(filter(None, values)) for line in chart["A"] for name, values in line.items() if name != "time"}
-    ((whole,),) = [[sum(filter(None, values)) for name, values in line.items() if name != "time"] for line in chart["B"]]
-    if set(steps) != {name for name, _, _ in STEPS[1:]} or not whole:
-        raise RuntimeError(f"the chart of the steps would show {steps}, and {whole} s in all")
+
+def lines_of(question: list[dict[str, list]]) -> dict[str, float]:
+    """The lines of a chart, each with the sum of its values."""
+    return {name: sum(filter(None, values)) for line in question for name, values in line.items() if name != "time"}
+
+
+def chart_answers(sent: int) -> list[str]:
+    """The chart of the steps, with this many requests in it: each took 42 ms, and each of its steps as long as in STEPS. A chart ends 30 to 90
+    seconds ago: Tempo leaves the last 30 seconds out, and the minute that isn't over then (query_end_cutoff). So this waits for the last request."""
+    took, expected = time.monotonic(), sent * STEPS[0][2] / 1000
+    while (whole := sum(lines_of((chart := panel("timeseries", route="/orders"))["B"]).values())) < 0.99 * expected:
+        if time.monotonic() - took > 150:
+            raise RuntimeError(f"the chart shows {whole:.1f} s of requests, but they took {expected:.1f} s")
+        time.sleep(2)
+    took = time.monotonic() - took
+    if whole > 1.1 * expected:
+        raise RuntimeError(f"the chart counts requests twice: {whole:.1f} s, but they took {expected:.1f} s")
+    steps = lines_of(chart["A"])
+    if set(steps) != {name for name, _, _ in STEPS[1:]}:
+        raise RuntimeError(f"the chart of the steps would show {steps}")
     for name, _, milliseconds in STEPS[1:]:
         if abs(steps[name] / whole / (milliseconds / STEPS[0][2]) - 1) > 0.1:
             raise RuntimeError(f"the chart gives {name} {steps[name]:.1f} s of {whole:.1f} s, but it takes {milliseconds} of {STEPS[0][2]} ms")
     if any(panel("timeseries", route="/products").values()):
         raise RuntimeError("the chart shows the steps of another route")
-    return [f"the dashboard's 3 other questions answered in {time.monotonic() - took:.1f} s in all: 50 slow requests, {len(steps)} steps, {whole:.0f} s of requests"]
+    return [f"the dashboard's chart: {len(steps)} steps, {whole:.1f} s of requests ({expected:.1f} s were sent), complete {took:.0f} s after the first look"]
 
 
 # --- The run ---------------------------------------------------------------------------------
@@ -314,8 +330,8 @@ def start(folder: Path) -> tuple[str, list[str]]:
     return run("hostname", "-I").split()[0], [f"ready after {ready:.0f} s; open beyond this machine: 4318 (traces) and 9090 (Prometheus) only"]
 
 
-def load(address: str) -> list[str]:
-    """More traces than the shop will send, at the heaviest load test, while the memory is watched."""
+def load(address: str) -> tuple[int, list[str]]:
+    """More traces than the shop will send, at the heaviest load test, while the memory is watched. Returns how many, and what to report."""
     memory, sent, size = Memory(container()), [], 0
     memory.start()
     end = time.monotonic() + LOAD_SECONDS
@@ -326,7 +342,7 @@ def load(address: str) -> list[str]:
         sent += ids
         time.sleep(max(0.0, 1 - (time.monotonic() - second)))
     ended = wait_until_complete(sent[-1])
-    answered = dashboard_answers() if ended else []
+    answered = table_answers() if ended else []
     memory.done.set()
     memory.join()
 
@@ -340,8 +356,8 @@ def load(address: str) -> list[str]:
     if lost:
         raise RuntimeError(f"traces sent under load are missing: {lost}")
     kilobytes = size / len(sent) / 1024
-    return [f"{len(sent)} traces of {len(STEPS)} steps in {LOAD_SECONDS} s ({kilobytes:.1f} KB each as sent): "
-            f"at most {memory.most:.0f} MB of memory, limit {limit:.0f} MB", *answered]  # fmt: skip
+    return len(sent), [f"{len(sent)} traces of {len(STEPS)} steps in {LOAD_SECONDS} s ({kilobytes:.1f} KB each as sent): "
+                       f"at most {memory.most:.0f} MB of memory, limit {limit:.0f} MB", *answered]  # fmt: skip
 
 
 def wait_until_complete(trace: str, seconds: float = 20) -> bool:
@@ -397,8 +413,11 @@ def main() -> int:
         raise RuntimeError(f"a panel would show these steps: {steps}")
     report([f"a trace sent over the network is found by its ID through Grafana after {seconds:.1f} s, with all {len(steps)} steps"])
 
-    report(load(receiver))
-    report(stops(receiver, [first]))
+    sent, lines = load(receiver)
+    report(lines)
+    others = [first]
+    report(stops(receiver, others))  # sends two more, and the chart needs a minute anyway
+    report(chart_answers(sent + len(others)))
 
     kept = store(f"{PROJECT}_tempo-data")
     wait_for("finished blocks on the disk", lambda: blocks(kept) > 0, 90)

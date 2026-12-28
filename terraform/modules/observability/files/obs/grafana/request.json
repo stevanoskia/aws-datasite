@@ -318,7 +318,7 @@
    "id": 7,
    "type": "timeseries",
    "title": "Time spent per minute, by step (route: $route)",
-   "description": "The bars are the steps, the line is all of the requests' time: what lies between them is the app's own work. For 24 hours at most.",
+   "description": "The bars are the steps, the line is all of the requests' time: what lies between them is the app's own work. It ends about a minute ago, because Tempo waits until a minute is complete. For 24 hours at most.",
    "datasource": {
     "type": "tempo",
     "uid": "tempo"
