@@ -1,10 +1,10 @@
 # ADR-0015: The steps of a request, as traces in Tempo
 
 ## Context
-The metrics say that requests are slow, and the log says which ones: one line per request with its total time, the time in the database and the
-number of queries. Neither says **where** in a request the time went: waiting for a free connection, in the second of four statements, or in
-the app itself. In the load tests that question came up again and again, and the answer had to be put together from the app's log, the
-database's log and the metrics.
+The metrics say that requests are slow, and the log says which ones: one line per request with its total time, the wait for a connection, the
+time in the database and the number of queries. Neither says **where** in a request the time went: in the second of four statements, in the
+commit, before the first statement or after the last. In the load tests that question came up again and again, and the answer had to be put together
+from the app's log, the database's log and the metrics.
 
 A **trace** is the answer in one picture: the steps of one request, one below the other, each with its start and its duration.
 
@@ -172,6 +172,23 @@ app: a duration and its trace ID, on /metrics ──> Alloy ──> Prometheus (
   | The first 11 minutes with dots on the charts | 65 requests on the two charts. Of the 40 slowest, 38 lead to a trace with the same time and route; the other two were answered while the apply restarted Tempo |
   | Traces lost in that restart | 28 within 12 seconds, counted by the shop; no request failed |
   | Free memory with the dots, half an hour before and 10 minutes after | about 50 % and 52 % |
+
+- The same load test before and after the shop recorded its steps: `read-heavy`, 5 requests a second for 5 minutes, the same seed and so the
+  same 1,501 requests ([ADR-0011](0011-load-tests-from-the-pipeline.md)), one run each:
+
+  | | Before (25 December) | After (28 December) |
+  |---|---|---|
+  | Failed requests | 0 | 0 |
+  | Median, 95th and 99th percentile | 5.1, 18.4 and 26.7 ms | 4.9, 19.9 and 27.2 ms |
+  | Time outside the database's statements, median and average (the app's log) | 1.8 and 2.1 ms | 1.9 and 2.1 ms |
+  | Processor of the app server, which also runs the load generator | 2.4 % | 2.6 % |
+  | Free memory of the monitoring server | 59 %, without Tempo | 52 %, 50 % at the lowest |
+  | Traces dropped | | 0 |
+
+  The recording works outside the statements, and there the times are the same within 0.1 ms. Three routes were 1 to 2 ms slower and others were
+  faster; those differences lie in the database's time.
+- What the traces of that load test say: 82 % of the requests' time went into steps and 18 % into the app itself. The slowest request, 386 ms,
+  was the one calculation of the event counts. The second, 116 ms, waited 70 ms for a free connection and then spent 45 ms in its two statements.
 
 - The first run failed at its last check, by a mistake in the test: it also counted the copies of finished blocks that Tempo keeps for
   20 minutes for quick answers. The unit tests of the script now have such copies.
