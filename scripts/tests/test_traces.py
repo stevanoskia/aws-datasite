@@ -179,6 +179,20 @@ def test_a_run_without_a_fault_reports_its_figures(outside, capsys):
     assert "docker stop: " in report and "docker kill: " in report and "all 3 earlier traces still there" in report
 
 
+def test_the_watcher_of_the_disk_needs_no_moving_clock(outside, monkeypatch):
+    """All its looks can come before the clock of these tests moves for the first time: "after 0 s" is not "never"."""
+    world, looks = outside(), []
+
+    def look_again(seconds: float) -> None:  # noqa: ARG001
+        looks.append(world.now)
+        assert len(looks) < 20, "it never saw the block come and go"
+
+    monkeypatch.setattr(live.time, "sleep", look_again)
+    watcher = live.Leaving()
+    watcher.run()
+    assert (watcher.came, watcher.left) == (0.0, 0.0)
+
+
 @pytest.mark.parametrize(
     ("wrong", "reason"),
     [

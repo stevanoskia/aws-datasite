@@ -236,15 +236,17 @@ class Leaving(threading.Thread):
 
     def __init__(self) -> None:
         super().__init__(daemon=True)
-        self.start_time, self.came, self.left = time.monotonic(), 0.0, 0.0
+        self.start_time = time.monotonic()
+        self.came: float | None = None
+        self.left: float | None = None
 
     def run(self) -> None:
         folder = store(SHORT_LIVED)
-        while not self.left:
+        while self.left is None:
             there = blocks(folder) > 0
-            if there and not self.came:
+            if there and self.came is None:
                 self.came = time.monotonic() - self.start_time
-            if self.came and not there:
+            if self.came is not None and not there:
                 self.left = time.monotonic() - self.start_time
             time.sleep(1)
 
@@ -357,7 +359,7 @@ def main() -> int:
     size = int(run("sudo", "du", "-sk", kept).split()[0])
     report([f"on the disk: {size / 1024:.1f} MB for {LOAD_SECONDS * LOAD_RATE} traces, {blocks(kept)} blocks"])
 
-    wait_for("traces older than 20 s have left the second Tempo's disk", lambda: leaving.left > 0, 120)
+    wait_for("traces older than 20 s have left the second Tempo's disk", lambda: leaving.left is not None, 120)
     report([f"kept for 20 s instead of a week: on the disk after {leaving.came:.0f} s, deleted after {leaving.left:.0f} s"])
     return 0
 

@@ -100,16 +100,16 @@ A small module of the shop, [`traces.py`](../../app/shop/traces.py), with Python
   [files](../../scripts/tests/test_observability_files.py)): who may reach which port, the limits, the rights, the volume, both retention
   times, the address the app gets. 37 of 37 deliberate mistakes were caught, 7 of them in the live test's own script.
 - The workflow [`traces`](../../.github/workflows/traces.yml) starts the containers with the servers' files, images and limits, on the same kind of
-  processor (ARM), and sends traces over the network ([`ci_test_traces.py`](../../scripts/ci_test_traces.py)). The run of 25 December:
+  processor (ARM), and sends traces over the network ([`ci_test_traces.py`](../../scripts/ci_test_traces.py)). The run of 28 December:
 
   | What it checks | Result |
   |---|---|
   | Ports open beyond the machine | 4318 and 9090 only |
-  | A trace is found by its ID through Grafana, directly and with the question a panel asks | at once, all 8 steps |
-  | 50 traces a second for a minute, the most a load test can cause | at most 82 MB of memory (limit 300 MB); the first, the middle and the last trace are found |
+  | A trace is found by its ID through Grafana, directly and with the question a panel asks | at once, with the request and its 8 steps |
+  | 50 traces a second for a minute, the most a load test can cause | at most 80 MB of memory (limit 300 MB); the first, the middle and the last trace are found |
   | `docker stop` (the evening stop) and `docker kill` (a crash), 15 seconds after the last trace | ready again after 1 s, no trace lost |
-  | On the disk after 3,000 traces | 3.2 MB |
-  | Old traces leave the disk: a second Tempo with the same settings keeps them for 20 seconds instead of a week | gone 26 s after they were written |
+  | On the disk after 3,000 traces | 3.4 MB |
+  | Old traces leave the disk: a second Tempo with the same settings keeps them for 20 seconds instead of a week | gone 27 s after they were written |
 
 - The shop's part ([unit tests](../../app/tests/unit/test_traces.py), [tests on PostgreSQL](../../app/tests/integration/test_request_steps.py)):
 
