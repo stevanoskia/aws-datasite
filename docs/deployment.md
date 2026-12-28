@@ -140,8 +140,17 @@ come back, such as a deleted database, need their snapshot (the database has del
 
 **State:** the state files are versioned in the S3 bucket. An older version can be restored there if a state file is damaged.
 
-**A stuck lock** (a run was cancelled during an apply): delete `<stack>/terraform.tfstate.tflock` in the state bucket, only after checking
-that no run is active.
+**An apply that was cut off** (its run was cancelled, for example): Terraform is stopped at once. It leaves its lock behind, and the state doesn't know
+what was being created at that moment. The next plan waits five minutes for the lock and fails; nothing is changed until it is released.
+
+1. Check that no run is active. In the log of the cut-off apply, look for a "Creating..." without its "Creation complete".
+2. Release the lock, with an administrator's login: `terraform "-chdir=terraform/live/<stack>" force-unlock <lock ID>`. The ID is in the failed
+   plan's error, and in `<stack>/terraform.tfstate.tflock` in the state bucket.
+3. Look in AWS for what step 1 found. If it is there, delete it, or import it if it holds data. Otherwise the next apply makes a second one: two
+   associations of the same document, for example, would install the containers at the same time.
+4. Start the failed plan again (**Re-run failed jobs**), read it and approve it. The plan after that shows no changes.
+
+So an `infra` run is cancelled only while its `apply` still waits for approval, never once it has started.
 
 ## A run that stops because of hidden lines
 `line(s) were hidden because they looked private` at the end of a build or a plan: the [filter](../scripts/safe_log.py) for the public logs
