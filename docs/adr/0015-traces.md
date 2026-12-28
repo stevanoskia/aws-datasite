@@ -120,8 +120,19 @@ A small module of the shop, [`traces.py`](../../app/shop/traces.py), with Python
   | 3 tests on PostgreSQL 18: every statement of an order and its commit, a rollback, a request that waits 0.5 s for a locked row | Pass; the wait is in the one step that stood in the queue |
   | Noting six steps, on a laptop | 3 millionths of a second per request |
   | Building the message of 100 requests, which the heaviest load test makes in 2 s | 2 ms |
+  | 35 deliberate mistakes in the code ([list](../../app/tests/break_it.py)), among them a value, an address or the database's message kept in a trace | 35 of 35 caught |
 
 - The live test above sends with the shop's own code, so a format that this version of Tempo doesn't take fails there.
+- In the account, the first 11 minutes with the background traffic against the 3 hours before:
+
+  | What is checked | Result |
+  |---|---|
+  | Traces on their way | Accepted on port 4318 from the app server, without a gap (flow logs); no message refused |
+  | Requests with a server error | 0 of 1,127 |
+  | Median of the four most frequent requests | 4.2, 2.3, 4.7 and 4.4 ms; before 4.2, 2.8, 4.8 and 4.5 ms |
+  | Processor of the app server | 1.8 %; before 1.7 % |
+  | Free memory of the monitoring server | From 58 % to about 51 % within 20 minutes, then level for the 15 minutes watched |
+
 - The first run failed at its last check, by a mistake in the test: it also counted the copies of finished blocks that Tempo keeps for
   20 minutes for quick answers. The unit tests of the script now have such copies.
 
