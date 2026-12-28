@@ -101,13 +101,17 @@ build() { # name, definition: as a migration on the shop's database builds it; s
 drop() { local name; for name in "$@"; do q -c "drop index concurrently shop.$name"; done; }
 
 # What an index adds to a write that is taken back: the statement's own pages and WAL per row, without the foreign keys' checks. The VACUUM
-# removes the rows again, so the next question reads the table as it was
+# removes the rows again. By itself it leaves their index entries when only a few pages hold dead rows, and the next question would read those
 write_cost() { # label, rows, table, statement; sets $cost
   local text
   text=$(q -At -c "begin" -c "explain (analyze, buffers, wal) $4" -c "rollback" | tr -d '\r')
   echo "--- write: $1"; echo "$text"
   cost="$(awk -v n="$(echo "$text" | pages_of)" -v of="$2" 'BEGIN { printf "%.1f", n / of }') pages, $(echo "$text" | grep -m1 'WAL:' | grep -o 'bytes=[0-9]*' | awk -F= -v of="$2" '{ printf "%.0f", $2 / of }') bytes"
-  q -c "vacuum shop.$3"
+  q -c "vacuum (index_cleanup on) shop.$3"
+}
+as_before() { # pages, label, prepare, values: a question from before the write test must not read more now (a new page or two of the table is fine)
+  ask "$2, again" "$3" "$4"
+  [ "$pages" -le $(($1 + $1 / 100 + 5)) ] || { echo "the write test left something behind: $2 read $1 pages, now $pages" >&2; exit 1; }
 }
 
 customers=$(value "select customers from gen.settings"); products=$(value "select products from gen.settings")
@@ -126,16 +130,17 @@ note "Each cell: pages read, then the plan."
 note ""
 note "#### 1. The customer first, or the date first"
 note ""
-note "| Index on orders | Size | Build | Newest 20 of the large customer | Of the middle one | Of the small one | September of the large customer | September of the middle one | All orders of a week | Per new order |"
+note "| Index on orders | Size | Build | Newest 20 of the middle customer | Of the small one | Of the large one | September of the large customer | September of the middle one | All orders of a week | Per new order |"
 note "|---|---|---|---|---|---|---|---|---|---|"
 NEW_ORDERS="insert into shop.orders (customer_id, status, total, created_at)
   select gen.pick_customer(1, 97, g, $customers), 'pending', 30, timestamptz '2026-11-27 07:00+00' + interval '1 minute' * g from generate_series(1, $added) g"
 order_row() { # label, size, build
-  local cells="" c
-  for c in $large $middle $small; do ask "orders, $1, newest of customer $c" "$HISTORY" "$c, 20, 0"; cells+=" $cell |"; done
+  local cells="" c first
+  for c in $middle $small $large; do ask "orders, $1, newest of customer $c" "$HISTORY" "$c, 20, 0"; cells+=" $cell |"; done; first=$pages
   for c in $large $middle; do ask "orders, $1, September of customer $c" "$MONTH_OF" "$c, $month"; cells+=" $cell |"; done
   ask "orders, $1, a week" "$PERIOD" "$week"; cells+=" $cell |"
   write_cost "$1, $added new orders" "$added" orders "$NEW_ORDERS"
+  as_before "$first" "orders, $1, newest of customer $large" "$HISTORY" "$large, 20, 0"
   note "| $1 | $2 | $3 |$cells $cost |"
 }
 order_row none "" ""
@@ -224,14 +229,16 @@ note ""
 note "| Index on products | Size | \"lamp\" | \"lamp\", teal | The exact weight | \"$number\" | \"sofa\" (no product) | \"zq\" (two letters, no product) | \"lamp\" after five \"lamp\" | \"$number\" after five \"lamp\" | Per new product | Per new price |"
 note "|---|---|---|---|---|---|---|---|---|---|---|---|"
 search_row() { # label, size, the GIN indexes
-  local cells="" what name new
+  local cells="" what name new first
   for what in word colour weight number nothing short; do ask "search, $1, $what" "$SEARCH" "${FIND[$what]}"; cells+=" $cell |"; done
   for what in word number; do ask "search, $1, $what" "$SEARCH" "${FIND[$what]}" "${FIND[word]}"; cells+=" $cell |"; done
+  ask "search, $1, word" "$SEARCH" "${FIND[word]}"; first=$pages
   # A GIN index first collects new entries in a list and sorts them in later. Without the list, a write shows all of its work
   for name in "${@:3}"; do q -c "alter index shop.$name set (fastupdate = off)"; done
   write_cost "$1, $changed new products" "$changed" products "insert into shop.products (category_id, sku, name, description, price, attributes)
     select category_id, 'NEW-' || id, name || ' new', description, price, attributes from shop.products where id <= $changed"; new="$cost"
   write_cost "$1, $changed new prices" "$changed" products "update shop.products set price = price + 1 where id <= $changed"
+  as_before "$first" "search, $1, word" "$SEARCH" "${FIND[word]}"
   note "| $1 | $2 |$cells $new | $cost |"
 }
 search_row none ""
