@@ -13,7 +13,10 @@ from fastapi.responses import JSONResponse
 from prometheus_client import CollectorRegistry, Counter, Histogram
 
 from .errors import kind_for_status
+from .traces import Step, Trace, Traces
 
+# Requests of the monitoring itself; "unmatched" are the pages' style sheet and addresses that don't exist
+UNTRACED = ("/health", "/metrics", "unmatched")
 BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30)
 
 
@@ -21,14 +24,23 @@ BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30)
 class RequestStats:
     request_id: str
     started: float = field(default_factory=time.perf_counter)
+    began: int = field(default_factory=time.time_ns)  # the same moment on the clock
     db_queries: int = 0
     db_seconds: float = 0.0
     pool_wait_seconds: float = 0.0
     error: str = ""  # the kind of a failed request (errors.py)
+    steps: list[Step] = field(default_factory=list)  # for its trace (traces.py)
 
 
 # Endpoints run in worker threads, which get a copy of the context: they share this one object
 current_request: ContextVar[RequestStats | None] = ContextVar("current_request", default=None)
+
+
+def add_step(name: str, started: float, error: str = "") -> None:
+    """A step of the current request that ends now. Its name goes into the trace: never a value."""
+    stats = current_request.get()
+    if stats:
+        stats.steps.append(Step(name, started, time.perf_counter(), error))
 
 
 class Metrics:
@@ -66,6 +78,9 @@ class Metrics:
             "Answers of the kept reports: kept, stored in the database, calculated or refused as busy",
             ["report", "source"],
             registry=self.registry,
+        )
+        self.traces = Counter(
+            "shop_traces", "Requests whose steps were sent to Tempo, or dropped", ["result"], registry=self.registry
         )
 
 
@@ -118,11 +133,13 @@ def error_answer(status: int, detail, kind: str, headers: dict | None = None) ->
 
 
 class ObserveMiddleware:
-    """One log line and one measurement per request; the request ID is in the log and in the response."""
+    """One log line, one measurement and one trace per request; the request ID is in the log and in the response, and finds
+    the trace."""
 
-    def __init__(self, app, metrics: Metrics) -> None:
+    def __init__(self, app, metrics: Metrics, traces: Traces) -> None:
         self.app = app
         self.metrics = metrics
+        self.traces = traces
 
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] != "http":
@@ -161,7 +178,8 @@ class ObserveMiddleware:
                 await send({"type": "http.response.body", "body": body})
             status = 500
         finally:
-            seconds = time.perf_counter() - stats.started
+            ended = time.perf_counter()
+            seconds = ended - stats.started
             route = getattr(scope.get("route"), "path", "unmatched")
             method = scope["method"] if route != "unmatched" else "ANY"
             if status >= 400 and not stats.error:
@@ -182,6 +200,16 @@ class ObserveMiddleware:
             }
             if stats.error:
                 fields["error"] = stats.error
+            if self.traces.address and route not in UNTRACED:
+                # An ID that the caller chose may not have the form of a trace's ID: then the log line names both
+                trace_id = request_id if re.fullmatch(r"(?!0{32})[0-9a-f]{32}", request_id) else uuid.uuid4().hex
+                if trace_id != request_id:
+                    fields["trace_id"] = trace_id
+                attributes = {"http.request.method": method, "http.route": route, "http.response.status_code": status}
+                if stats.error:
+                    attributes["error.type"] = stats.error
+                whole = Step(f"{method} {route}", stats.started, ended, stats.error if status >= 500 else "")
+                self.traces.add(Trace(trace_id, whole, stats.began, attributes, stats.steps))
             if route not in ("/health", "/metrics"):
                 log.info("request", extra={"fields": fields})
             current_request.reset(token)

@@ -9,6 +9,8 @@ What it proves: Tempo accepts its settings and starts without any rights; it tak
 questions on this machine only; Grafana finds a trace by a request's ID; more traffic than the shop gets stays inside the memory limit; the
 traces are still there after the evening stop, and after a crash; and old traces really leave the disk. For the last one a second Tempo
 runs with the same settings and shorter times (short_lived()).
+
+The messages are built and sent by the shop's own code (app/shop/traces.py), so that a format this Tempo doesn't take is seen here.
 """
 
 import http.client
@@ -25,7 +27,10 @@ import uuid
 from collections.abc import Callable
 from pathlib import Path
 
-from ci_test_alerts import MODULE, images
+from ci_test_alerts import MODULE, ROOT, images
+
+sys.path.insert(0, str(ROOT / "app"))
+from shop import traces as shop  # noqa: E402
 
 OBS = MODULE / "files/obs"
 PROJECT = "datasite-obs"
@@ -94,10 +99,10 @@ def write_files(folder: Path) -> None:
 
 # --- Traces ----------------------------------------------------------------------------------
 
-# A request as the shop will describe it: its steps, with the time from its start to theirs and how long they took, in milliseconds
+# A request as the shop describes it: itself and its steps, with the time from its start to theirs and how long they took, in milliseconds
 STEPS = [
-    ("GET /orders/{id}", 0, 42), ("wait for a connection", 1, 3), ("order_detail", 5, 9), ("order_items", 15, 8),
-    ("order_payments", 24, 5), ("order_customer", 30, 4), ("commit", 35, 1), ("make the answer", 37, 4),
+    ("POST /orders", 0, 42), ("wait for a connection", 1, 3), ("begin", 5, 1), ("product_prices", 7, 6), ("take_stock", 14, 5),
+    ("add_order", 20, 5), ("add_order_lines", 26, 4), ("add_payment", 31, 4), ("commit", 36, 5),
 ]  # fmt: skip
 
 
@@ -106,27 +111,17 @@ def new_id() -> str:
 
 
 def payload(ids: list[str]) -> bytes:
-    """The traces in the format of OpenTelemetry (OTLP over HTTP, as JSON)."""
-    now, spans = time.time_ns(), []
-    for trace in ids:
-        root = uuid.uuid4().hex[:16]
-        for number, (name, after, took) in enumerate(STEPS):
-            start = now - 60_000_000 + after * 1_000_000
-            spans.append({"traceId": trace, "spanId": uuid.uuid4().hex[:16] if number else root, "parentSpanId": root if number else "",
-                          "name": name, "kind": 1 if number else 2, "startTimeUnixNano": str(start), "endTimeUnixNano": str(start + took * 1_000_000),
-                          "attributes": [{"key": "step", "value": {"intValue": str(number)}}, {"key": "result", "value": {"stringValue": "ok"}}]})  # fmt: skip
-    resource = {"attributes": [{"key": "service.name", "value": {"stringValue": "shop"}}]}
-    return json.dumps({"resourceSpans": [{"resource": resource, "scopeSpans": [{"scope": {"name": "test"}, "spans": spans}]}]}).encode()
+    """The message of the shop for requests that have just ended."""
+    began = time.time_ns() - 60_000_000
+    whole, *steps = [shop.Step(name, after / 1000, (after + took) / 1000) for name, after, took in STEPS]
+    attributes = {"http.request.method": "POST", "http.route": "/orders", "http.response.status_code": 201}
+    return shop.message([shop.Trace(trace, whole, began, attributes, steps) for trace in ids], "test")
 
 
 def send(ids: list[str], address: str) -> int:
     """Sends the traces and returns the size of the message. Anything but a full acceptance is an error."""
     body = payload(ids)
-    request = urllib.request.Request(f"http://{address}/v1/traces", data=body, headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=10) as answer:
-        refused = json.loads(answer.read() or b"{}").get("partialSuccess") or {}
-    if refused:
-        raise RuntimeError(f"Tempo did not take everything: {refused}")
+    shop.send(address, body)
     return len(body)
 
 
@@ -283,7 +278,7 @@ def load(address: str) -> list[str]:
         size += send(ids, address)
         sent += ids
         time.sleep(max(0.0, 1 - (time.monotonic() - second)))
-    found = ask(f"{GRAFANA}/api/datasources/proxy/uid/tempo/api/search?limit=20&q=%7Bname%3D%22order_detail%22%7D").get("traces", [])
+    found = ask(f"{GRAFANA}/api/datasources/proxy/uid/tempo/api/search?limit=20&q=%7Bname%3D%22add_order_lines%22%7D").get("traces", [])
     memory.done.set()
     memory.join()
 

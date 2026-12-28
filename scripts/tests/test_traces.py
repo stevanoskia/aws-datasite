@@ -202,20 +202,21 @@ def test_a_fault_fails_the_run(outside, wrong, reason, capsys):
         assert "limit 300 MB" in capsys.readouterr().out
 
 
-def test_traces_that_tempo_refuses_are_an_error(monkeypatch):
-    class Answer:
-        def __enter__(self):
-            return self
+def test_the_shop_s_own_code_sends_and_what_tempo_refuses_is_an_error(monkeypatch):
+    """What counts as refused is tested with the app (app/tests/unit/test_traces.py)."""
+    sent = []
+    monkeypatch.setattr(live.shop, "send", lambda address, body: sent.append((address, body)))
+    trace = live.new_id()
+    size = live.send([trace], "10.1.0.4:4318")
+    ((address, body),) = sent
+    assert address == "10.1.0.4:4318" and size == len(body) and trace.encode() in body
 
-        def __exit__(self, *_):
-            return None
+    def refuse(address: str, body: bytes) -> None:  # noqa: ARG001
+        raise live.shop.Refused("status 429")
 
-        def read(self):
-            return b'{"partialSuccess": {"rejectedSpans": "8", "errorMessage": "rate limited"}}'
-
-    monkeypatch.setattr(live.urllib.request, "urlopen", lambda *_, **__: Answer())
-    with pytest.raises(RuntimeError, match="rejectedSpans"):
-        live.send([live.new_id()], "10.1.0.4:4318")
+    monkeypatch.setattr(live.shop, "send", refuse)
+    with pytest.raises(live.shop.Refused):
+        live.send([trace], "10.1.0.4:4318")
 
 
 def test_the_workflow_runs_when_a_file_changes_that_it_tests():
@@ -223,4 +224,5 @@ def test_the_workflow_runs_when_a_file_changes_that_it_tests():
     for file in ("files/obs/tempo.yaml", "files/obs/compose.yaml", "files/obs/grafana/datasources.yaml", "variables.tf"):
         assert f'"terraform/modules/observability/{file}"' in workflow
         assert (ROOT / "terraform/modules/observability" / file).is_file()
+    assert '"app/shop/traces.py"' in workflow and Path(live.shop.__file__) == ROOT / "app/shop/traces.py"  # it sends with the shop's code
     assert "runs-on: ubuntu-24.04-arm" in workflow  # the servers' processor: the memory is measured

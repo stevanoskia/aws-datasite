@@ -6,6 +6,7 @@
 /shop/history              a customer's orders
 """
 
+import time
 from pathlib import Path
 from typing import Annotated
 
@@ -22,7 +23,7 @@ from . import service
 from .database import Database
 from .errors import Kind
 from .models import NO_ZERO_CHARACTER, Id, NewOrder, Page
-from .observe import current_request, error_answer
+from .observe import add_step, current_request, error_answer
 
 HERE = Path(__file__).parent
 PAGE_SIZE = 20
@@ -56,6 +57,13 @@ def pages_of(rows: list[dict], page_size: int) -> tuple[list[dict], bool]:
     return rows[:page_size], len(rows) > page_size
 
 
+def draw(request: Request, name: str, values: dict, **answer) -> HTMLResponse:
+    started = time.perf_counter()
+    drawn = templates.TemplateResponse(request, name, values, **answer)
+    add_step("make the page", started)
+    return drawn
+
+
 def unavailable(request: Request, kind: Kind, headers: dict | None) -> HTMLResponse:
     """A page that failed in the database: what happened, in words. A page that was only read loads itself again after
     Retry-After; a sent form is never sent again by itself (it could place an order twice)."""
@@ -63,14 +71,14 @@ def unavailable(request: Request, kind: Kind, headers: dict | None) -> HTMLRespo
     if stats:
         stats.error = kind.name
     values = {"kind": kind, "refresh": kind.retry_after if request.method == "GET" else None, "sent": request.method == "POST"}
-    return templates.TemplateResponse(request, "unavailable.html", values, status_code=kind.status, headers=headers)
+    return draw(request, "unavailable.html", values, status_code=kind.status, headers=headers)
 
 
 def add_pages(app: FastAPI, database: Database) -> None:
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 
     def page(request: Request, name: str, status: int = 200, **values) -> HTMLResponse:
-        return templates.TemplateResponse(request, name, values, status_code=status)
+        return draw(request, name, values, status_code=status)
 
     def problem(request: Request, error: HTTPException) -> HTMLResponse:
         return page(request, "problem.html", error.status_code, message=error.detail)

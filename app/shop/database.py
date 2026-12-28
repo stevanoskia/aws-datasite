@@ -8,11 +8,11 @@ from contextlib import contextmanager
 import psycopg
 from prometheus_client.core import GaugeMetricFamily
 from psycopg.rows import dict_row
-from psycopg_pool import ConnectionPool
+from psycopg_pool import ConnectionPool, PoolTimeout
 from psycopg_pool.base import AttemptWithBackoff  # inner workings of psycopg-pool, which is pinned (requirements.txt)
 
 from .errors import ConnectRecord, DatabaseDown, Kind, connection_class, hide_pool_messages
-from .observe import Metrics, current_request
+from .observe import Metrics, add_step, current_request
 from .settings import Settings
 from .sql import PING, Query
 
@@ -35,17 +35,30 @@ class Session:
         """Returns the number of changed rows."""
         return self._execute(query, values, rows=False)[1]
 
-    def transaction(self):
-        return self.connection.transaction()
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        started, name = time.perf_counter(), "begin"
+        try:
+            with self.connection.transaction():
+                add_step(name, started)
+                name = "rollback"
+                try:
+                    yield
+                    name = "commit"
+                finally:
+                    started = time.perf_counter()
+        finally:
+            add_step(name, started)
 
     def _execute(self, query: Query, values: dict, rows: bool) -> tuple[list[dict], int]:
-        started = time.perf_counter()
+        started, failed = time.perf_counter(), ""
         try:
             with self.connection.cursor(row_factory=dict_row) as cursor:
                 cursor.execute(query.text, values, prepare=query.prepare)
                 return (cursor.fetchall() if rows else []), cursor.rowcount
         except psycopg.Error as error:
             self.metrics.query_errors.labels(query.name, error.sqlstate or "none").inc()
+            failed = error.sqlstate or type(error).__name__
             raise
         finally:
             seconds = time.perf_counter() - started
@@ -54,6 +67,7 @@ class Session:
             if stats:
                 stats.db_queries += 1
                 stats.db_seconds += seconds
+            add_step(query.name, started, failed)
 
 
 RETRY_PAUSE_MAX = 5.0  # seconds between two attempts to open a connection, at most
@@ -114,13 +128,18 @@ class Database:
             # Waiting would end after the pool's timeout with the same answer; the pool keeps trying in the background
             raise DatabaseDown(down)
         started = time.perf_counter()
-        with self.pool.connection(timeout=timeout) as connection:
-            waited = time.perf_counter() - started
-            self.metrics.pool_wait_seconds.observe(waited)
-            stats = current_request.get()
-            if stats:
-                stats.pool_wait_seconds += waited
-            yield Session(connection, self.metrics)
+        try:
+            with self.pool.connection(timeout=timeout) as connection:
+                waited = time.perf_counter() - started
+                self.metrics.pool_wait_seconds.observe(waited)
+                stats = current_request.get()
+                if stats:
+                    stats.pool_wait_seconds += waited
+                add_step("wait for a connection", started)
+                yield Session(connection, self.metrics)
+        except PoolTimeout:  # waited in vain; nothing inside the request asks for a second connection
+            add_step("wait for a connection", started, "pool_timeout")
+            raise
 
     def kind_of(self, error: Exception) -> Kind:
         """Why a statement or a wait for a connection failed (errors.py)."""

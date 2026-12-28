@@ -44,8 +44,12 @@ env:
 
 jobs:
   test:
-    name: test (lint, without and with database)
+    name: test (lint, without and with database${{ inputs.mistakes && format('; mistakes, part {0} of 4', matrix.part) || '' }})
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix: # the deliberate mistakes in four parts side by side, each with its own database; else one job
+        part: ${{ inputs.mistakes && fromJSON('[1, 2, 3, 4]') || fromJSON('[1]') }}
     services:
       postgres:
         image: postgres@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579 # 18.7
@@ -83,7 +87,7 @@ jobs:
 
       - name: Check that the tests notice mistakes
         if: inputs.mistakes
-        run: python tests/break_it.py
+        run: python tests/break_it.py ${{ matrix.part }}/4
 
   build:
     name: build (ARM images → registry)

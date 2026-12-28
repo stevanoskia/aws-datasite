@@ -31,6 +31,7 @@ from .models import (
 from .observe import Metrics, ObserveMiddleware, error_answer, log, setup_logging
 from .reports import Answer, KeptReports
 from .settings import Settings
+from .traces import Traces
 
 # status now -> status it may change to -> what happens to its payment
 STATUS_CHANGES = {
@@ -47,19 +48,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     metrics = Metrics()
     database = Database(settings, metrics)
     banner = Banner(settings.prometheus_address, settings.banner_switch, metrics)
+    traces = Traces(settings.traces_address, settings.version, metrics.traces)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         database.open()
         banner.start()
+        traces.start()
         yield
         banner.stop()
         database.close()
+        traces.stop()  # the last requests are over
 
     app = FastAPI(title="Shop", version=settings.version, lifespan=lifespan)
     app.state.database = database
     app.state.banner = banner  # base.html shows its bar
-    app.add_middleware(ObserveMiddleware, metrics=metrics)
+    app.add_middleware(ObserveMiddleware, metrics=metrics, traces=traces)
     add_error_handlers(app, database)
     add_routes(app, database, metrics, settings)
     pages.add_pages(app, database)

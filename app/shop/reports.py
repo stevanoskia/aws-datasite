@@ -12,7 +12,7 @@ import time
 from collections.abc import Callable, Iterable
 
 from .errors import ReportBusy
-from .observe import Metrics
+from .observe import Metrics, add_step
 from .sql import Query
 
 Rows = list[dict]
@@ -50,7 +50,10 @@ class KeptReports:
             return stored
         if not found:
             turn = self._turns[report.name]
-            if not turn.acquire(timeout=self.patience):
+            started = time.perf_counter()
+            my_turn = turn.acquire(timeout=self.patience)
+            add_step("wait for the report's turn", started, "" if my_turn else "report_busy")
+            if not my_turn:
                 self._answers.labels(report.name, "busy").inc()
                 raise ReportBusy
             try:

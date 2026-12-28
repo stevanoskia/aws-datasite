@@ -24,6 +24,7 @@ class Settings:
     report_keep_seconds: float = 300  # how long the answer of an expensive report is used again; 0 = not at all
     prometheus_address: str = ""  # host:port, asked for the level of the banner; empty = no banner from the alerts
     banner_switch: Path | None = None  # file with the time until which the pages say "maintenance" (seconds since 1970)
+    traces_address: str = ""  # host:port of Tempo, which gets the steps of every request; empty = none are sent
     version: str = "dev"
 
     @classmethod
@@ -45,6 +46,7 @@ class Settings:
             report_keep_seconds=float(env.get("REPORT_KEEP_SECONDS", "300")),
             prometheus_address=env.get("PROMETHEUS_ADDRESS", ""),
             banner_switch=Path(env["BANNER_SWITCH"]) if env.get("BANNER_SWITCH") else None,
+            traces_address=env.get("TRACES_ADDRESS", ""),
             version=env.get("APP_VERSION", "dev"),
         )
 

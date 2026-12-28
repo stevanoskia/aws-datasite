@@ -1,5 +1,7 @@
 """Breaks one thing at a time in a copy of the app and checks that its tests notice it.
-Run by hand (the app workflow's "Run workflow" button); needs the same PostgreSQL as the tests."""
+Run by hand (the app workflow's "Run workflow" button); needs the same PostgreSQL as the tests.
+
+    python tests/break_it.py [part of parts, such as 1/4]     the workflow runs four parts side by side, each with its own database"""
 
 import os
 import shutil
@@ -9,14 +11,15 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-M, S, D, OBS, SET, MOD, SV, PG, E, B, R = (
-    f"shop/{name}.py"
-    for name in ("main", "sql", "database", "observe", "settings", "models", "service", "pages", "errors", "banner", "reports")
+M, S, D, OBS, SET, MOD, SV, PG, E, B, R, T = (
+    f"shop/{name}.py" for name in "main sql database observe settings models service pages errors banner reports traces".split()
 )
 BASE = "shop/templates/base.html"
 AWAY = "shop/templates/unavailable.html"
 # For mistakes that quicker tests also catch: the slow test then runs on its own, so that it is seen to fail too
 OUTAGE = ["tests/integration/test_outage.py"]
+REAL_STEPS = ["tests/integration/test_traces.py"]
+PRIVATE = ["tests/unit/test_traces.py::test_no_trace_holds_a_value_or_an_address"]
 PAGER = "shop/templates/_pager.html"
 MISTAKES = [
     (SV, "products locked in any order", "sorted(new.lines, key=lambda line: line.product_id)", "new.lines"),
@@ -170,6 +173,41 @@ MISTAKES = [
     (S, "daily sales of a day too few", "where day >= %(start)s and day < %(end)s", "where day > %(start)s and day < %(end)s"),
     (MOD, "the running day in the default period", "end or datetime.now(UTC).date()", "end or datetime.now(UTC).date() + timedelta(days=1)"),
     (SET, "reports: the time not read from the settings", 'float(env.get("REPORT_KEEP_SECONDS", "300"))', "300"),
+    (OBS, "traces: the address as the name", 'whole = Step(f"{method} {route}"', 'whole = Step(f"{method} {scope[\'path\']}"', PRIVATE),
+    (OBS, "traces: the search text kept", '"http.route": route, "http.response', '"http.route": route, "url.query": scope["query_string"].decode(), "http.response', PRIVATE),
+    (D, "traces: the database's message kept", "failed = error.sqlstate or type(error).__name__", "failed = str(error)", PRIVATE),
+    (T, "traces: a request waits while the list is full", "self.waiting.put_nowait(trace)", "self.waiting.put(trace, timeout=2)"),
+    (T, "traces: no limit for the memory", "queue.Queue(AT_MOST)", "queue.Queue()"),
+    (T, "traces: sent by the request itself", "            self.waiting.put_nowait(trace)\n", "            self.waiting.put_nowait(trace)\n            self._send_waiting()\n"),
+    (T, "traces: waits long for Tempo", "timeout=PATIENCE)", "timeout=60)"),
+    (T, "traces: a refusal not noticed", "if answer.status != 200:", "if False:"),
+    (T, "traces: a refusal in part not noticed", 'if int(partly.get("rejectedSpans") or 0):', "if False:"),
+    (T, "traces: a strange answer ends the sender", "except Exception as error:", "except OSError as error:"),
+    (T, "traces: the same problem logged every time", "if problem and not self.problem:", "if problem:"),
+    (T, "traces: dropped ones count as sent", "(self.dropped if problem else self.sent)", "self.sent"),
+    (T, "traces: a full list not counted", "            self.dropped.inc()\n", "            pass\n"),
+    (T, "traces: the last ones not sent", "            self._send_waiting()\n        self._send_waiting()\n", "            self._send_waiting()\n"),
+    (T, "traces: the time of day missing", "str(trace.began + round(", "str(round("),
+    (T, "traces: steps not below their request", "_new_id(), root, {})", '_new_id(), "", {})'),
+    (T, "traces: a failed step not marked", '        span["status"] = {"code": 2}  # Grafana shows it in red\n', ""),
+    (OBS, "traces: a refusal marked as a failure", 'stats.error if status >= 500 else "")', "stats.error)"),
+    (OBS, "traces: any request ID taken as a trace's ID", 'request_id if re.fullmatch(r"(?!0{32})[0-9a-f]{32}", request_id) else', "request_id or"),
+    (OBS, "traces: an ID of zeros taken", '(?!0{32})', ""),
+    (OBS, "traces: the log line doesn't name the trace", '                    fields["trace_id"] = trace_id\n', "                    pass\n"),
+    (OBS, "traces: the health checks traced", 'UNTRACED = ("/health", ', "UNTRACED = ("),
+    (OBS, "traces: unknown addresses traced", '"/metrics", "unmatched")', '"/metrics")'),
+    (OBS, "traces: collected although nobody takes them", "if self.traces.address and route not in", "if route not in"),
+    (D, "traces: statements missing", "            add_step(query.name, started, failed)\n", ""),
+    (D, "traces: a commit called a rollback", '                    name = "commit"\n', ""),
+    (D, "traces: a wait in vain missing", '            add_step("wait for a connection", started, "pool_timeout")\n', ""),
+    (R, "traces: the wait for a report missing", '            add_step("wait for the report\'s turn", started, "" if my_turn else "report_busy")\n', ""),
+    (PG, "traces: the drawing of a page missing", '    add_step("make the page", started)\n', ""),
+    (M, "traces: never started", "        traces.start()\n", ""),
+    (M, "traces: not stopped with the app", "        traces.stop()  # the last requests are over\n", ""),
+    (SET, "traces: address not read", 'traces_address=env.get("TRACES_ADDRESS", "")', 'traces_address=""'),
+    (D, "traces, real database: a statement without its duration", "add_step(query.name, started, failed)", "add_step(query.name, time.perf_counter(), failed)", REAL_STEPS),
+    (D, "traces, real database: the commit counted from the first statement", "                finally:\n                    started = time.perf_counter()\n", "                finally:\n                    pass\n", REAL_STEPS),
+    (D, "traces, real database: no transaction at all", "            with self.connection.transaction():\n", "            if True:\n", REAL_STEPS),
     (MOD, "a product twice", "if len({line.product_id for line in self.lines}) != len(self.lines):", "if False:"),
     (MOD, "negative quantities", "quantity: int = Field(ge=1, le=100)", "quantity: int = Field(le=100)"),
     (MOD, "unknown fields accepted", 'extra="forbid"', 'extra="ignore"'),
@@ -208,8 +246,10 @@ with tempfile.TemporaryDirectory() as tmp:
         sys.exit(f"the tests don't pass without a mistake, so this run would prove nothing: {reason}")
     print("without a mistake all tests pass", flush=True)
 
+part, parts = map(int, (sys.argv[1] if len(sys.argv) > 1 else "1/1").split("/"))
+mine = MISTAKES[part - 1 :: parts]
 missed = 0
-for file, name, old, new, *only in MISTAKES:
+for file, name, old, new, *only in mine:
     with tempfile.TemporaryDirectory() as tmp:
         copy(tmp)
         path = Path(tmp, "app", file)
@@ -223,5 +263,5 @@ for file, name, old, new, *only in MISTAKES:
     caught = outcome == "failed"
     print("caught     " if caught else "MISSED     ", file, "|", name, "|", reason[:140], flush=True)
     missed += not caught
-print(len(MISTAKES) - missed, "of", len(MISTAKES), "caught")
+print(len(mine) - missed, "of", len(mine), "caught;", len(MISTAKES), "in all parts")
 sys.exit(1 if missed else 0)

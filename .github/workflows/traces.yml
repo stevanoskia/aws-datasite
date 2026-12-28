@@ -1,5 +1,5 @@
-# Starts the monitoring server's containers with the servers' files, images and memory limits, sends traces to Tempo and reads them
-# back through Grafana (scripts/ci_test_traces.py). An apply only sees that the containers run, not that a trace arrives, that it survives
+# Starts the monitoring server's containers with the servers' files, images and memory limits, sends traces to Tempo with the shop's own
+# code and reads them back through Grafana (scripts/ci_test_traces.py). An apply only sees that the containers run, not that a trace arrives, that it survives
 # the evening stop, or that old ones are deleted before the disk is full. On the servers' kind of processor (ARM), because it measures
 # the memory. No AWS access.
 
@@ -13,6 +13,7 @@ on:
       - "terraform/modules/observability/files/obs/compose.yaml"
       - "terraform/modules/observability/files/obs/grafana/datasources.yaml"
       - "terraform/modules/observability/variables.tf" # the images
+      - "app/shop/traces.py" # what the shop sends
       - "scripts/ci_test_traces.py"
       - ".github/workflows/traces.yml"
   workflow_dispatch:

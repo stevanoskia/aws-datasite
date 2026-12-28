@@ -23,7 +23,8 @@ monitoring server:  Grafana ── localhost:3200 ──> Tempo
   message queue and no object storage. Its documentation recommends local storage for evaluation and small installations, not for
   production; here a lost disk loses a week of traces and nothing else.
 - **A trace is found by the request's ID.** The shop gives every request an ID of 32 hexadecimal digits, which it returns to the browser and writes
-  into its log. OpenTelemetry's trace IDs have the same form, so one ID leads to the log lines and to the trace.
+  into its log. OpenTelemetry's trace IDs have the same form, so one ID leads to the log lines and to the trace. If a caller sends an ID of
+  another form, the trace gets one of its own, and the request's log line names both (`trace_id`).
 - **Network:** one new port. The monitoring server's security group accepts 4318 from the app server's group only, and the app server's group
   may send there. The port for questions (3200) is published on the server's localhost, for Grafana. The other ways of sending traces that
   Tempo offers (gRPC, Jaeger, Zipkin) are not switched on.
@@ -37,6 +38,30 @@ monitoring server:  Grafana ── localhost:3200 ──> Tempo
   - 7 days. Both of Tempo's programs that deal with old traces need the number: one decides, the other deletes.
 - **Few rights:** its own user, no Linux capabilities, a read-only file system except its volume. It is on the compose project's network, where the
   server's credentials can't be read. Its usage report to the maker is off.
+
+### What the shop records
+A small module of the shop, [`traces.py`](../../app/shop/traces.py), with Python's own library only:
+
+| Step | What its time means |
+|---|---|
+| `wait for a connection` | Until the pool lent one, its check included; also a wait in vain |
+| `begin`, `commit`, `rollback` | The round trips around a transaction. They are not part of the log's `db_ms`, which counts statements |
+| The name of a statement, such as `take_stock` | From sending it until its rows are there, a wait for a lock included. A failed one carries its SQLSTATE |
+| `wait for the report's turn` | One calculation per report runs at a time ([ADR-0007](0007-application.md#kept-reports)) |
+| `make the page` | Drawing the HTML |
+
+- **What lies between the steps is the app itself:** waiting for a worker thread, checking the input, making the JSON.
+- **Every request is recorded,** except the ones of the monitoring (`/health`, `/metrics`), the style sheet and addresses that don't exist.
+- **Names and times only.** A trace holds the route's pattern (`/orders/{order_id}`), method, status, the error's kind and the version. No address, no
+  search text, no email, no number of a customer or an order, no value of a statement and no message of an error: the rule of the log
+  ([ADR-0012](0012-central-logs.md)).
+- **No request waits for it.** A finished request joins a list in memory; a thread sends the list every 2 seconds and waits at most 2 seconds for
+  the answer. What Tempo doesn't take is dropped, not tried again. The list holds 1,000 requests at most, and a normal stop sends the rest.
+- **What gets lost is counted:** the metric `shop_traces_total` counts sent and dropped requests, and the log says once when Tempo stops taking them
+  and once when it takes them again.
+- **To read one:** Grafana, *Explore*, data source *Tempo*, and the request's ID from a page's last line, the log or the header `X-Request-ID`.
+
+### The store's limits and rights
 - **The disk is watched from outside.** Tempo deletes by age and knows no limit by size, so an alarm in CloudWatch mails when the
   server's disk is more than 80 % full (`aws-datasite-obs-storage-low`, [ADR-0013](0013-database-alerts.md),
   [runbook](../runbooks/monitoring-storage-low.md)).
@@ -50,15 +75,20 @@ monitoring server:  Grafana ── localhost:3200 ──> Tempo
 | Tempo with its blocks in S3 | The recommended storage; survives the server | A bucket, a right for the server's role, and requests to pay; the containers would need the role's credentials | A week of traces isn't worth keeping longer than the server |
 | Tempo on the app server | No new port | 2 GB shared with the app, k6 and Alloy; a load test would disturb what measures it | As for Prometheus ([ADR-0009](0009-metrics-prometheus-grafana.md)) |
 | Through Alloy | The app would send to its own server; Alloy keeps traces while Tempo is away | Alloy would have to listen beyond localhost, where the app's container reaches it; one more program on the way | A trace that is lost while the monitoring restarts does no harm |
+| Recording with FastAPI's own support for OpenTelemetry | Built in, only to be switched on | It writes the address and the query string into every trace, so `/customers?email=...` would store an email; it knows nothing of the pool, the statements or the transactions; it needs 13 more packages to send | Personal data in the traces |
+| Recording with OpenTelemetry's library and own steps | The standard way, with many extras | The same 13 packages in the app's image, to be kept up to date, for one message format | About 100 lines do what is needed here. The format is the standard one, so the library can still take their place |
 | Only a share of the requests | Less disk | The interesting request is usually not among them | All of them fit |
 
 ## Consequences
 - **Cost:** no new server and no paid service. The disk has 15 GB free, and Prometheus may take 7 GB more of it. A trace of 8 steps takes about
   1.1 KB (measured below), so a week of background traffic, about 330,000 traces, takes less than 1 GB.
+- **Work for the app:** noting a request's steps takes a few millionths of a second (measured below); building the messages takes about 0.1 % of
+  the processor at the heaviest load test.
 - **Security:** a second port of the monitoring server that the app server reaches. Whoever takes over the app can write traces, but not read them.
 - **Memory:** the containers of the monitoring server may take 1.4 of its 2 GB together, and a test keeps that sum below 1.5 GB.
-- **A gap instead of a queue:** while the monitoring server restarts, no traces are kept. Nothing reports that Tempo has stopped; Docker
-  starts it again.
+- **A gap instead of a queue:** while the monitoring server restarts, no traces are kept. The shop counts the dropped ones, but no alert
+  reports it; Docker starts Tempo again.
+- **An app that is killed** loses the traces of its last 2 seconds; a deploy and the evening stop don't kill it.
 - **Every stop is a hard one:** Tempo doesn't end within the 10 seconds that Docker gives it. That costs only the traces of the last seconds,
   because everything older is already on the disk.
 - **About two lines a minute in its log say "no jobs found",** one of them as an error: its worker asks for work, and there is none. That is normal.
@@ -81,10 +111,21 @@ monitoring server:  Grafana ── localhost:3200 ──> Tempo
   | On the disk after 3,000 traces | 3.2 MB |
   | Old traces leave the disk: a second Tempo with the same settings keeps them for 20 seconds instead of a week | gone 26 s after they were written |
 
+- The shop's part ([unit tests](../../app/tests/unit/test_traces.py), [tests on PostgreSQL](../../app/tests/integration/test_traces.py)):
+
+  | What is checked | Result |
+  |---|---|
+  | 20 tests with stand-ins for Tempo and the database's connections: every step in its order and inside its request, the failed one marked, requests at the same time kept apart, no value and no address in any message, IDs of another form, refused traces dropped and the next ones sent, a full list, a stop sends the rest | Pass |
+  | 20 requests while Tempo hangs for 3 s per message | All answered within 2 s together |
+  | 3 tests on PostgreSQL 18: every statement of an order and its commit, a rollback, a request that waits 0.5 s for a locked row | Pass; the wait is in the one step that stood in the queue |
+  | Noting six steps, on a laptop | 3 millionths of a second per request |
+  | Building the message of 100 requests, which the heaviest load test makes in 2 s | 2 ms |
+
+- The live test above sends with the shop's own code, so a format that this version of Tempo doesn't take fails there.
 - The first run failed at its last check, by a mistake in the test: it also counted the copies of finished blocks that Tempo keeps for
   20 minutes for quick answers. The unit tests of the script now have such copies.
 
 ## Outcome and further improvements
-Tempo runs next to Prometheus and accepts traces from the app server on one port.
+The shop sends the steps of every request to Tempo, which runs next to Prometheus. A request's ID leads to its log line and to its trace.
 
-Possible improvements: an alert when Tempo refuses or drops traces (it counts them itself, and Prometheus could read that).
+Possible improvements: an alert when the shop drops traces (`shop_traces_total` counts them).
