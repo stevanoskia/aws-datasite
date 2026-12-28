@@ -44,6 +44,7 @@ answers the same questions: what, why, how, alternatives, why this one, drawback
 | [INV-06](investigations/06-index-review.md) | Three large indexes were read by no statement: the key of `events` (323 MB) was removed; what every other index costs and why it stays |
 | [INV-07](investigations/07-cleanup.md) | The list of open orders read more pages every day, because nothing cleaned up behind the moved orders: a limit of its own for autovacuum |
 | [INV-08](investigations/08-lookups.md) | A product's newest reviews and a customer by email read whole tables: an index in the order of the time, a unique one on the address in small letters, what the read-heavy traffic still failed on, and what ended that |
+| [INV-09](investigations/09-column-order.md) | Which column of an index comes first, how a condition must be written, and when a GIN index pays: six rules, and no change, because the shop's indexes and statements already follow them |
 
 ## Runbooks
 
